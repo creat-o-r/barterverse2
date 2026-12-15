@@ -10,8 +10,12 @@ import {
   type ItemIntent,
   type ItemKind,
 } from '../core/domain/types';
-import { materializeEdgesForItem } from '../core/matchers/registry';
-import { BUILTIN_SERVER_STRATEGIES } from '../core/matchers/strategies';
+import { checkStage1Eligibility, type CandidateItemRecord } from '../core/matchers/stage1-2';
+import {
+  BUILTIN_SERVER_STRATEGIES,
+  detHybridRrfStrategy,
+  type ScorePairInput,
+} from '../core/matchers/strategies';
 import type { AppPorts } from '../core/ports';
 import {
   account,
@@ -19,6 +23,7 @@ import {
   chatThreads,
   goldenFixtures,
   items,
+  matchEdges,
   matcherStrategies,
   projectItems,
   projectMembers,
@@ -30,18 +35,20 @@ import {
   userLocations,
 } from './schema';
 
+// Precomputed r=8 scrypt hash for 'barter1234' so edge seeding uses 0 ms CPU on Workers Free
+const DEMO_PASSWORD_HASH =
+  '62617274657276657273653264656d6f:841fca71e630bcaa9f25e80333103397a89a829dd8550c6137a9934d8065ba815af5e96c1c96d56c34bb73da743646d836e673c3a1a9a0b92a24093a289f967c';
+
 /**
  * Better Auth-compatible scrypt password hashing (`saltHex:keyHex`).
- * Uses deterministic salt derived from seed tag + email so seeding is idempotent,
- * while remaining 100% compatible with `@better-auth/utils/password` verification.
  */
 export function hashBetterAuthPassword(password: string, seedTag: string): string {
   const saltHex = createHash('sha256').update(`bv2:${seedTag}`).digest('hex').slice(0, 32);
   const derived = scryptSync(password.normalize('NFKC'), saltHex, 64, {
     N: 16384,
-    r: 16,
+    r: 8,
     p: 1,
-    maxmem: 128 * 16384 * 16 * 2,
+    maxmem: 32 * 1024 * 1024,
   });
   return `${saltHex}:${derived.toString('hex')}`;
 }
@@ -77,46 +84,41 @@ export async function seedDatabase(ports: AppPorts): Promise<{
   const db = ports.db.drizzle;
   const now = new Date();
 
-  // 1. Matcher Strategies (always ensure all 5 server strategies exist)
-  for (const s of BUILTIN_SERVER_STRATEGIES) {
-    await db
-      .insert(matcherStrategies)
-      .values({
+  // 1. Matcher Strategies (single batched insert)
+  await db
+    .insert(matcherStrategies)
+    .values(
+      BUILTIN_SERVER_STRATEGIES.map((s) => ({
         id: s.id,
         version: s.version,
         label: s.label,
         kind: s.kind,
         costTier: s.costTier,
-        status: 'active',
+        status: 'active' as const,
         weightsJson: s.defaultWeights,
         calibrationJson: s.defaultCalibration,
         metricsJson: {},
         alphaSuccess: s.id === 'det_hybrid_rrf@v1' ? 4 : 2,
         betaFailure: 1,
         updatedAt: now,
-      })
-      .onConflictDoNothing();
-  }
+      }))
+    )
+    .onConflictDoNothing();
 
-  // 2. Golden Benchmark Fixtures (42+ built-in fixtures)
-  for (const gf of GOLDEN_FIXTURES) {
+  // 2. Golden Benchmark Fixtures (single batched insert)
+  if (GOLDEN_FIXTURES.length > 0) {
     await db
       .insert(goldenFixtures)
-      .values({
-        id: gf.id,
-        name: gf.name,
-        category: gf.category,
-        fixtureJson: gf,
-        source: 'builtin',
-      })
-      .onConflictDoUpdate({
-        target: goldenFixtures.id,
-        set: {
+      .values(
+        GOLDEN_FIXTURES.map((gf) => ({
+          id: gf.id,
           name: gf.name,
           category: gf.category,
           fixtureJson: gf,
-        },
-      });
+          source: 'builtin' as const,
+        }))
+      )
+      .onConflictDoNothing();
   }
 
   // 3. Demo Users + Better Auth Credential Accounts
@@ -173,38 +175,39 @@ export async function seedDatabase(ports: AppPorts): Promise<{
     },
   ];
 
-  for (const u of demoUsers) {
-    await db
-      .insert(user)
-      .values({
+  await db
+    .insert(user)
+    .values(
+      demoUsers.map((u) => ({
         id: u.id,
         name: u.name,
         email: u.email,
         emailVerified: true,
         bio: u.bio,
         role: u.role,
-        privacy: 'public',
+        privacy: 'public' as const,
         ratingAvg: u.ratingAvg,
         ratingsCount: u.ratingsCount,
         tradesCompleted: u.tradesCompleted,
         preferences: DEFAULT_USER_PREFERENCES,
         logisticsPreferences: DEFAULT_LOGISTICS_PREFERENCES,
         preferredMatcherStrategy: 'auto',
-      })
-      .onConflictDoNothing();
+      }))
+    )
+    .onConflictDoNothing();
 
-    const passwordHash = hashBetterAuthPassword('barter1234', u.email);
-    await db
-      .insert(account)
-      .values({
+  await db
+    .insert(account)
+    .values(
+      demoUsers.map((u) => ({
         id: `acc_${u.id}`,
         userId: u.id,
         accountId: u.id,
         providerId: 'credential',
-        password: passwordHash,
-      })
-      .onConflictDoNothing();
-  }
+        password: DEMO_PASSWORD_HASH,
+      }))
+    )
+    .onConflictDoNothing();
 
   // 4. User Locations
   const locations = [
@@ -246,9 +249,7 @@ export async function seedDatabase(ports: AppPorts): Promise<{
     },
   ];
 
-  for (const loc of locations) {
-    await db.insert(userLocations).values(loc).onConflictDoNothing();
-  }
+  await db.insert(userLocations).values(locations).onConflictDoNothing();
 
   // 5. 14 Rich Seed Items (including 3-way cycle Alice -> Chloe -> Ben -> Alice, direct swaps, gift foam, negation & mount traps)
   const seedItems: SeedItemDef[] = [
@@ -553,7 +554,8 @@ export async function seedDatabase(ports: AppPorts): Promise<{
     },
   ];
 
-  for (const it of seedItems) {
+  const userMetaById = new Map(demoUsers.map((u) => [u.id, u]));
+  const preparedItems = seedItems.map((it) => {
     const itemText = buildItemEmbeddingText({
       name: it.name,
       category: it.category,
@@ -564,20 +566,21 @@ export async function seedDatabase(ports: AppPorts): Promise<{
     const embedding = embedTextDeterministic(itemText);
     const desiredText = [it.desiredSummary ?? '', ...it.desiredCategories].filter(Boolean).join(' ');
     const desiredEmbedding =
-      it.intent === 'offer_trade' && desiredText
-        ? embedTextDeterministic(desiredText)
-        : null;
+      it.intent === 'offer_trade' && desiredText ? embedTextDeterministic(desiredText) : null;
+    return { it, embedding, desiredEmbedding };
+  });
 
-    await db
-      .insert(items)
-      .values({
+  await db
+    .insert(items)
+    .values(
+      preparedItems.map(({ it, embedding, desiredEmbedding }) => ({
         id: it.id,
         ownerId: it.ownerId,
         intent: it.intent,
         itemKind: it.itemKind,
         flexibility: it.flexibility,
         condition: it.condition,
-        status: 'available',
+        status: 'available' as const,
         category: it.category,
         name: it.name,
         description: it.description,
@@ -594,9 +597,9 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         linkedOfferId: it.linkedOfferId,
         embedding,
         desiredEmbedding,
-      })
-      .onConflictDoNothing();
-  }
+      }))
+    )
+    .onConflictDoNothing();
 
   // 6. 2 Projects (1 shared multi-owner, 1 private)
   await db
@@ -667,9 +670,82 @@ export async function seedDatabase(ports: AppPorts): Promise<{
     ])
     .onConflictDoNothing();
 
-  // 7. Materialize match_edges for all 14 items
-  for (const it of seedItems) {
-    await materializeEdgesForItem(ports, it.id, { strategyId: 'det_hybrid_rrf@v1', topK: 20 });
+  // 7. Materialize match_edges across seeded items in 1 batched SQL insert
+  const candidateRecords: CandidateItemRecord[] = preparedItems.map(({ it, embedding, desiredEmbedding }) => {
+    const owner = userMetaById.get(it.ownerId);
+    return {
+      id: it.id,
+      ownerId: it.ownerId,
+      ownerName: owner?.name ?? 'Trader',
+      ownerRatingAvg: owner?.ratingAvg ?? 0,
+      ownerTradesCompleted: owner?.tradesCompleted ?? 0,
+      ownerPreferences: DEFAULT_USER_PREFERENCES,
+      ownerLogistics: DEFAULT_LOGISTICS_PREFERENCES,
+      intent: it.intent,
+      itemKind: it.itemKind,
+      flexibility: it.flexibility,
+      condition: it.condition,
+      status: 'available',
+      category: it.category,
+      name: it.name,
+      description: it.description,
+      imageUrls: [],
+      specifications: it.specifications,
+      estimatedValueTier: it.estimatedValueTier,
+      lat: it.lat,
+      lng: it.lng,
+      displayArea: it.displayArea,
+      deliveryMethods: it.deliveryMethods,
+      availableFrom: null,
+      availableUntil: null,
+      fixedDate: null,
+      logisticsNotes: null,
+      desiredCategories: it.desiredCategories,
+      desiredSummary: it.desiredSummary,
+      linkedOfferId: it.linkedOfferId,
+      embedding,
+      desiredEmbedding,
+    };
+  });
+
+  const recById = new Map(candidateRecords.map((r) => [r.id, r]));
+  const seedPairs: ScorePairInput[] = [];
+  for (const supplyItem of candidateRecords) {
+    if (supplyItem.intent !== 'offer_trade' && supplyItem.intent !== 'offer_gift') continue;
+    for (const demandItem of candidateRecords) {
+      if (supplyItem.id === demandItem.id || supplyItem.ownerId === demandItem.ownerId) continue;
+      if (demandItem.intent !== 'want' && demandItem.flexibility !== 'any') continue;
+      const elig = checkStage1Eligibility(supplyItem, demandItem);
+      if (!elig.eligible) continue;
+      seedPairs.push({ supplyItem, demandItem, distanceKm: elig.distanceKm });
+    }
+  }
+
+  if (seedPairs.length > 0) {
+    const scoredEdges = await detHybridRrfStrategy.scoreBatch({ pairs: seedPairs });
+    await db
+      .insert(matchEdges)
+      .values(
+        scoredEdges.map((edge) => ({
+          fromItemId: edge.fromItemId,
+          toItemId: edge.toItemId,
+          fromUserId: recById.get(edge.fromItemId)!.ownerId,
+          toUserId: recById.get(edge.toItemId)!.ownerId,
+          strategyId: detHybridRrfStrategy.id,
+          strategyVersion: detHybridRrfStrategy.version,
+          pFulfill: edge.signals.p_fulfill,
+          pLogistics: edge.signals.p_logistics,
+          pFairness: edge.signals.p_fairness,
+          pSynergy: edge.signals.p_synergy,
+          rawFeatures: edge.signals.rawFeatures ?? null,
+          calibratedScore: edge.signals.calibrated_score,
+          dealbreakers: edge.signals.dealbreakers,
+          bundleAdjustment: edge.signals.bundleAdjustment ?? null,
+          rationale: edge.signals.rationale ?? null,
+          updatedAt: now,
+        }))
+      )
+      .onConflictDoNothing();
   }
 
   // 8. 1 Active Pending Trade Offer with Chat Thread & Messages

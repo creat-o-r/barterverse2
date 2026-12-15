@@ -20,3 +20,9 @@ OPENROUTER_API_KEY=
 GROQ_API_KEY=
 OPENAI_API_KEY=
 ANTHROPIC_API_KEY=
+
+# Optional AI Model Overrides & Live Discovery (defaults to latest + auto-discovery)
+# AI_AUTO_DISCOVER_MODELS=true
+# GEMINI_MODEL_FRONTIER=gemini-4-carbon
+# GEMINI_MODEL_FAST=gemini-4-hydrogen
+# CF_AI_MODEL_FRONTIER=@cf/meta/llama-4-scout-17b-16e-instruct

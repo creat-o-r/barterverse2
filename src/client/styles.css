@@ -376,3 +376,202 @@ dialog::backdrop {
   background-color: var(--accent-rose);
   color: #ffffff;
 }
+
+/* Visually hidden utility (accessible to screen readers) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Live AI status badge & anchored popover */
+[popover].bv-ai-popover {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].bv-ai-popover {
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [popover].bv-ai-popover {
+    transition-duration: 0.1s;
+  }
+}
+
+[popover].bv-ai-popover:popover-open {
+  opacity: 1;
+}
+
+@starting-style {
+  [popover].bv-ai-popover:popover-open {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].bv-ai-popover:popover-open {
+    transform: translateY(0) scale(1);
+  }
+
+  @starting-style {
+    [popover].bv-ai-popover:popover-open {
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+}
+
+@supports (position-area: block-end) {
+  .bv-ai-badge-trigger {
+    anchor-name: --bv-ai-badge;
+  }
+
+  [popover].bv-ai-popover {
+    position-anchor: --bv-ai-badge;
+    inset: auto;
+    margin: 0.5rem 0 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].bv-ai-popover {
+    position: fixed;
+    inset: 4.5rem 1rem auto auto;
+    margin: 0;
+  }
+}
+
+@keyframes bv-ai-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.35);
+  }
+}
+
+@keyframes bv-ai-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bv-ai-dot-pulse {
+    animation: bv-ai-pulse 1.8s ease-in-out infinite;
+  }
+
+  .bv-ai-spin {
+    animation: bv-ai-rotate 1s linear infinite;
+  }
+}
+
+.bv-ai-progress {
+  display: block;
+  width: 100%;
+  height: 0.25rem;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 0;
+  background-color: var(--bg-subtle);
+}
+
+.bv-ai-progress::-webkit-progress-bar {
+  background-color: var(--bg-subtle);
+  border-radius: 9999px;
+}
+
+.bv-ai-progress::-webkit-progress-value {
+  background-color: var(--brand-primary);
+  border-radius: 9999px;
+}
+
+.bv-ai-progress::-moz-progress-bar {
+  background-color: var(--brand-primary);
+  border-radius: 9999px;
+}
+
+/* Value Tier Guide popover & radio cards */
+[popover].bv-tier-popover {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.16s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].bv-tier-popover {
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [popover].bv-tier-popover {
+    transition-duration: 0.1s;
+  }
+}
+
+[popover].bv-tier-popover:popover-open {
+  opacity: 1;
+}
+
+@starting-style {
+  [popover].bv-tier-popover:popover-open {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].bv-tier-popover:popover-open {
+    transform: translateY(0) scale(1);
+  }
+
+  @starting-style {
+    [popover].bv-tier-popover:popover-open {
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+}
+
+@supports (position-area: block-end) {
+  [popover].bv-tier-popover {
+    inset: auto;
+    margin: 0.375rem 0 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+.bv-tier-radio-input {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.bv-tier-radio-input:focus-visible + .bv-tier-radio-card {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}

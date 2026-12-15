@@ -9,6 +9,7 @@ import {
 } from '../../db/schema';
 import {
   DEFAULT_USER_PREFERENCES,
+  formatValueTierOption,
   type CalibrationPoint,
   type CycleProposal,
   type EdgeSignals,
@@ -823,7 +824,7 @@ export async function explainMatch(
     parts.push(`Potential dealbreaker: ${dealbreakers.join('; ')}.`);
   } else {
     parts.push(
-      `"${supplyItem.name}" matches "${demandItem.name}" with ${Math.round(signals.p_fulfill * 100)}% functional fit and ${Math.round(signals.p_fairness * 100)}% value parity (tier ${supplyItem.estimatedValueTier} vs tier ${demandItem.estimatedValueTier}).`
+      `"${supplyItem.name}" matches "${demandItem.name}" with ${Math.round(signals.p_fulfill * 100)}% functional fit and ${Math.round(signals.p_fairness * 100)}% value parity (${formatValueTierOption(supplyItem.estimatedValueTier)} vs ${formatValueTierOption(demandItem.estimatedValueTier)}).`
     );
   }
   if (elig.distanceKm !== null) {

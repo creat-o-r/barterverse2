@@ -263,6 +263,9 @@ export async function createLocalTestEnvironment(opts?: {
   dataDir?: string;
   ai?: PlatformAIPort;
   autoSeed?: boolean;
+  isDev?: boolean;
+  environment?: string;
+  emailDeliveryConfigured?: boolean;
 }) {
   const { db, pg, close: closePglite } = await createPgliteDb(opts?.dataDir ?? ':memory:');
   let closed = false;
@@ -332,7 +335,10 @@ export async function createLocalTestEnvironment(opts?: {
     jobs,
     ai: opts?.ai ?? createPlatformAI(process.env),
     indexHtmlTemplate: readLocalIndexHtmlTemplate,
-    isDev: process.env.NODE_ENV !== 'production',
+    isDev: opts?.isDev ?? process.env.NODE_ENV !== 'production',
+    environment: opts?.environment ?? process.env.ENVIRONMENT ?? 'development',
+    emailDeliveryConfigured:
+      opts?.emailDeliveryConfigured ?? Boolean(process.env.RESEND_API_KEY?.trim()),
     baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:5173',
     authSecret: process.env.BETTER_AUTH_SECRET,
     googleClientId: process.env.GOOGLE_CLIENT_ID,

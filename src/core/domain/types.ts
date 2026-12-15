@@ -384,3 +384,129 @@ export type RealtimeEvent =
   | { type: 'chat_message'; message: ChatMessageDTO }
   | { type: 'typing'; userId: string; userName: string; isTyping: boolean }
   | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus };
+
+export const VALUE_TIER_NUMBERS = [1, 2, 3, 4, 5] as const;
+export type ValueTierNumber = (typeof VALUE_TIER_NUMBERS)[number];
+export type ValueTierTone = 'slate' | 'emerald' | 'teal' | 'indigo' | 'amber';
+
+export interface ValueTierInfo {
+  tier: ValueTierNumber;
+  label: string;
+  shortLabel: string;
+  priceRange: string;
+  examples: string;
+  tone: ValueTierTone;
+}
+
+export const VALUE_TIERS: readonly ValueTierInfo[] = [
+  {
+    tier: 1,
+    label: 'Starter',
+    shortLabel: 'T1',
+    priceRange: 'Under $25',
+    examples: 'Cables, books, foam tiles, small favors',
+    tone: 'slate',
+  },
+  {
+    tier: 2,
+    label: 'Casual',
+    shortLabel: 'T2',
+    priceRange: '$25–$100',
+    examples: 'Cookware, yoga gear, board games, 1–2h help',
+    tone: 'emerald',
+  },
+  {
+    tier: 3,
+    label: 'Mid-Range',
+    shortLabel: 'T3',
+    priceRange: '$100–$400',
+    examples: 'Prime lenses, keyboards, studio panels, half-day service',
+    tone: 'teal',
+  },
+  {
+    tier: 4,
+    label: 'Premium',
+    shortLabel: 'T4',
+    priceRange: '$400–$1,200',
+    examples: 'Tablets, cameras, guitars, espresso machines',
+    tone: 'indigo',
+  },
+  {
+    tier: 5,
+    label: 'Flagship',
+    shortLabel: 'T5',
+    priceRange: '$1,200+',
+    examples: 'Pro laptops, studio rigs, bikes, major projects',
+    tone: 'amber',
+  },
+] as const;
+
+export function getValueTierInfo(tier: number): ValueTierInfo {
+  const safeTier = Number.isFinite(tier) ? Math.min(5, Math.max(1, Math.round(tier))) : 3;
+  return VALUE_TIERS[safeTier - 1]!;
+}
+
+export function formatValueTierOption(tier: number): string {
+  const info = getValueTierInfo(tier);
+  return `Tier ${info.tier} · ${info.label} (${info.priceRange})`;
+}
+
+export function formatValueTierCompact(tier: number): string {
+  const info = getValueTierInfo(tier);
+  return `${info.shortLabel} · ${info.label} (${info.priceRange})`;
+}
+
+export interface TierParityInfo {
+  delta: number;
+  status: 'gift' | 'even' | 'close' | 'gap' | 'lopsided';
+  shortLabel: string;
+  detail: string;
+}
+
+export function getTierParityInfo(
+  tierA: number,
+  tierB: number,
+  isGift = false
+): TierParityInfo {
+  if (isGift) {
+    return {
+      delta: 0,
+      status: 'gift',
+      shortLabel: 'Free Gift',
+      detail: 'Gifts always count as 100% fair — no equal-value return expected.',
+    };
+  }
+  const a = getValueTierInfo(tierA);
+  const b = getValueTierInfo(tierB);
+  const delta = Math.abs(a.tier - b.tier);
+  if (delta === 0) {
+    return {
+      delta,
+      status: 'even',
+      shortLabel: 'Even Tier',
+      detail: `Both are Tier ${a.tier} (${a.label}, ${a.priceRange}) — 100% value parity.`,
+    };
+  }
+  if (delta === 1) {
+    return {
+      delta,
+      status: 'close',
+      shortLabel: '±1 Close Tier',
+      detail: `One tier apart (${a.shortLabel} vs ${b.shortLabel}) — strong ~84% fairness parity.`,
+    };
+  }
+  if (delta === 2) {
+    return {
+      delta,
+      status: 'gap',
+      shortLabel: '2-Tier Gap',
+      detail: `Two tiers apart (${a.shortLabel} vs ${b.shortLabel}) — consider bundling an extra item to balance value.`,
+    };
+  }
+  return {
+    delta,
+    status: 'lopsided',
+    shortLabel: 'Large Value Gap',
+    detail: `Three+ tiers apart (${a.shortLabel} vs ${b.shortLabel}) — penalized in fairness scoring and 3-way cycles.`,
+  };
+}

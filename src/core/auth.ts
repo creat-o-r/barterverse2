@@ -108,6 +108,35 @@ export function createAuth(ports: AppPorts) {
         verify: verifyPasswordScrypt,
       },
     },
+    ...(ports.sendEmail
+      ? {
+          emailVerification: {
+            sendOnSignUp: true,
+            autoSignInAfterVerification: true,
+            sendVerificationEmail: async ({ user: u, url }) => {
+              await ports.sendEmail!({
+                to: u.email,
+                subject: 'Verify your BarterVerse email',
+                html: `<p>Welcome to BarterVerse, ${u.name || 'Trader'}!</p><p><a href="${url}">Click here to verify your email address</a></p>`,
+              });
+            },
+          },
+        }
+      : {}),
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (u) => ({
+            data: {
+              ...u,
+              emailVerified:
+                Boolean(u.emailVerified) ||
+                (!ports.isDev && !ports.emailDeliveryConfigured),
+            },
+          }),
+        },
+      },
+    },
     ...(hasGoogleOAuth
       ? {
           socialProviders: {

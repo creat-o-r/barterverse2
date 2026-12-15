@@ -22,6 +22,12 @@ import type {
   UserPrivacy,
   WeightFitProposal,
 } from '../../core/domain/types';
+import {
+  formatPlatformProviderName,
+  getPlatformAiProvider,
+  setPlatformAiProvider,
+  trackAiActivity,
+} from './ai-activity';
 
 export interface UserLocationDTO {
   id: string;
@@ -344,15 +350,24 @@ function buildQuery(params: Record<string, string | number | boolean | null | un
   return str ? `?${str}` : '';
 }
 
+function platformProviderLabel(): string {
+  return formatPlatformProviderName(getPlatformAiProvider()).label;
+}
+
 export const api = {
   // Health
-  getHealth() {
-    return request<{
+  async getHealth() {
+    const res = await request<{
       ok: boolean;
+      environment?: string;
       aiProvider: string;
       googleOAuthEnabled?: boolean;
+      demoLoginEnabled?: boolean;
+      emailDeliveryConfigured?: boolean;
       ts: string;
     }>('/api/health');
+    setPlatformAiProvider(res.aiProvider);
+    return res;
   },
 
   // Auth & Profile
@@ -408,7 +423,12 @@ export const api = {
     });
   },
   verifyDev() {
-    return request<{ ok?: boolean; emailVerified?: boolean; user?: UserProfileDTO }>('/api/me/verify-dev', {
+    return request<{
+      ok?: boolean;
+      emailVerified?: boolean;
+      verificationEmailSent?: boolean;
+      user?: UserProfileDTO;
+    }>('/api/me/verify-dev', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -498,10 +518,20 @@ export const api = {
 
   // Quick-List
   parseQuickList(text: string, history?: Array<{ role: 'user' | 'assistant'; content: string }>) {
-    return request<QuickListParseResponse>('/api/quick-list/parse', {
-      method: 'POST',
-      body: JSON.stringify({ text, history }),
-    });
+    return trackAiActivity(
+      {
+        kind: 'quick_list',
+        label: 'Quick-List Extract',
+        detail: text.slice(0, 48),
+        source: 'platform',
+        provider: platformProviderLabel(),
+      },
+      () =>
+        request<QuickListParseResponse>('/api/quick-list/parse', {
+          method: 'POST',
+          body: JSON.stringify({ text, history }),
+        })
+    );
   },
   commitQuickList(payload: {
     items: QuickListDraftItem[];
@@ -525,13 +555,39 @@ export const api = {
       mode: opts?.mode,
       compareStrategyId: opts?.compareStrategyId,
     });
-    return request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}${qs}`);
+    const run = () => request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}${qs}`);
+    if (
+      opts?.strategyId === 'fast_llm_edge@v1' ||
+      opts?.strategyId === 'frontier_bundle@v1'
+    ) {
+      return trackAiActivity(
+        {
+          kind: 'deep_rerank',
+          label: 'AI Match Scoring',
+          detail: opts.strategyId,
+          source: 'platform',
+          provider: platformProviderLabel(),
+        },
+        run
+      );
+    }
+    return run();
   },
   rerankMatches(itemId: string, strategyId = 'frontier_bundle@v1') {
-    return request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}/rerank`, {
-      method: 'POST',
-      body: JSON.stringify({ strategyId }),
-    });
+    return trackAiActivity(
+      {
+        kind: 'deep_rerank',
+        label: 'Deep Match Audit',
+        detail: strategyId,
+        source: 'platform',
+        provider: platformProviderLabel(),
+      },
+      () =>
+        request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}/rerank`, {
+          method: 'POST',
+          body: JSON.stringify({ strategyId }),
+        })
+    );
   },
   saveUserMatchOverride(payload: {
     fromItemId: string;
@@ -559,10 +615,19 @@ export const api = {
     candidateItemId: string;
     signals?: EdgeSignals;
   }) {
-    return request<{ rationale: string; negotiationTips?: string[] }>('/api/matches/explain', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return trackAiActivity(
+      {
+        kind: 'explain',
+        label: 'Match Rationale',
+        source: 'platform',
+        provider: platformProviderLabel(),
+      },
+      () =>
+        request<{ rationale: string; negotiationTips?: string[] }>('/api/matches/explain', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        })
+    );
   },
 
   // Projects
@@ -661,12 +726,21 @@ export const api = {
     });
   },
   askAiNegotiator(id: string, prompt?: string) {
-    return request<{ message: ChatMessageDTO; suggestions?: string[] }>(
-      `/api/trades/${encodeURIComponent(id)}/negotiate`,
+    return trackAiActivity(
       {
-        method: 'POST',
-        body: JSON.stringify({ prompt: prompt ?? '' }),
-      }
+        kind: 'negotiate',
+        label: 'AI Negotiator',
+        source: 'platform',
+        provider: platformProviderLabel(),
+      },
+      () =>
+        request<{ message: ChatMessageDTO; suggestions?: string[] }>(
+          `/api/trades/${encodeURIComponent(id)}/negotiate`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ prompt: prompt ?? '' }),
+          }
+        )
     );
   },
 
@@ -708,10 +782,20 @@ export const api = {
     });
   },
   auditSampleWithJudge(limit = 5) {
-    return request<{ audited: JudgeAuditItemDTO[] }>('/api/admin/learning/audit-sample', {
-      method: 'POST',
-      body: JSON.stringify({ limit }),
-    });
+    return trackAiActivity(
+      {
+        kind: 'judge_audit',
+        label: 'Frontier Judge Audit',
+        detail: `${limit} samples`,
+        source: 'platform',
+        provider: platformProviderLabel(),
+      },
+      () =>
+        request<{ audited: JudgeAuditItemDTO[] }>('/api/admin/learning/audit-sample', {
+          method: 'POST',
+          body: JSON.stringify({ limit }),
+        })
+    );
   },
   promoteAuditToGolden(outcomeId: string) {
     return request<{ ok: boolean; fixtureId?: string }>('/api/admin/learning/promote-golden', {

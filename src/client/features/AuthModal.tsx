@@ -38,6 +38,7 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
     retry: false,
   });
   const googleEnabled = Boolean(healthQuery.data?.googleOAuthEnabled);
+  const demoEnabled = Boolean(healthQuery.data?.demoLoginEnabled);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -297,33 +298,35 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
           </button>
         </form>
 
-        <div className="border-t border-[var(--border-default)] pt-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-              1-Click Demo Trader Quick-Login
-            </span>
-            <span className="text-[11px] font-mono text-[var(--text-muted)]">pw: barter1234</span>
+        {demoEnabled ? (
+          <div className="border-t border-[var(--border-default)] pt-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                1-Click Demo Trader Quick-Login
+              </span>
+              <span className="text-[11px] font-mono text-[var(--text-muted)]">pw: barter1234</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {DEMO_TRADERS.map((trader) => (
+                <button
+                  key={trader.slug}
+                  type="button"
+                  disabled={demoLoading !== null}
+                  onClick={() => handleDemoLogin(trader.slug, trader.label)}
+                  className="bv-btn bv-btn-secondary flex-col items-start text-left px-2.5 py-2 gap-0.5"
+                >
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    {demoLoading === trader.slug ? 'Signing in…' : trader.label}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)] truncate w-full">
+                    {trader.role}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {DEMO_TRADERS.map((trader) => (
-              <button
-                key={trader.slug}
-                type="button"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin(trader.slug, trader.label)}
-                className="bv-btn bv-btn-secondary flex-col items-start text-left px-2.5 py-2 gap-0.5"
-              >
-                <span className="text-xs font-bold text-[var(--text-primary)]">
-                  {demoLoading === trader.slug ? 'Signing in…' : trader.label}
-                </span>
-                <span className="text-[10px] text-[var(--text-muted)] truncate w-full">
-                  {trader.role}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
+        ) : null}
       </div>
     </ModalDialog>
   );

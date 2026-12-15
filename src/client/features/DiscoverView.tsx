@@ -22,6 +22,7 @@ import {
   type ItemKind,
 } from '../../core/domain/types';
 import { TrustBadge } from '../components/TrustBadge';
+import { ValueTierBadge, ValueTierGuideButton } from '../components/ValueTier';
 import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '../lib/api';
 
 interface DiscoverViewProps {
@@ -123,7 +124,8 @@ export function DiscoverView({
               Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ValueTierGuideButton />
             <button
               type="button"
               onClick={() => setShowFilters((s) => !s)}
@@ -437,14 +439,12 @@ export function DiscoverView({
                         <BadgeIcon className="w-3 h-3" />
                         {badge.label}
                       </span>
-                      <span className="text-[11px] font-medium text-[var(--text-muted)] inline-flex items-center gap-1">
-                        {item.itemKind === 'digital' || item.itemKind === 'service' ? (
-                          <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
-                        ) : (
-                          <Wrench className="w-3 h-3" />
-                        )}
-                        {item.category} · Tier {item.estimatedValueTier}/5
-                      </span>
+                      <ValueTierBadge
+                        tier={item.estimatedValueTier}
+                        variant="default"
+                        interactive
+                        isGift={item.intent === 'offer_gift'}
+                      />
                     </div>
 
                     <button
@@ -469,6 +469,14 @@ export function DiscoverView({
                     ) : null}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+                        {item.itemKind === 'digital' || item.itemKind === 'service' ? (
+                          <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
+                        ) : (
+                          <Wrench className="w-3 h-3" />
+                        )}
+                        {item.category}
+                      </span>
                       {item.itemKind === 'digital' ? (
                         <span className="inline-flex items-center gap-1 text-[var(--brand-primary)] font-medium">
                           <Globe className="w-3 h-3" /> Remote / Digital

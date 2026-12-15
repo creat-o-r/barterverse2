@@ -317,6 +317,10 @@ export async function startProductionServer(): Promise<void> {
     ai: createPlatformAI(process.env),
     indexHtmlTemplate: readLocalIndexHtmlTemplate,
     isDev: process.env.NODE_ENV !== 'production',
+    environment:
+      process.env.ENVIRONMENT ??
+      (process.env.NODE_ENV === 'production' ? 'production' : 'development'),
+    emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
     baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
     authSecret: process.env.BETTER_AUTH_SECRET,
     googleClientId: process.env.GOOGLE_CLIENT_ID,

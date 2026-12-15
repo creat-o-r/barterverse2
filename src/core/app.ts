@@ -805,12 +805,16 @@ export function createApp(ports: AppPorts) {
   const app = root
     // Health
     .get('/api/health', (c) => {
+      const envName = ports.environment ?? (ports.isDev ? 'development' : 'production');
       return c.json({
         ok: true,
+        environment: envName,
         aiProvider: ports.ai.providerName,
         googleOAuthEnabled: Boolean(
           ports.googleClientId?.trim() && ports.googleClientSecret?.trim()
         ),
+        demoLoginEnabled: envName !== 'production',
+        emailDeliveryConfigured: Boolean(ports.emailDeliveryConfigured),
         ts: new Date().toISOString(),
       });
     })
@@ -857,8 +861,20 @@ export function createApp(ports: AppPorts) {
     .post('/api/me/verify-dev', async (c) => {
       const me = await getSessionUser(c);
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
-      if (!ports.isDev) {
-        return c.json({ error: 'Dev verification is disabled in production' }, 403);
+      const envName = ports.environment ?? (ports.isDev ? 'development' : 'production');
+      if (envName === 'production' && ports.emailDeliveryConfigured) {
+        if (ports.sendEmail) {
+          await auth.api.sendVerificationEmail({
+            body: { email: me.email, callbackURL: ports.baseUrl ?? '/' },
+            headers: c.req.raw.headers,
+          });
+          return c.json({
+            ok: true,
+            verificationEmailSent: true,
+            emailVerified: me.emailVerified,
+          });
+        }
+        return c.json({ error: 'Email verification requires the link sent to your inbox' }, 403);
       }
       const [updated] = await db
         .update(user)
@@ -1387,7 +1403,7 @@ export function createApp(ports: AppPorts) {
         }>({
           tier: 'fast',
           system:
-            'Extract structured BarterVerse listings from the user text. Include intent (offer_trade, offer_gift, want), itemKind (physical, service, digital), flexibility (strict, category, any), condition (new, like_new, good, fair, for_parts, not_applicable), category, name, description, estimatedValueTier (1-5), deliveryMethods, desiredCategories, and returnWants.',
+            'Extract structured BarterVerse listings from the user text. Include intent (offer_trade, offer_gift, want), itemKind (physical, service, digital), flexibility (strict, category, any), condition (new, like_new, good, fair, for_parts, not_applicable), category, name, description, estimatedValueTier (1=Starter <$25, 2=Casual $25-$100, 3=Mid-Range $100-$400, 4=Premium $400-$1,200, 5=Flagship $1,200+), deliveryMethods, desiredCategories, and returnWants.',
           prompt: JSON.stringify({ text: body.text, history: body.history ?? [] }),
           jsonSchema: {
             type: 'object',
@@ -1816,6 +1832,7 @@ export function createApp(ports: AppPorts) {
           lower === 'content-type' ||
           lower === 'authorization' ||
           lower === 'x-api-key' ||
+          lower === 'x-goog-api-key' ||
           lower === 'anthropic-version' ||
           lower === 'anthropic-dangerous-direct-browser-access' ||
           lower === 'http-referer' ||
@@ -1824,7 +1841,7 @@ export function createApp(ports: AppPorts) {
           forwardHeaders.set(k, v);
         }
       }
-      if (!forwardHeaders.has('Content-Type')) {
+      if (payload.method !== 'GET' && !forwardHeaders.has('Content-Type')) {
         forwardHeaders.set('Content-Type', 'application/json');
       }
 
