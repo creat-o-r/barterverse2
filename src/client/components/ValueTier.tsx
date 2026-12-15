@@ -144,7 +144,7 @@ export function ValueTierPopoverPanel({
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2">
         <div>
           <h3 className="text-sm font-bold text-[var(--text-primary)]">
-            Swap Scale Guide (1–5)
+            Swap Tier Guide (1–5)
           </h3>
           <p className="text-[11px] text-[var(--text-muted)]">
             No cash values — items &amp; skills are matched by relative barter weight
@@ -153,7 +153,7 @@ export function ValueTierPopoverPanel({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close swap scale guide"
+          aria-label="Close swap tier guide"
           className="bv-btn bv-btn-ghost p-1 rounded-lg"
         >
           <X className="w-4 h-4" />
@@ -176,8 +176,9 @@ export function ValueTierPopoverPanel({
               <div className="space-y-0.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <ValueTierMeter tier={t.tier} activeColor={palette.accent} />
-                  <span className="font-bold text-[var(--text-primary)]">{t.label}</span>
-                  <span className="text-[11px] text-[var(--text-muted)]">({t.tier} of 5)</span>
+                  <span className="font-bold text-[var(--text-primary)]">
+                    Tier {t.tier} · {t.label}
+                  </span>
                   {isCurrent ? (
                     <span
                       className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
@@ -206,8 +207,8 @@ export function ValueTierPopoverPanel({
       </ul>
 
       <p className="text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-default)] pt-2 leading-relaxed">
-        <strong>How matching uses scale:</strong> Same level = balanced · 1 step apart = close
-        swap · 2+ steps = bundle to balance · Gifts = always fair.
+        <strong>How matching uses tiers:</strong> Same tier = balanced · ±1 tier = close
+        swap · ±2+ tiers = bundle to balance · Gifts = always fair.
       </p>
     </div>
   );
@@ -238,16 +239,16 @@ export function ValueTierBadge({
       ? 'Free share'
       : 'Free share · No swap needed'
     : variant === 'compact'
-      ? info.label
+      ? `Tier ${info.tier} · ${info.label}`
       : variant === 'full'
         ? isGift
-          ? `Free share · ${info.label} (${info.tier} of 5)`
-          : `${info.label} · ${info.effortAnchor} (${info.tier} of 5)`
-        : `${info.label} · ${info.effortAnchor}`;
+          ? `Free share · Tier ${info.tier} of 5 (${info.label})`
+          : `Tier ${info.tier} of 5 · ${info.label} (${info.effortAnchor})`
+        : `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
 
   const pillTitle = isGift
-    ? `Free share (${info.label}, ${info.tier} of 5) — freely gifted, no equal swap expected`
-    : `${info.label} (${info.tier} of 5, ${info.effortAnchor}): ${info.examples}`;
+    ? `Free share (Tier ${info.tier} of 5 · ${info.label}) — freely gifted, no equal swap expected`
+    : `Tier ${info.tier} of 5 · ${info.label} (${info.effortAnchor}): ${info.examples}`;
 
   if (!interactive) {
     return (
@@ -306,7 +307,7 @@ export interface ValueTierGuideButtonProps {
 
 export function ValueTierGuideButton({
   highlightTier,
-  label = 'Swap Scale',
+  label = 'Swap Tiers (1–5)',
   className = '',
 }: ValueTierGuideButtonProps) {
   const { popoverId, popoverRef, open, closePopover } = usePopoverToggleState();
@@ -413,6 +414,7 @@ export interface ValueTierSelectorProps {
   value: number;
   onChange: (tier: number) => void;
   isGift?: boolean;
+  compact?: boolean;
   name?: string;
 }
 
@@ -420,6 +422,7 @@ export function ValueTierSelector({
   value,
   onChange,
   isGift = false,
+  compact = false,
   name,
 }: ValueTierSelectorProps) {
   const fallbackName = useId();
@@ -430,9 +433,9 @@ export function ValueTierSelector({
   return (
     <fieldset className="space-y-2 border-0 p-0 m-0">
       <legend className="block text-xs font-semibold text-[var(--text-secondary)] p-0 mb-1.5">
-        Swap Scale —{' '}
+        Swap Tier —{' '}
         <strong className="text-[var(--text-primary)]">
-          {selected.label} · {selected.effortAnchor} ({selected.tier} of 5)
+          Tier {selected.tier} of 5 · {selected.label} ({selected.effortAnchor})
         </strong>
       </legend>
 
@@ -454,7 +457,10 @@ export function ValueTierSelector({
               />
               <label
                 htmlFor={inputId}
-                className="bv-tier-radio-card flex sm:flex-col items-center sm:items-start justify-between gap-1.5 rounded-xl border p-2.5 cursor-pointer transition h-full"
+                title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+                className={`bv-tier-radio-card flex sm:flex-col items-center sm:items-start justify-between rounded-xl border cursor-pointer transition h-full ${
+                  compact ? 'gap-1 p-1.5' : 'gap-1.5 p-2.5'
+                }`}
                 style={{
                   backgroundColor: isChecked ? palette.bg : 'var(--bg-subtle)',
                   borderColor: isChecked ? palette.border : 'var(--border-default)',
@@ -465,7 +471,7 @@ export function ValueTierSelector({
                     className="text-[11px] font-bold"
                     style={{ color: isChecked ? palette.fg : 'var(--text-muted)' }}
                   >
-                    {t.tier} of 5
+                    Tier {t.tier}
                   </span>
                   <ValueTierMeter tier={t.tier} activeColor={palette.accent} />
                 </div>
@@ -486,22 +492,123 @@ export function ValueTierSelector({
         })}
       </div>
 
-      <p
-        className="rounded-lg px-3 py-2 text-[11px] leading-relaxed border"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: selectedPalette.border,
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <strong className="text-[var(--text-primary)]">
-          {selected.label} ({selected.effortAnchor}, {selected.tier} of 5):
-        </strong>{' '}
-        Typical examples: {selected.examples}.{' '}
-        {isGift
-          ? 'Gift listings are freely shared — recipients are not expected to match value.'
-          : 'Matches pair best within 1 step on the scale; larger gaps may suggest bundling extras.'}
-      </p>
+      {!compact ? (
+        <p
+          className="rounded-lg px-3 py-2 text-[11px] leading-relaxed border"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: selectedPalette.border,
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <strong className="text-[var(--text-primary)]">
+            Tier {selected.tier} · {selected.label} ({selected.effortAnchor}):
+          </strong>{' '}
+          Typical examples: {selected.examples}.{' '}
+          {isGift
+            ? 'Gift listings are freely shared — recipients are not expected to match value.'
+            : 'Matches pair best within ±1 tier; larger gaps may suggest bundling extras.'}
+        </p>
+      ) : null}
     </fieldset>
+  );
+}
+
+export interface ValueTierStripProps {
+  selectedTier?: number | null;
+  onSelectTier?: (tier: number | null) => void;
+  className?: string;
+}
+
+export function ValueTierStrip({
+  selectedTier = null,
+  onSelectTier,
+  className = '',
+}: ValueTierStripProps) {
+  if (!onSelectTier) {
+    return (
+      <div
+        data-testid="value-tier-strip"
+        className={`rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-2.5 space-y-2 ${className}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+          <span className="font-bold text-[var(--text-primary)]">
+            Swap Tiers (1–5) — no cash values
+          </span>
+          <span className="text-[var(--text-muted)]">
+            Matched by relative barter weight &amp; effort
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+          {VALUE_TIERS.map((t) => {
+            const palette = getTierPalette(t.tone);
+            return (
+              <div
+                key={t.tier}
+                title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-bold" style={{ color: palette.fg }}>
+                    Tier {t.tier} · {t.label}
+                  </span>
+                  <ValueTierMeter tier={t.tier} activeColor={palette.accent} />
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)] truncate">
+                  {t.effortAnchor}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="value-tier-strip"
+      className={`flex flex-wrap items-center gap-1.5 pt-1 ${className}`}
+    >
+      <span className="text-[11px] font-semibold text-[var(--text-muted)] mr-1">
+        Swap Tiers:
+      </span>
+      <button
+        type="button"
+        aria-pressed={selectedTier === null}
+        onClick={() => onSelectTier(null)}
+        className={`bv-btn text-[11px] py-1 px-2.5 rounded-full ${
+          selectedTier === null
+            ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+            : 'bv-btn-secondary'
+        }`}
+      >
+        All Tiers
+      </button>
+      {VALUE_TIERS.map((t) => {
+        const palette = getTierPalette(t.tone);
+        const active = selectedTier === t.tier;
+        return (
+          <button
+            key={t.tier}
+            type="button"
+            aria-pressed={active}
+            title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+            onClick={() => onSelectTier(active ? null : t.tier)}
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer transition"
+            style={{
+              backgroundColor: active ? palette.bg : 'var(--bg-subtle)',
+              color: active ? palette.fg : 'var(--text-secondary)',
+              borderColor: active ? palette.border : 'var(--border-default)',
+            }}
+          >
+            <ValueTierMeter tier={t.tier} activeColor={palette.accent} />
+            <span>
+              Tier {t.tier} · {t.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }

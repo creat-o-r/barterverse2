@@ -442,12 +442,12 @@ export function getValueTierInfo(tier: number): ValueTierInfo {
 
 export function formatValueTierOption(tier: number): string {
   const info = getValueTierInfo(tier);
-  return `${info.label} · ${info.effortAnchor} (${info.tier} of 5)`;
+  return `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
 }
 
 export function formatValueTierCompact(tier: number): string {
   const info = getValueTierInfo(tier);
-  return `${info.label} · ${info.effortAnchor}`;
+  return `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
 }
 
 export interface TierParityInfo {
@@ -477,30 +477,30 @@ export function getTierParityInfo(
     return {
       delta,
       status: 'even',
-      shortLabel: 'Even Swap',
-      detail: `Both are ${a.label} (${a.tier} of 5) — balanced trade.`,
+      shortLabel: 'Even Tier',
+      detail: `Both are Tier ${a.tier} · ${a.label} — balanced trade.`,
     };
   }
   if (delta === 1) {
     return {
       delta,
       status: 'close',
-      shortLabel: 'Close Match',
-      detail: `One step apart (${a.label} vs ${b.label}) — strong swap balance.`,
+      shortLabel: 'Close Tier',
+      detail: `One tier apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — strong swap balance.`,
     };
   }
   if (delta === 2) {
     return {
       delta,
       status: 'gap',
-      shortLabel: 'Swap Gap',
-      detail: `Two steps apart (${a.label} vs ${b.label}) — consider bundling an extra item to balance.`,
+      shortLabel: 'Tier Gap',
+      detail: `Two tiers apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — consider bundling an extra item to balance.`,
     };
   }
   return {
     delta,
     status: 'lopsided',
-    shortLabel: 'Large Gap',
-    detail: `Three+ steps apart (${a.label} vs ${b.label}) — heavily unbalanced for a 1-for-1 trade.`,
+    shortLabel: 'Large Tier Gap',
+    detail: `Three+ tiers apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — heavily unbalanced for a 1-for-1 trade.`,
   };
 }

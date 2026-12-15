@@ -52,10 +52,10 @@ describe('Swap Scale (value tier) and parity helpers', () => {
   });
 
   it('formats option and compact labels in plain barter language without $ or T-codes', () => {
-    expect(formatValueTierOption(1)).toBe('Small · Quick favor (1 of 5)');
-    expect(formatValueTierOption(4)).toBe('Major · Full-day skill (4 of 5)');
-    expect(formatValueTierCompact(3)).toBe('Substantial · Half-day skill');
-    expect(formatValueTierCompact(5)).toBe('Flagship · Multi-day project');
+    expect(formatValueTierOption(1)).toBe('Tier 1 · Small (Quick favor)');
+    expect(formatValueTierOption(4)).toBe('Tier 4 · Major (Full-day skill)');
+    expect(formatValueTierCompact(3)).toBe('Tier 3 · Substantial (Half-day skill)');
+    expect(formatValueTierCompact(5)).toBe('Tier 5 · Flagship (Multi-day project)');
     for (const n of [1, 2, 3, 4, 5]) {
       expect(formatValueTierOption(n)).not.toMatch(/\$|\bT[1-5]\b/);
       expect(formatValueTierCompact(n)).not.toMatch(/\$|\bT[1-5]\b/);

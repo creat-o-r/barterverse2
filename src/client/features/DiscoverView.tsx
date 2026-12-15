@@ -22,7 +22,11 @@ import {
   type ItemKind,
 } from '../../core/domain/types';
 import { TrustBadge } from '../components/TrustBadge';
-import { ValueTierBadge, ValueTierGuideButton } from '../components/ValueTier';
+import {
+  ValueTierBadge,
+  ValueTierGuideButton,
+  ValueTierStrip,
+} from '../components/ValueTier';
 import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '../lib/api';
 
 interface DiscoverViewProps {
@@ -90,6 +94,7 @@ export function DiscoverView({
     category: '',
     itemKind: '',
     condition: '',
+    valueTier: null,
     maxDistanceKm: null,
     deliveryMethod: '',
     minScore: null,
@@ -185,9 +190,11 @@ export function DiscoverView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setFilters((p) => ({ ...p, intent: '', ownerId: '', page: 1 }))}
+            onClick={() =>
+              setFilters((p) => ({ ...p, intent: '', ownerId: '', valueTier: null, page: 1 }))
+            }
             className={`bv-btn text-xs py-1 px-3 rounded-full ${
-              !filters.intent && !filters.ownerId
+              !filters.intent && !filters.ownerId && !filters.valueTier
                 ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                 : 'bv-btn-secondary'
             }`}
@@ -242,6 +249,12 @@ export function DiscoverView({
             </button>
           ) : null}
         </div>
+
+        {/* Always-visible Swap Tiers filter & scale bar */}
+        <ValueTierStrip
+          selectedTier={filters.valueTier ?? null}
+          onSelectTier={(tier) => setFilters((p) => ({ ...p, valueTier: tier, page: 1 }))}
+        />
 
         {/* Expanded Filter grid */}
         {showFilters ? (

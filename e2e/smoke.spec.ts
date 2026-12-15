@@ -155,40 +155,55 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await page.goto('/');
 
-    // Discover cards show pure-barter Swap Scale labels with zero $ currency anywhere
-    await expect(page.getByText(/Substantial · Half-day skill/i).first()).toBeVisible();
+    // Discover immediately renders the always-visible Swap Tiers bar & cards with zero $ currency
+    const tierStrip = page.getByTestId('value-tier-strip');
+    await expect(tierStrip).toBeVisible();
+    await expect(tierStrip.getByText('Tier 1 · Small')).toBeVisible();
+    await expect(tierStrip.getByText('Tier 5 · Flagship')).toBeVisible();
+    await expect(page.getByText(/Tier 3 · Substantial \(Half-day skill\)/i).first()).toBeVisible();
     const bodyText = await page.locator('body').innerText();
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
 
-    // Swap Scale popover explains all 5 barter levels with zero $ currency
+    // Clicking a Swap Tier pill filters Discover items via /api/items?valueTier=4
+    await tierStrip.getByRole('button', { name: /Tier 4 · Major/i }).click();
+    await expect(page.getByText(/Tier 4 · Major \(Full-day skill\)/i).first()).toBeVisible();
+    await tierStrip.getByRole('button', { name: 'All Tiers' }).click();
+
+    // Swap Tier popover explains all 5 barter levels with zero $ currency
     await page.getByTestId('value-tier-guide-btn').click();
     const guidePopover = page.getByTestId('value-tier-guide-popover');
     await expect(guidePopover).toBeVisible();
-    await expect(guidePopover.getByText(/Swap Scale Guide \(1–5\)/i)).toBeVisible();
+    await expect(guidePopover.getByText(/Swap Tier Guide \(1–5\)/i)).toBeVisible();
     await expect(guidePopover.getByText('Quick favor')).toBeVisible();
     await expect(guidePopover.getByText('Multi-day project')).toBeVisible();
     expect(await guidePopover.innerText()).not.toContain('$');
-    await guidePopover.getByRole('button', { name: 'Close swap scale guide' }).click();
+    await guidePopover.getByRole('button', { name: 'Close swap tier guide' }).click();
 
-    // List Item modal displays 5 visual radio Swap Scale cards with effort anchors
+    // List Item modal displays 5 visual radio Swap Tier cards above the fold
     await signInAsDemo(page, 'Alice');
     await page.getByRole('button', { name: /List Item/i }).first().click();
 
     const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('Tier 1', { exact: true })).toBeVisible();
     await expect(dialog.getByText('Small', { exact: true })).toBeVisible();
     await expect(dialog.getByText('Full-day skill', { exact: true })).toBeVisible();
     await expect(dialog.getByText('Multi-day project', { exact: true })).toBeVisible();
 
     await dialog.locator('label', { hasText: 'Major' }).click();
-    await expect(dialog.getByText(/Major \(Full-day skill, 4 of 5\):/i)).toBeVisible();
+    await expect(dialog.getByText(/Tier 4 · Major \(Full-day skill\):/i)).toBeVisible();
 
-    const uniqueTitle = `Major Scale Camera ${Date.now()}`;
+    const uniqueTitle = `Major Tier Camera ${Date.now()}`;
     await dialog.locator('#item-name').fill(uniqueTitle);
     await dialog.locator('#item-desc').fill('Clean mirrorless body, ready to swap.');
     await dialog.getByRole('button', { name: 'Publish Listing' }).click();
 
     await expect(page.getByText(uniqueTitle).first()).toBeVisible();
-    await expect(page.getByText(/Major · Full-day skill/i).first()).toBeVisible();
+    await expect(page.getByText(/Tier 4 · Major \(Full-day skill\)/i).first()).toBeVisible();
+
+    // Quick-List also shows Swap Tiers strip immediately before extracting cards
+    await page.getByRole('button', { name: /Quick-List/i }).first().click();
+    await expect(page.getByTestId('value-tier-strip')).toBeVisible();
+    await expect(page.getByTestId('value-tier-strip').getByText('Tier 1 · Small')).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 
