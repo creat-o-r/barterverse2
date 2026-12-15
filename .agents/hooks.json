@@ -1,0 +1,16 @@
+{
+  "ci-cd-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/ci-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
