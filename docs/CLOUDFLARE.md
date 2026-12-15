@@ -63,13 +63,20 @@ npm run cf:tail:staging
 npm run cf:tail
 ```
 
-## 4. Enable GitHub Actions Auto-Deploy
-In your GitHub repository settings (and per `staging` / `production` GitHub Environments):
+## 4. Gated GitHub Actions CI/CD Pipeline
+All staging and production deployments are gated inside [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+- **`fast-gate`**, **`postgres-e2e`**, and **`verify-deploy-targets`** must all pass before any deploy runs.
+- **`deploy-staging`** runs only after all 3 CI jobs pass (on `staging` or `main`), and enforces `npm run smoke` against staging.
+- **`deploy-production`** runs only after `deploy-staging` succeeds on `main`.
+- **Branch protections:** `main` requires a PR + all 3 CI checks (`enforce_admins: true`), `staging` requires all 3 CI checks, and GitHub `staging`/`production` Environments restrict deployments to their allowed branches.
+- *(Optional)* To also prevent accidental local direct deploys from your workstation, run `npx.cmd wrangler logout`.
+
+Repository & Environment configuration:
 - **Secrets:**
   - `CLOUDFLARE_API_TOKEN`
   - `CLOUDFLARE_ACCOUNT_ID`: `b6d72597833f76dbf4ad1c107f193145`
 - **Variables:**
-  - `CLOUDFLARE_DEPLOY_ENABLED=true` (enables automatic deploys on push to `staging` and `main`; manual `workflow_dispatch` works even without this variable)
+  - `CLOUDFLARE_DEPLOY_ENABLED=true`
   - `DEPLOY_URL`:
     - `staging` environment: `https://barterverse2-staging.tlayenplatform.workers.dev`
     - `production` environment: `https://barterverse2.tlayenplatform.workers.dev`
