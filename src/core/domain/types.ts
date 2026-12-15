@@ -392,8 +392,9 @@ export type ValueTierTone = 'slate' | 'emerald' | 'teal' | 'indigo' | 'amber';
 export interface ValueTierInfo {
   tier: ValueTierNumber;
   label: string;
-  effortAnchor: string;
-  examples: string;
+  generalAnchor: string;
+  anchorByKind: Record<ItemKind, string>;
+  examplesByKind: Record<ItemKind, string>;
   tone: ValueTierTone;
 }
 
@@ -401,36 +402,81 @@ export const VALUE_TIERS: readonly ValueTierInfo[] = [
   {
     tier: 1,
     label: 'Small',
-    effortAnchor: 'Quick favor',
-    examples: 'Books, cables, spare foam tiles, 30-min favor',
+    generalAnchor: 'Pocket item or quick favor',
+    anchorByKind: {
+      physical: 'Pocket / accessory',
+      service: 'Quick favor',
+      digital: 'Small file / tip',
+    },
+    examplesByKind: {
+      physical: 'Books, cables, spare foam tiles, small parts',
+      service: '30-min favor, quick errand, brief advice',
+      digital: 'Short guide, preset, quick review',
+    },
     tone: 'slate',
   },
   {
     tier: 2,
     label: 'Everyday',
-    effortAnchor: '1–2h help',
-    examples: 'Cookware, yoga gear, board games, short task',
+    generalAnchor: 'Common item or 1–2h help',
+    anchorByKind: {
+      physical: 'Common item',
+      service: '1–2h help',
+      digital: 'Template / asset',
+    },
+    examplesByKind: {
+      physical: 'Cookware, yoga gear, board games, desk lamp',
+      service: '1–2h tutoring, minor repair, short task',
+      digital: 'Icon pack, sheet template, starter asset',
+    },
     tone: 'emerald',
   },
   {
     tier: 3,
     label: 'Substantial',
-    effortAnchor: 'Half-day skill',
-    examples: 'Prime lenses, keyboards, studio panels, 4h trade work',
+    generalAnchor: 'Solid gear or half-day skill',
+    anchorByKind: {
+      physical: 'Solid gear',
+      service: 'Half-day skill',
+      digital: 'Full kit / audit',
+    },
+    examplesByKind: {
+      physical: 'Prime lenses, keyboards, studio panels, furniture',
+      service: '4h licensed trade work, photo shoot, coaching',
+      digital: 'Complete design kit, site or code audit',
+    },
     tone: 'teal',
   },
   {
     tier: 4,
     label: 'Major',
-    effortAnchor: 'Full-day skill',
-    examples: 'Tablets, cameras, guitars, espresso machines',
+    generalAnchor: 'High-end gear or full-day skill',
+    anchorByKind: {
+      physical: 'High-end gear',
+      service: 'Full-day skill',
+      digital: 'Custom build',
+    },
+    examplesByKind: {
+      physical: 'Tablets, cameras, guitars, espresso machines',
+      service: 'Full-day craft work, event coverage, installation',
+      digital: 'Custom app feature, full brand package',
+    },
     tone: 'indigo',
   },
   {
     tier: 5,
     label: 'Flagship',
-    effortAnchor: 'Multi-day project',
-    examples: 'Pro laptops, studio rigs, bikes, major builds',
+    generalAnchor: 'Centerpiece gear or multi-day project',
+    anchorByKind: {
+      physical: 'Centerpiece gear',
+      service: 'Multi-day project',
+      digital: 'Full system',
+    },
+    examplesByKind: {
+      physical: 'Pro laptops, studio rigs, bikes, major gear',
+      service: 'Multi-day renovation, ongoing consulting, major build',
+      digital: 'End-to-end platform, complete course suite',
+    },
     tone: 'amber',
   },
 ] as const;
@@ -440,14 +486,31 @@ export function getValueTierInfo(tier: number): ValueTierInfo {
   return VALUE_TIERS[safeTier - 1]!;
 }
 
-export function formatValueTierOption(tier: number): string {
+export function getValueTierAnchor(tier: number, itemKind?: ItemKind): string {
   const info = getValueTierInfo(tier);
-  return `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
+  return itemKind ? info.anchorByKind[itemKind] : info.generalAnchor;
 }
 
-export function formatValueTierCompact(tier: number): string {
+export function getValueTierExamples(tier: number, itemKind?: ItemKind): string {
   const info = getValueTierInfo(tier);
-  return `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
+  if (itemKind) {
+    return info.examplesByKind[itemKind];
+  }
+  return `${info.examplesByKind.physical}; or ${info.examplesByKind.service.toLowerCase()}`;
+}
+
+export function formatValueTierOption(tier: number, itemKind?: ItemKind): string {
+  const info = getValueTierInfo(tier);
+  return itemKind
+    ? `Tier ${info.tier} · ${info.label} (${info.anchorByKind[itemKind]})`
+    : `Tier ${info.tier} · ${info.label}`;
+}
+
+export function formatValueTierCompact(tier: number, itemKind?: ItemKind): string {
+  const info = getValueTierInfo(tier);
+  return itemKind
+    ? `Tier ${info.tier} · ${info.label} (${info.anchorByKind[itemKind]})`
+    : `Tier ${info.tier} · ${info.label}`;
 }
 
 export interface TierParityInfo {

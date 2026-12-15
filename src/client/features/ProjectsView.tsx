@@ -333,6 +333,7 @@ export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProp
                           </p>
                           <ValueTierBadge
                             tier={item.estimatedValueTier}
+                            itemKind={item.itemKind}
                             variant="compact"
                             interactive
                             isGift={item.intent === 'offer_gift'}

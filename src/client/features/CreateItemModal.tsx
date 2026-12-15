@@ -235,14 +235,6 @@ export function CreateItemModal({
             />
           </div>
 
-          <div className="sm:col-span-2">
-            <ValueTierSelector
-              value={estimatedValueTier}
-              onChange={setEstimatedValueTier}
-              isGift={intent === 'offer_gift'}
-            />
-          </div>
-
           <div>
             <label htmlFor="item-category" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
               Category
@@ -283,6 +275,15 @@ export function CreateItemModal({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <ValueTierSelector
+              itemKind={itemKind}
+              value={estimatedValueTier}
+              onChange={setEstimatedValueTier}
+              isGift={intent === 'offer_gift'}
+            />
           </div>
 
           <div>

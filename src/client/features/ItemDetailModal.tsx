@@ -219,7 +219,7 @@ export function ItemDetailModal({
       open={Boolean(item)}
       onClose={onClose}
       title={item.name}
-      subtitle={`${item.category} · ${item.itemKind} · ${formatValueTierOption(item.estimatedValueTier)}`}
+      subtitle={`${item.category} · ${item.itemKind} · ${formatValueTierOption(item.estimatedValueTier, item.itemKind)}`}
       size="lg"
       headerActions={
         <button type="button" onClick={handleShare} className="bv-btn bv-btn-secondary text-xs py-1.5">
@@ -295,6 +295,7 @@ export function ItemDetailModal({
           </span>
           <ValueTierBadge
             tier={item.estimatedValueTier}
+            itemKind={item.itemKind}
             variant="full"
             interactive
             isGift={item.intent === 'offer_gift'}
@@ -490,7 +491,7 @@ export function ItemDetailModal({
                     ) : (
                       myOfferables.map((mine) => (
                         <option key={mine.id} value={mine.id}>
-                          {mine.name} ({mine.category} · {formatValueTierCompact(mine.estimatedValueTier)})
+                          {mine.name} ({mine.category} · {formatValueTierCompact(mine.estimatedValueTier, mine.itemKind)})
                         </option>
                       ))
                     )}

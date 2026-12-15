@@ -11,7 +11,10 @@ import {
 import {
   VALUE_TIERS,
   getTierParityInfo,
+  getValueTierAnchor,
+  getValueTierExamples,
   getValueTierInfo,
+  type ItemKind,
   type ValueTierTone,
 } from '../../core/domain/types';
 
@@ -129,15 +132,25 @@ export function ValueTierMeter({
 
 interface ValueTierPopoverPanelProps {
   highlightTier?: number;
+  itemKind?: ItemKind;
   onClose: () => void;
 }
 
 export function ValueTierPopoverPanel({
   highlightTier,
+  itemKind,
   onClose,
 }: ValueTierPopoverPanelProps) {
   const activeTier =
     typeof highlightTier === 'number' ? getValueTierInfo(highlightTier).tier : null;
+  const subtitle =
+    itemKind === 'physical'
+      ? 'No cash values — physical items matched by relative swap weight'
+      : itemKind === 'service'
+        ? 'No cash values — services matched by time & skill effort'
+        : itemKind === 'digital'
+          ? 'No cash values — digital work matched by scope & effort'
+          : 'No cash values — physical gear & services matched by relative barter weight';
 
   return (
     <div className="space-y-3">
@@ -146,9 +159,7 @@ export function ValueTierPopoverPanel({
           <h3 className="text-sm font-bold text-[var(--text-primary)]">
             Swap Tier Guide (1–5)
           </h3>
-          <p className="text-[11px] text-[var(--text-muted)]">
-            No cash values — items &amp; skills are matched by relative barter weight
-          </p>
+          <p className="text-[11px] text-[var(--text-muted)]">{subtitle}</p>
         </div>
         <button
           type="button"
@@ -164,6 +175,8 @@ export function ValueTierPopoverPanel({
         {VALUE_TIERS.map((t) => {
           const palette = getTierPalette(t.tone);
           const isCurrent = activeTier === t.tier;
+          const anchor = getValueTierAnchor(t.tier, itemKind);
+          const examples = getValueTierExamples(t.tier, itemKind);
           return (
             <li
               key={t.tier}
@@ -192,14 +205,14 @@ export function ValueTierPopoverPanel({
                   ) : null}
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-                  {t.examples}
+                  {examples}
                 </p>
               </div>
               <span
                 className="font-bold whitespace-nowrap shrink-0"
                 style={{ color: palette.fg }}
               >
-                {t.effortAnchor}
+                {anchor}
               </span>
             </li>
           );
@@ -216,6 +229,7 @@ export function ValueTierPopoverPanel({
 
 export interface ValueTierBadgeProps {
   tier: number;
+  itemKind?: ItemKind;
   variant?: 'compact' | 'default' | 'full';
   interactive?: boolean;
   isGift?: boolean;
@@ -224,6 +238,7 @@ export interface ValueTierBadgeProps {
 
 export function ValueTierBadge({
   tier,
+  itemKind,
   variant = 'default',
   interactive = false,
   isGift = false,
@@ -233,6 +248,8 @@ export function ValueTierBadge({
   const giftMode = isGift && variant !== 'full';
   const palette = giftMode ? getTierPalette('emerald') : getTierPalette(info.tone);
   const { popoverId, popoverRef, open, closePopover } = usePopoverToggleState();
+  const anchor = itemKind ? getValueTierAnchor(info.tier, itemKind) : null;
+  const examples = getValueTierExamples(info.tier, itemKind);
 
   const labelText = giftMode
     ? variant === 'compact'
@@ -243,12 +260,16 @@ export function ValueTierBadge({
       : variant === 'full'
         ? isGift
           ? `Free share · Tier ${info.tier} of 5 (${info.label})`
-          : `Tier ${info.tier} of 5 · ${info.label} (${info.effortAnchor})`
-        : `Tier ${info.tier} · ${info.label} (${info.effortAnchor})`;
+          : anchor
+            ? `Tier ${info.tier} of 5 · ${info.label} (${anchor})`
+            : `Tier ${info.tier} of 5 · ${info.label}`
+        : anchor
+          ? `Tier ${info.tier} · ${info.label} (${anchor})`
+          : `Tier ${info.tier} · ${info.label}`;
 
   const pillTitle = isGift
     ? `Free share (Tier ${info.tier} of 5 · ${info.label}) — freely gifted, no equal swap expected`
-    : `Tier ${info.tier} of 5 · ${info.label} (${info.effortAnchor}): ${info.examples}`;
+    : `Tier ${info.tier} of 5 · ${info.label} (${getValueTierAnchor(info.tier, itemKind)}): ${examples}`;
 
   if (!interactive) {
     return (
@@ -293,7 +314,11 @@ export function ValueTierBadge({
         popover="auto"
         className="bv-tier-popover bv-card w-[min(92vw,23rem)] p-3.5 text-left text-[var(--text-primary)] shadow-xl"
       >
-        <ValueTierPopoverPanel highlightTier={info.tier} onClose={closePopover} />
+        <ValueTierPopoverPanel
+          highlightTier={info.tier}
+          itemKind={itemKind}
+          onClose={closePopover}
+        />
       </div>
     </span>
   );
@@ -301,12 +326,14 @@ export function ValueTierBadge({
 
 export interface ValueTierGuideButtonProps {
   highlightTier?: number;
+  itemKind?: ItemKind;
   label?: string;
   className?: string;
 }
 
 export function ValueTierGuideButton({
   highlightTier,
+  itemKind,
   label = 'Swap Tiers (1–5)',
   className = '',
 }: ValueTierGuideButtonProps) {
@@ -332,7 +359,11 @@ export function ValueTierGuideButton({
         data-testid="value-tier-guide-popover"
         className="bv-tier-popover bv-card w-[min(92vw,23rem)] p-3.5 text-left text-[var(--text-primary)] shadow-xl"
       >
-        <ValueTierPopoverPanel highlightTier={highlightTier} onClose={closePopover} />
+        <ValueTierPopoverPanel
+          highlightTier={highlightTier}
+          itemKind={itemKind}
+          onClose={closePopover}
+        />
       </div>
     </div>
   );
@@ -413,6 +444,7 @@ export function ValueTierParityPill({
 export interface ValueTierSelectorProps {
   value: number;
   onChange: (tier: number) => void;
+  itemKind?: ItemKind;
   isGift?: boolean;
   compact?: boolean;
   name?: string;
@@ -421,6 +453,7 @@ export interface ValueTierSelectorProps {
 export function ValueTierSelector({
   value,
   onChange,
+  itemKind = 'physical',
   isGift = false,
   compact = false,
   name,
@@ -429,13 +462,15 @@ export function ValueTierSelector({
   const groupName = name ?? `value-tier-${fallbackName}`;
   const selected = getValueTierInfo(value);
   const selectedPalette = getTierPalette(selected.tone);
+  const selectedAnchor = getValueTierAnchor(selected.tier, itemKind);
+  const selectedExamples = getValueTierExamples(selected.tier, itemKind);
 
   return (
     <fieldset className="space-y-2 border-0 p-0 m-0">
       <legend className="block text-xs font-semibold text-[var(--text-secondary)] p-0 mb-1.5">
         Swap Tier —{' '}
         <strong className="text-[var(--text-primary)]">
-          Tier {selected.tier} of 5 · {selected.label} ({selected.effortAnchor})
+          Tier {selected.tier} of 5 · {selected.label} ({selectedAnchor})
         </strong>
       </legend>
 
@@ -444,6 +479,8 @@ export function ValueTierSelector({
           const palette = getTierPalette(t.tone);
           const isChecked = selected.tier === t.tier;
           const inputId = `${groupName}-tier-${t.tier}`;
+          const anchor = getValueTierAnchor(t.tier, itemKind);
+          const examples = getValueTierExamples(t.tier, itemKind);
           return (
             <div key={t.tier} className="relative">
               <input
@@ -457,7 +494,7 @@ export function ValueTierSelector({
               />
               <label
                 htmlFor={inputId}
-                title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+                title={`Tier ${t.tier} · ${t.label} (${anchor}) — ${examples}`}
                 className={`bv-tier-radio-card flex sm:flex-col items-center sm:items-start justify-between rounded-xl border cursor-pointer transition h-full ${
                   compact ? 'gap-1 p-1.5' : 'gap-1.5 p-2.5'
                 }`}
@@ -483,7 +520,7 @@ export function ValueTierSelector({
                     className="text-[11px] font-semibold leading-tight mt-0.5"
                     style={{ color: isChecked ? palette.fg : 'var(--text-secondary)' }}
                   >
-                    {t.effortAnchor}
+                    {anchor}
                   </div>
                 </div>
               </label>
@@ -502,9 +539,9 @@ export function ValueTierSelector({
           }}
         >
           <strong className="text-[var(--text-primary)]">
-            Tier {selected.tier} · {selected.label} ({selected.effortAnchor}):
+            Tier {selected.tier} · {selected.label} ({selectedAnchor}):
           </strong>{' '}
-          Typical examples: {selected.examples}.{' '}
+          Typical examples: {selectedExamples}.{' '}
           {isGift
             ? 'Gift listings are freely shared — recipients are not expected to match value.'
             : 'Matches pair best within ±1 tier; larger gaps may suggest bundling extras.'}
@@ -536,16 +573,17 @@ export function ValueTierStrip({
             Swap Tiers (1–5) — no cash values
           </span>
           <span className="text-[var(--text-muted)]">
-            Matched by relative barter weight &amp; effort
+            Matched by relative item weight or skill effort
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {VALUE_TIERS.map((t) => {
             const palette = getTierPalette(t.tone);
+            const examples = getValueTierExamples(t.tier);
             return (
               <div
                 key={t.tier}
-                title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+                title={`Tier ${t.tier} · ${t.label} (${t.generalAnchor}) — ${examples}`}
                 className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 space-y-0.5"
               >
                 <div className="flex items-center justify-between gap-1">
@@ -555,7 +593,7 @@ export function ValueTierStrip({
                   <ValueTierMeter tier={t.tier} activeColor={palette.accent} />
                 </div>
                 <div className="text-[10px] text-[var(--text-muted)] truncate">
-                  {t.effortAnchor}
+                  {t.generalAnchor}
                 </div>
               </div>
             );
@@ -588,12 +626,13 @@ export function ValueTierStrip({
       {VALUE_TIERS.map((t) => {
         const palette = getTierPalette(t.tone);
         const active = selectedTier === t.tier;
+        const examples = getValueTierExamples(t.tier);
         return (
           <button
             key={t.tier}
             type="button"
             aria-pressed={active}
-            title={`Tier ${t.tier} · ${t.label} (${t.effortAnchor}) — ${t.examples}`}
+            title={`Tier ${t.tier} · ${t.label} (${t.generalAnchor}) — ${examples}`}
             onClick={() => onSelectTier(active ? null : t.tier)}
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer transition"
             style={{

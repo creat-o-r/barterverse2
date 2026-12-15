@@ -454,6 +454,7 @@ export function DiscoverView({
                       </span>
                       <ValueTierBadge
                         tier={item.estimatedValueTier}
+                        itemKind={item.itemKind}
                         variant="default"
                         interactive
                         isGift={item.intent === 'offer_gift'}
