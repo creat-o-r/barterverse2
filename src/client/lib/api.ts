@@ -360,6 +360,7 @@ export const api = {
     const res = await request<{
       ok: boolean;
       environment?: string;
+      gitSha?: string | null;
       aiProvider: string;
       googleOAuthEnabled?: boolean;
       demoLoginEnabled?: boolean;

@@ -809,6 +809,7 @@ export function createApp(ports: AppPorts) {
       return c.json({
         ok: true,
         environment: envName,
+        gitSha: ports.gitSha ?? null,
         aiProvider: ports.ai.providerName,
         googleOAuthEnabled: Boolean(
           ports.googleClientId?.trim() && ports.googleClientSecret?.trim()
