@@ -275,10 +275,12 @@ describe('Auth, OG Injection, BYO-AI Override Isolation, & 3-Loop Learning Engin
       expect(healthRes.status).toBe(200);
       const health = (await healthRes.json()) as {
         environment: string;
+        gitSha: string | null;
         demoLoginEnabled: boolean;
         emailDeliveryConfigured: boolean;
       };
       expect(health.environment).toBe('production');
+      expect(health.gitSha).toBeNull();
       expect(health.demoLoginEnabled).toBe(false);
       expect(health.emailDeliveryConfigured).toBe(false);
 

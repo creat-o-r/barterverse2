@@ -73,4 +73,5 @@ export interface AppPorts {
   authSecret?: string;
   googleClientId?: string;
   googleClientSecret?: string;
+  gitSha?: string;
 }

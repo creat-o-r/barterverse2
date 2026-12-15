@@ -57,6 +57,7 @@ export interface WorkerEnv {
   AI_AUTO_DISCOVER_MODELS?: string;
   R2_PUBLIC_URL?: string;
   ENVIRONMENT?: string;
+  GIT_SHA?: string;
 }
 
 interface RoomMessageRow {
@@ -579,6 +580,7 @@ async function createWorkerPorts(
     authSecret: env.BETTER_AUTH_SECRET,
     googleClientId: env.GOOGLE_CLIENT_ID,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET,
+    gitSha: env.GIT_SHA?.trim() || undefined,
   };
   portsRef = ports;
 

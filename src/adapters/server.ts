@@ -325,6 +325,7 @@ export async function startProductionServer(): Promise<void> {
     authSecret: process.env.BETTER_AUTH_SECRET,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    gitSha: process.env.GIT_SHA?.trim() || undefined,
   };
   portsRef = ports;
 
