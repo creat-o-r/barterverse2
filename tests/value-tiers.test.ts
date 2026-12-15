@@ -6,6 +6,8 @@ import {
   formatValueTierCompact,
   formatValueTierOption,
   getTierParityInfo,
+  getValueTierAnchor,
+  getValueTierExamples,
   getValueTierInfo,
 } from '../src/core/domain/types';
 
@@ -22,7 +24,7 @@ function collectClientSourceFiles(dir: string): string[] {
   return out;
 }
 
-describe('Swap Scale (value tier) and parity helpers', () => {
+describe('Swap Tiers and itemKind-aware anchors', () => {
   it('defines all 5 sequential pure-barter levels without currency or T1-T5 codes', () => {
     expect(VALUE_TIERS).toHaveLength(5);
     expect(VALUE_TIERS.map((t) => t.tier)).toEqual([1, 2, 3, 4, 5]);
@@ -35,12 +37,29 @@ describe('Swap Scale (value tier) and parity helpers', () => {
     ]);
     for (const tier of VALUE_TIERS) {
       expect(tier.label.length).toBeGreaterThan(0);
-      expect(tier.effortAnchor.length).toBeGreaterThan(0);
-      expect(tier.examples.length).toBeGreaterThan(0);
-      expect(tier.label).not.toMatch(/\$|\bT[1-5]\b/);
-      expect(tier.effortAnchor).not.toMatch(/\$|\bT[1-5]\b/);
-      expect(tier.examples).not.toMatch(/\$|\bT[1-5]\b/);
+      expect(tier.generalAnchor.length).toBeGreaterThan(0);
+      expect(tier.generalAnchor).not.toMatch(/\$|\bT[1-5]\b/);
+      for (const kind of ['physical', 'service', 'digital'] as const) {
+        expect(tier.anchorByKind[kind].length).toBeGreaterThan(0);
+        expect(tier.examplesByKind[kind].length).toBeGreaterThan(0);
+        expect(tier.anchorByKind[kind]).not.toMatch(/\$|\bT[1-5]\b/);
+        expect(tier.examplesByKind[kind]).not.toMatch(/\$|\bT[1-5]\b/);
+      }
     }
+  });
+
+  it('never shows service hour or favor anchors on physical items', () => {
+    const hourOrFavor = /\b\d+h\b|half-day|full-day|multi-day|favor/i;
+    for (const tier of VALUE_TIERS) {
+      expect(tier.anchorByKind.physical).not.toMatch(hourOrFavor);
+      expect(tier.examplesByKind.physical).not.toMatch(hourOrFavor);
+      expect(getValueTierAnchor(tier.tier, 'physical')).not.toMatch(hourOrFavor);
+      expect(getValueTierExamples(tier.tier, 'physical')).not.toMatch(hourOrFavor);
+      expect(formatValueTierOption(tier.tier, 'physical')).not.toMatch(hourOrFavor);
+    }
+    expect(getValueTierAnchor(2, 'service')).toBe('1–2h help');
+    expect(getValueTierAnchor(3, 'service')).toBe('Half-day skill');
+    expect(getValueTierAnchor(3, 'digital')).toBe('Full kit / audit');
   });
 
   it('clamps out-of-range or non-finite inputs safely', () => {
@@ -51,11 +70,11 @@ describe('Swap Scale (value tier) and parity helpers', () => {
     expect(getValueTierInfo(Number.NaN).tier).toBe(3);
   });
 
-  it('formats option and compact labels in plain barter language without $ or T-codes', () => {
-    expect(formatValueTierOption(1)).toBe('Tier 1 · Small (Quick favor)');
-    expect(formatValueTierOption(4)).toBe('Tier 4 · Major (Full-day skill)');
-    expect(formatValueTierCompact(3)).toBe('Tier 3 · Substantial (Half-day skill)');
-    expect(formatValueTierCompact(5)).toBe('Tier 5 · Flagship (Multi-day project)');
+  it('formats option and compact labels cleanly for neutral and itemKind-specific contexts', () => {
+    expect(formatValueTierOption(1)).toBe('Tier 1 · Small');
+    expect(formatValueTierOption(4, 'physical')).toBe('Tier 4 · Major (High-end gear)');
+    expect(formatValueTierCompact(3, 'service')).toBe('Tier 3 · Substantial (Half-day skill)');
+    expect(formatValueTierCompact(5, 'digital')).toBe('Tier 5 · Flagship (Full system)');
     for (const n of [1, 2, 3, 4, 5]) {
       expect(formatValueTierOption(n)).not.toMatch(/\$|\bT[1-5]\b/);
       expect(formatValueTierCompact(n)).not.toMatch(/\$|\bT[1-5]\b/);

@@ -367,7 +367,10 @@ export function MatchesView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ValueTierGuideButton highlightTier={queryItem?.estimatedValueTier} />
+            <ValueTierGuideButton
+              highlightTier={queryItem?.estimatedValueTier}
+              itemKind={queryItem?.itemKind}
+            />
             <button
               type="button"
               onClick={onOpenConnectAi}
@@ -411,7 +414,7 @@ export function MatchesView({
                 myItems.map((item) => (
                   <option key={item.id} value={item.id}>
                     [{item.intent.replace('_', ' ')}] {item.name} —{' '}
-                    {formatValueTierCompact(item.estimatedValueTier)}
+                    {formatValueTierCompact(item.estimatedValueTier, item.itemKind)}
                   </option>
                 ))
               )}
@@ -492,6 +495,7 @@ export function MatchesView({
             <span>Your listing&apos;s scale:</span>
             <ValueTierBadge
               tier={queryItem.estimatedValueTier}
+              itemKind={queryItem.itemKind}
               variant="default"
               interactive
               isGift={queryItem.intent === 'offer_gift'}
@@ -656,6 +660,7 @@ export function MatchesView({
                       <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                         <ValueTierBadge
                           tier={cand.estimatedValueTier}
+                          itemKind={cand.itemKind}
                           variant="default"
                           interactive
                           isGift={card.isGiftOverride}
@@ -909,7 +914,12 @@ export function MatchesView({
                       <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
                         Gives: {hop.item.name}
                       </p>
-                      <ValueTierBadge tier={hop.item.estimatedValueTier} variant="compact" interactive />
+                      <ValueTierBadge
+                        tier={hop.item.estimatedValueTier}
+                        itemKind={hop.item.itemKind}
+                        variant="compact"
+                        interactive
+                      />
                     </div>
                     {hop.wantItem ? (
                       <p className="text-[11px] text-[var(--text-muted)] truncate">

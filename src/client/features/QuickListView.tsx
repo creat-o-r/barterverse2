@@ -40,7 +40,7 @@ export function QuickListView({
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (Major swap level) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
+        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (Major tier) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
@@ -198,7 +198,7 @@ export function QuickListView({
               type="button"
               onClick={() =>
                 setPrompt(
-                  'Offering a Keychron Q1 mechanical keyboard (like new, Substantial swap level) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+                  'Offering a Keychron Q1 mechanical keyboard (like new, Substantial tier) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
                 )
               }
               className="bv-btn bv-btn-ghost text-xs py-1 px-2"
@@ -343,6 +343,7 @@ export function QuickListView({
                 <ValueTierSelector
                   compact
                   name={`quicklist-card-${idx}-tier`}
+                  itemKind={card.itemKind}
                   value={card.estimatedValueTier}
                   isGift={card.intent === 'offer_gift'}
                   onChange={(nextTier) =>
