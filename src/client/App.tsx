@@ -125,6 +125,11 @@ export function App() {
     applyTheme(next);
   }
 
+  function handleSetTheme(next: ThemePreference) {
+    setTheme(next);
+    applyTheme(next);
+  }
+
   function handleSaveByo(conn: ByoAiConnection | null) {
     saveByoConnection(conn);
     setByoConnection(conn);
@@ -134,8 +139,10 @@ export function App() {
   async function handleSignOut() {
     try {
       await api.signOut();
-      await qc.invalidateQueries();
       setActiveTab('discover');
+      qc.setQueryData(['me'], null);
+      qc.removeQueries({ queryKey: ['trades'] });
+      void qc.invalidateQueries();
       notify('info', 'Signed out');
     } catch (err) {
       notify('error', 'Sign out failed', err instanceof Error ? err.message : undefined);
@@ -173,6 +180,7 @@ export function App() {
         onRefreshHealth={() => void healthQuery.refetch()}
         theme={theme}
         onCycleTheme={handleCycleTheme}
+        onSetTheme={handleSetTheme}
         onOpenAuth={() => setAuthOpen(true)}
         onSignOut={() => void handleSignOut()}
         onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
@@ -181,7 +189,7 @@ export function App() {
         pendingTradesCount={pendingTradesCount}
       />
 
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 focus:outline-none">
         {activeTab === 'discover' ? (
           <DiscoverView
             user={user}
