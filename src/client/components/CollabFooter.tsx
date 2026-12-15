@@ -12,7 +12,7 @@ export function CollabFooter({ nodeName, qaMode, onOpenCollab }: CollabFooterPro
     <footer className="border-t border-[var(--border-default)]/70 bg-[var(--bg-canvas)]/80">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-[var(--text-muted)] sm:px-6">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span>Open Source (MIT)</span>
+          <span>all rights reserved</span>
           <span aria-hidden="true">·</span>
           <span>Node: {nodeName || 'BarterVerse Community Node'}</span>
           <span aria-hidden="true">·</span>

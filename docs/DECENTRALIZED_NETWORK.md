@@ -8,7 +8,7 @@ BarterVerse is designed so any community, makerspace, or neighborhood can run an
 Public CORS-enabled JSON manifest advertising:
 - `protocolVersion`: `'barterverse/0.1'`
 - `nodeId`, `name`, `origin`, `region`, `mode` (`'standalone' | 'federated'`)
-- `openSourceRepo` & `license` (`MIT`)
+- `openSourceRepo` & `license` (`all rights reserved`)
 - `capabilities`: `['multi-party-cycles', 'byo-ai-zero-vault', 'portable-export', 'open-feed', 'collaborative-qa']`
 - `endpoints` & live public counts (`publicItems`, `activePeers`, `openProposals`)
 

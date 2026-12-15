@@ -9,7 +9,7 @@ import type {
 
 export const BARTERVERSE_PROTOCOL_VERSION = 'barterverse/0.1';
 export const OPEN_SOURCE_REPO_URL = 'https://github.com/creat-o-r/barterverse2';
-export const OPEN_SOURCE_LICENSE = 'MIT';
+export const OPEN_SOURCE_LICENSE = 'all rights reserved';
 
 export const COLLAB_ENTRY_KINDS = ['design', 'test', 'dev', 'network'] as const;
 export type CollabEntryKind = (typeof COLLAB_ENTRY_KINDS)[number];

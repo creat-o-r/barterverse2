@@ -1,6 +1,6 @@
 # BarterVerse v2
 
-Open-source, deployment-agnostic multi-party barter marketplace with pluggable matching, zero-vault client BYO-AI, and an open decentralized node foundation (`barterverse/0.1`).
+Deployment-agnostic multi-party barter marketplace with pluggable matching, zero-vault client BYO-AI, and an open decentralized node foundation (`barterverse/0.1`).
 
 ## 60-Second Zero-Docker Quickstart
 
@@ -42,4 +42,4 @@ See [SPEC.md](./SPEC.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [docs/DECENT
 
 ## License
 
-[MIT](./LICENSE)
+all rights reserved
