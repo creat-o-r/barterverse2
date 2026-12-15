@@ -33,11 +33,14 @@ feat/* (or fix/*, chore/*)
                           └─▶ deploy-production + npm run smoke
 ```
 
-## Live CLI Status Dashboard
+## Live Pipeline & Deployment Dashboards
 
-Run the on-demand pipeline & deployment dashboard from the repository root:
+Run the on-demand CLI dashboard or launch the auto-refreshing local Web Control Tower from the repository root:
 
 ```powershell
+# Live auto-refreshing Web Control Tower (http://127.0.0.1:4321)
+npm.cmd run pipe:ui
+
 # Human-readable terminal dashboard (Windows PowerShell)
 npm.cmd run pipe:status
 

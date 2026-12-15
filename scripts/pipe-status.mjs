@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -140,28 +141,53 @@ function parseWorktrees(raw) {
   return worktrees;
 }
 
+function parseUncommittedFiles(raw) {
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) => {
+      const status = line.slice(0, 2).trim() || '?';
+      const filePath = line.slice(3).trim();
+      return { status, path: filePath };
+    });
+}
+
+async function tryGitShortSha(ref) {
+  try {
+    const out = await runCmd('git', ['rev-parse', '--short', ref]);
+    const sha = out.trim();
+    return sha.length > 0 ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchLocalGitInfo() {
   try {
-    const [headBranchRaw, statusRaw, branchesRaw, worktreesRaw] = await Promise.all([
-      runCmd('git', ['rev-parse', '--abbrev-ref', 'HEAD']),
-      runCmd('git', ['status', '--porcelain']),
-      runCmd('git', ['branch', '-vv']),
-      runCmd('git', ['worktree', 'list', '--porcelain']),
-    ]);
+    const [headBranchRaw, statusRaw, branchesRaw, worktreesRaw, originMainSha, localMainSha] =
+      await Promise.all([
+        runCmd('git', ['rev-parse', '--abbrev-ref', 'HEAD']),
+        runCmd('git', ['status', '--porcelain']),
+        runCmd('git', ['branch', '-vv']),
+        runCmd('git', ['worktree', 'list', '--porcelain']),
+        tryGitShortSha('origin/main'),
+        tryGitShortSha('main'),
+      ]);
 
     let currentBranch = headBranchRaw.trim();
     if (currentBranch === 'HEAD') {
       currentBranch = `(detached ${(await runCmd('git', ['rev-parse', '--short', 'HEAD'])).trim()})`;
     }
 
-    const uncommittedCount = statusRaw
-      .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0).length;
+    const uncommittedFiles = parseUncommittedFiles(statusRaw);
 
     return {
       available: true,
       currentBranch,
-      uncommittedCount,
+      uncommittedCount: uncommittedFiles.length,
+      uncommittedFiles,
+      originMainSha,
+      localMainSha,
       branches: parseBranches(branchesRaw),
       worktrees: parseWorktrees(worktreesRaw),
       error: null,
@@ -171,6 +197,9 @@ async function fetchLocalGitInfo() {
       available: false,
       currentBranch: null,
       uncommittedCount: null,
+      uncommittedFiles: [],
+      originMainSha: null,
+      localMainSha: null,
       branches: [],
       worktrees: [],
       error: err instanceof Error ? err.message : String(err),
@@ -334,20 +363,29 @@ function renderDashboard(report) {
   return lines.join('\n');
 }
 
-async function main() {
+export async function collectPipeStatus() {
   const [environments, git, github] = await Promise.all([
     Promise.all(ENVIRONMENTS.map(fetchEnvironmentStatus)),
     fetchLocalGitInfo(),
     fetchGitHubInfo(),
   ]);
 
-  const report = {
+  return {
     generatedAt: new Date().toISOString(),
     repo: REPO,
     environments,
     git,
     github,
   };
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  return pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+}
+
+async function main() {
+  const report = await collectPipeStatus();
 
   if (jsonMode) {
     console.log(JSON.stringify(report, null, 2));
@@ -357,7 +395,9 @@ async function main() {
   console.log(renderDashboard(report));
 }
 
-main().catch((err) => {
-  console.error('[pipe:status] Error:', err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error('[pipe:status] Error:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

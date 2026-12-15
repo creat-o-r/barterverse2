@@ -13,6 +13,7 @@
     "test:e2e": "playwright test",
     "smoke": "node scripts/smoke.mjs",
     "pipe:status": "node scripts/pipe-status.mjs",
+    "pipe:ui": "node scripts/pipe-dashboard.mjs",
     "check:cloudflare": "npx --yes wrangler deploy --dry-run --outdir .wrangler/dry-run && npx --yes wrangler deploy --env staging --dry-run --outdir .wrangler/dry-run-staging",
     "cf:dev": "npx --yes wrangler dev",
     "cf:setup": "node scripts/cf-bootstrap.mjs",
