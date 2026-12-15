@@ -46,7 +46,7 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
     };
 
     expect(manifest.protocolVersion).toBe(BARTERVERSE_PROTOCOL_VERSION);
-    expect(manifest.license).toBe('MIT');
+    expect(manifest.license).toBe('all rights reserved');
     expect(manifest.capabilities).toContain('multi-party-cycles');
     expect(manifest.capabilities).toContain('portable-export');
     expect(manifest.endpoints.feed).toBe('/api/network/feed');
