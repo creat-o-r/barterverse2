@@ -66,6 +66,9 @@ export interface AppPorts {
   ai: PlatformAIPort;
   indexHtmlTemplate?: () => Promise<string>;
   isDev?: boolean;
+  environment?: string;
+  emailDeliveryConfigured?: boolean;
+  sendEmail?: (msg: { to: string; subject: string; html: string }) => Promise<void>;
   baseUrl?: string;
   authSecret?: string;
   googleClientId?: string;

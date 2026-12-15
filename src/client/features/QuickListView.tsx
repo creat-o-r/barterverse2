@@ -3,9 +3,12 @@ import { CheckCircle2, FolderPlus, Send, Sparkles, Trash2, Zap } from 'lucide-re
 import {
   ITEM_INTENTS,
   ITEM_KINDS,
+  VALUE_TIERS,
+  formatValueTierCompact,
   type ItemIntent,
   type ItemKind,
 } from '../../core/domain/types';
+import { ValueTierGuideButton } from '../components/ValueTier';
 import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -35,7 +38,7 @@ export function QuickListView({
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (tier 4) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
+        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (tier 4 / $400–$1,200) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
@@ -64,7 +67,7 @@ export function QuickListView({
           extractedItems: QuickListDraftItem[];
         }>(byoConnection, {
           system:
-            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
+            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Starter <$25, 2=Casual $25-$100, 3=Mid-Range $100-$400, 4=Premium $400-$1,200, 5=Flagship $1,200+). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
           prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
           jsonSchema: {
             type: 'object',
@@ -74,6 +77,11 @@ export function QuickListView({
               extractedItems: { type: 'array' },
             },
             required: ['assistantReply', 'extractedItems'],
+          },
+          activity: {
+            kind: 'quick_list',
+            label: 'Quick-List Extract',
+            detail: text.slice(0, 48),
           },
         });
         setMessages((p) => [...p, { role: 'assistant', content: parsed.assistantReply }]);
@@ -188,7 +196,7 @@ export function QuickListView({
               type="button"
               onClick={() =>
                 setPrompt(
-                  'Offering a Keychron Q1 mechanical keyboard (like new, tier 3) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+                  'Offering a Keychron Q1 mechanical keyboard (like new, tier 3 / $100–$400) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
                 )
               }
               className="bv-btn bv-btn-ghost text-xs py-1 px-2"
@@ -215,15 +223,18 @@ export function QuickListView({
               Review &amp; edit intents, categories, and value tiers before committing to Postgres.
             </p>
           </div>
-          {drafts.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setDrafts([])}
-              className="bv-btn bv-btn-ghost text-xs"
-            >
-              Clear All
-            </button>
-          ) : null}
+          <div className="flex items-center gap-2">
+            <ValueTierGuideButton />
+            {drafts.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setDrafts([])}
+                className="bv-btn bv-btn-ghost text-xs"
+              >
+                Clear All
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {drafts.length === 0 ? (
@@ -277,52 +288,79 @@ export function QuickListView({
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={card.category}
-                    onChange={(e) =>
-                      setDrafts((p) =>
-                        p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
-                      )
-                    }
-                    className="bv-input text-xs"
-                    placeholder="Category"
-                  />
-                  <select
-                    value={card.itemKind}
-                    onChange={(e) =>
-                      setDrafts((p) =>
-                        p.map((x, i) =>
-                          i === idx ? { ...x, itemKind: e.target.value as ItemKind } : x
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label
+                      htmlFor={`draft-category-${idx}`}
+                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                    >
+                      Category
+                    </label>
+                    <input
+                      id={`draft-category-${idx}`}
+                      type="text"
+                      value={card.category}
+                      onChange={(e) =>
+                        setDrafts((p) =>
+                          p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
                         )
-                      )
-                    }
-                    className="bv-select text-xs"
-                  >
-                    {ITEM_KINDS.map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    value={card.estimatedValueTier}
-                    onChange={(e) =>
-                      setDrafts((p) =>
-                        p.map((x, i) =>
-                          i === idx
-                            ? { ...x, estimatedValueTier: Math.min(5, Math.max(1, Number(e.target.value))) }
-                            : x
+                      }
+                      className="bv-input text-xs"
+                      placeholder="Category"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`draft-kind-${idx}`}
+                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                    >
+                      Kind
+                    </label>
+                    <select
+                      id={`draft-kind-${idx}`}
+                      value={card.itemKind}
+                      onChange={(e) =>
+                        setDrafts((p) =>
+                          p.map((x, i) =>
+                            i === idx ? { ...x, itemKind: e.target.value as ItemKind } : x
+                          )
                         )
-                      )
-                    }
-                    className="bv-input text-xs"
-                    title="Value Tier (1..5)"
-                  />
+                      }
+                      className="bv-select text-xs"
+                    >
+                      {ITEM_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`draft-tier-${idx}`}
+                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                    >
+                      Value Tier
+                    </label>
+                    <select
+                      id={`draft-tier-${idx}`}
+                      value={card.estimatedValueTier}
+                      onChange={(e) =>
+                        setDrafts((p) =>
+                          p.map((x, i) =>
+                            i === idx ? { ...x, estimatedValueTier: Number(e.target.value) } : x
+                          )
+                        )
+                      }
+                      className="bv-select text-xs"
+                    >
+                      {VALUE_TIERS.map((t) => (
+                        <option key={t.tier} value={t.tier}>
+                          {formatValueTierCompact(t.tier)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 <textarea
                   rows={2}

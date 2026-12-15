@@ -14,6 +14,7 @@ import { ProjectsView } from './features/ProjectsView';
 import { QuickListView } from './features/QuickListView';
 import { TradesView } from './features/TradesView';
 import { api, type ItemDTO } from './lib/api';
+import { clearAiLastError } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
@@ -86,6 +87,14 @@ export function App() {
     retry: false,
   });
 
+  const healthQuery = useQuery({
+    queryKey: ['health'],
+    queryFn: () => api.getHealth(),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
   const user = meQuery.data ?? null;
 
   const tradesQuery = useQuery({
@@ -108,6 +117,7 @@ export function App() {
   function handleSaveByo(conn: ByoAiConnection | null) {
     saveByoConnection(conn);
     setByoConnection(conn);
+    clearAiLastError();
   }
 
   async function handleSignOut() {
@@ -135,6 +145,10 @@ export function App() {
         onSelectTab={setActiveTab}
         user={user}
         byoConnection={byoConnection}
+        platformAiProvider={healthQuery.data?.aiProvider ?? null}
+        healthStatus={healthQuery.isError ? 'error' : healthQuery.isLoading ? 'loading' : 'ok'}
+        isCheckingHealth={healthQuery.isFetching}
+        onRefreshHealth={() => void healthQuery.refetch()}
         theme={theme}
         onCycleTheme={handleCycleTheme}
         onOpenAuth={() => setAuthOpen(true)}

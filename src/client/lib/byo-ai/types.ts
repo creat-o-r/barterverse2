@@ -1,3 +1,5 @@
+import type { AiActivityKind } from '../ai-activity';
+
 export type ByoAiProvider =
   | 'openrouter_pkce'
   | 'chatgpt_oauth'
@@ -33,6 +35,11 @@ export interface ByoCompletionOptions {
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxTokens?: number;
+  activity?: {
+    kind: AiActivityKind;
+    label: string;
+    detail?: string;
+  };
 }
 
 export interface ByoRerankCandidateDecision {
@@ -55,6 +62,7 @@ export const BYO_PROVIDER_META: Record<
     authKind: 'oauth' | 'popup' | 'device' | 'apikey';
     defaultModel: string;
     suggestedModels: string[];
+    supportsLiveModelDiscovery: boolean;
     description: string;
   }
 > = {
@@ -62,41 +70,50 @@ export const BYO_PROVIDER_META: Record<
     name: 'OpenRouter (PKCE OAuth)',
     shortName: 'OpenRouter',
     authKind: 'oauth',
-    defaultModel: 'anthropic/claude-sonnet-4',
+    defaultModel: 'anthropic/claude-sonnet-5.5',
     suggestedModels: [
-      'anthropic/claude-sonnet-4',
-      'openai/gpt-4.1',
-      'google/gemini-2.5-pro',
-      'deepseek/deepseek-chat-v3-0324:free',
+      'anthropic/claude-sonnet-5.5',
+      'anthropic/claude-opus-5.5',
+      'google/gemini-4-neon',
+      'google/gemini-4-carbon',
+      'openai/gpt-6-astra',
+      'deepseek/deepseek-v4.1-flash',
+      'openrouter/auto',
     ],
-    description: 'Recommended 1-click OAuth access to 300+ frontier & :free models with zero server vault.',
+    supportsLiveModelDiscovery: true,
+    description:
+      'Recommended 1-click OAuth access to 300+ frontier & :free models with live catalog discovery and zero server vault.',
   },
   chatgpt_oauth: {
     name: 'Sign in with ChatGPT (PKCE)',
     shortName: 'ChatGPT OAuth',
     authKind: 'oauth',
-    defaultModel: 'gpt-4.1-mini',
-    suggestedModels: ['gpt-4.1-mini', 'gpt-4.1', 'o4-mini'],
-    description: 'Uses OpenAI chatgpt.tokens.use.direct PKCE token scope directly from your browser.',
+    defaultModel: 'gpt-6-luna',
+    suggestedModels: ['gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5-mini'],
+    supportsLiveModelDiscovery: true,
+    description:
+      'Uses OpenAI chatgpt.tokens.use.direct PKCE token scope directly from your browser.',
   },
   huggingface_oauth: {
     name: 'Hugging Face (OAuth)',
     shortName: 'Hugging Face',
     authKind: 'oauth',
-    defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
+    defaultModel: 'Qwen/Qwen3-235B-A22B:fastest',
     suggestedModels: [
-      'Qwen/Qwen2.5-72B-Instruct',
-      'meta-llama/Llama-3.3-70B-Instruct',
-      'mistralai/Mistral-Small-24B-Instruct-2501',
+      'Qwen/Qwen3-235B-A22B:fastest',
+      'deepseek-ai/DeepSeek-R1:fastest',
+      'meta-llama/Llama-4-Scout-17B-16E-Instruct:fastest',
     ],
+    supportsLiveModelDiscovery: true,
     description: 'Uses Hugging Face PRO inference-api OAuth credits directly from the SPA.',
   },
   puter_js: {
     name: 'Puter.js (User-Pays Popup)',
     shortName: 'Puter.js',
     authKind: 'popup',
-    defaultModel: 'gpt-4o-mini',
-    suggestedModels: ['gpt-4o-mini', 'claude-3-5-sonnet', 'gemini-2.0-flash'],
+    defaultModel: 'gpt-6-luna',
+    suggestedModels: ['gpt-6-luna', 'gpt-6-astra', 'claude-sonnet-5-5', 'gemini-4-hydrogen'],
+    supportsLiveModelDiscovery: true,
     description: 'Lazy-loads js.puter.com/v2 only when clicked; zero API key setup.',
   },
   chrome_nano: {
@@ -105,46 +122,71 @@ export const BYO_PROVIDER_META: Record<
     authKind: 'device',
     defaultModel: 'gemini-nano',
     suggestedModels: ['gemini-nano'],
-    description: 'On-device browser LanguageModel API with JSON Schema responseConstraint (0 tokens, offline-ready).',
+    supportsLiveModelDiscovery: false,
+    description:
+      'On-device browser LanguageModel API with JSON Schema responseConstraint (0 tokens, offline-ready).',
   },
   ollama_local: {
     name: 'Local Ollama (localhost:11434)',
     shortName: 'Ollama',
     authKind: 'device',
-    defaultModel: 'qwen2.5:7b',
-    suggestedModels: ['qwen2.5:7b', 'llama3.2:latest', 'gemma3:12b'],
-    description: 'Connects directly to your local Ollama server (enable OLLAMA_ORIGINS=* for browser CORS).',
+    defaultModel: 'gemma4:12b',
+    suggestedModels: ['gemma4:12b', 'qwen3.8:27b', 'qwen3-coder:30b', 'llama3.1:8b'],
+    supportsLiveModelDiscovery: true,
+    description:
+      'Connects directly to your local Ollama server (enable OLLAMA_ORIGINS=* for browser CORS).',
   },
   openai_key: {
     name: 'OpenAI API Key (Browser-Only)',
     shortName: 'OpenAI Key',
     authKind: 'apikey',
-    defaultModel: 'gpt-4.1-mini',
-    suggestedModels: ['gpt-4.1-mini', 'gpt-4.1', 'o4-mini'],
+    defaultModel: 'gpt-6-luna',
+    suggestedModels: ['gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5-mini'],
+    supportsLiveModelDiscovery: true,
     description: 'Stored strictly in browser localStorage; never persisted on BarterVerse servers.',
   },
   anthropic_key: {
     name: 'Anthropic Console Key (Browser-Only)',
     shortName: 'Anthropic Key',
     authKind: 'apikey',
-    defaultModel: 'claude-sonnet-4-20250514',
-    suggestedModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-20241022'],
-    description: 'Direct browser access via anthropic-dangerous-direct-browser-access header or optional pass-through proxy.',
+    defaultModel: 'claude-sonnet-5-5',
+    suggestedModels: [
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+      'claude-haiku-5-5',
+      'claude-fable-5-2',
+    ],
+    supportsLiveModelDiscovery: true,
+    description:
+      'Direct browser access via anthropic-dangerous-direct-browser-access header or optional pass-through proxy.',
   },
   gemini_key: {
     name: 'Google AI Studio Key (Browser-Only)',
     shortName: 'Gemini Key',
     authKind: 'apikey',
-    defaultModel: 'gemini-2.5-flash',
-    suggestedModels: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    defaultModel: 'gemini-4-hydrogen',
+    suggestedModels: [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-argon',
+      'gemini-3.8-flash',
+    ],
+    supportsLiveModelDiscovery: true,
     description: 'Uses your Google AI Studio Gemini API key directly from the browser.',
   },
   groq_key: {
     name: 'Groq API Key (Browser-Only)',
     shortName: 'Groq Key',
     authKind: 'apikey',
-    defaultModel: 'llama-3.3-70b-versatile',
-    suggestedModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    defaultModel: 'openai/gpt-oss-120b',
+    suggestedModels: [
+      'openai/gpt-oss-120b',
+      'qwen/qwen3.8-27b',
+      'openai/gpt-oss-20b',
+      'llama-3.3-70b-versatile',
+    ],
+    supportsLiveModelDiscovery: true,
     description: 'Ultra-fast open-weight inference via Groq OpenAI-compatible API.',
   },
 };

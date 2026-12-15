@@ -1,6 +1,5 @@
 import {
   ArrowLeftRight,
-  Brain,
   Compass,
   FolderKanban,
   LogIn,
@@ -14,6 +13,7 @@ import {
   UserCircle2,
   Zap,
 } from 'lucide-react';
+import { AiStatusBadge } from './AiStatusBadge';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { ThemePreference } from '../lib/theme';
@@ -25,6 +25,10 @@ interface NavShellProps {
   onSelectTab: (tab: AppTab) => void;
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
+  platformAiProvider: string | null;
+  healthStatus: 'loading' | 'ok' | 'error';
+  isCheckingHealth: boolean;
+  onRefreshHealth: () => void;
   theme: ThemePreference;
   onCycleTheme: () => void;
   onOpenAuth: () => void;
@@ -49,6 +53,10 @@ export function NavShell({
   onSelectTab,
   user,
   byoConnection,
+  platformAiProvider,
+  healthStatus,
+  isCheckingHealth,
+  onRefreshHealth,
   theme,
   onCycleTheme,
   onOpenAuth,
@@ -127,20 +135,14 @@ export function NavShell({
 
           {/* Right actions */}
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenConnectAi}
-              className="bv-btn bv-btn-secondary text-xs px-2.5 py-1.5"
-              title="Configure Zero-Vault Browser BYO-AI"
-            >
-              <Brain
-                className="w-3.5 h-3.5"
-                style={{ color: byoConnection ? 'var(--accent-emerald)' : 'var(--text-muted)' }}
-              />
-              <span className="hidden sm:inline">
-                {byoConnection ? `AI: ${byoConnection.provider.split('_')[0]}` : 'Connect AI'}
-              </span>
-            </button>
+            <AiStatusBadge
+              byoConnection={byoConnection}
+              platformAiProvider={platformAiProvider}
+              healthStatus={healthStatus}
+              isCheckingHealth={isCheckingHealth}
+              onRefreshHealth={onRefreshHealth}
+              onOpenConnectAi={onOpenConnectAi}
+            />
 
             <button
               type="button"

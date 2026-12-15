@@ -6,6 +6,8 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  VALUE_TIERS,
+  formatValueTierCompact,
   type CreateItemInput,
   type DeliveryMethod,
   type Flexibility,
@@ -15,6 +17,7 @@ import {
   type ReturnWantDraft,
 } from '../../core/domain/types';
 import { ModalDialog } from '../components/ModalDialog';
+import { ValueTierSelector } from '../components/ValueTier';
 import { api, type UserProfileDTO } from '../lib/api';
 
 interface CreateItemModalProps {
@@ -327,22 +330,15 @@ export function CreateItemModal({
             />
           </div>
 
-          <div>
-            <label htmlFor="item-tier" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Estimated Value Tier (1 = Small, 5 = High): <strong>{estimatedValueTier}</strong>
-            </label>
-            <input
-              id="item-tier"
-              type="range"
-              min={1}
-              max={5}
+          <div className="sm:col-span-2">
+            <ValueTierSelector
               value={estimatedValueTier}
-              onChange={(e) => setEstimatedValueTier(Number(e.target.value))}
-              className="w-full"
+              onChange={setEstimatedValueTier}
+              isGift={intent === 'offer_gift'}
             />
           </div>
 
-          <div>
+          <div className="sm:col-span-2">
             <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
               Location / Saved Place
             </label>
@@ -616,16 +612,17 @@ export function CreateItemModal({
                         p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
                       )
                     }
-                    className="bv-input sm:col-span-6 text-xs"
+                    className="bv-input sm:col-span-5 text-xs"
                   />
                   <select
+                    aria-label="Return want category"
                     value={rw.category}
                     onChange={(e) =>
                       setReturnWants((p) =>
                         p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
                       )
                     }
-                    className="bv-select sm:col-span-4 text-xs"
+                    className="bv-select sm:col-span-3 text-xs"
                   >
                     {CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -633,12 +630,31 @@ export function CreateItemModal({
                       </option>
                     ))}
                   </select>
+                  <select
+                    aria-label="Return want value tier"
+                    value={rw.estimatedValueTier ?? estimatedValueTier}
+                    onChange={(e) =>
+                      setReturnWants((p) =>
+                        p.map((x, i) =>
+                          i === idx ? { ...x, estimatedValueTier: Number(e.target.value) } : x
+                        )
+                      )
+                    }
+                    className="bv-select sm:col-span-3 text-xs"
+                  >
+                    {VALUE_TIERS.map((t) => (
+                      <option key={t.tier} value={t.tier}>
+                        {formatValueTierCompact(t.tier)}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     onClick={() => setReturnWants((p) => p.filter((_, i) => i !== idx))}
-                    className="bv-btn bv-btn-ghost sm:col-span-2 text-xs py-1"
+                    aria-label="Remove return want"
+                    className="bv-btn bv-btn-ghost sm:col-span-1 text-xs py-1 px-2 text-[var(--accent-rose)]"
                   >
-                    Remove
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}

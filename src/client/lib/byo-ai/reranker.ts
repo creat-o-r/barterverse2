@@ -96,6 +96,11 @@ export async function runClientDeepRerank(
     jsonSchema: RERANK_JSON_SCHEMA as unknown as Record<string, unknown>,
     temperature: 0.15,
     maxTokens: 2000,
+    activity: {
+      kind: 'deep_rerank',
+      label: 'Deep Match Audit',
+      detail: queryItem.name,
+    },
   });
 
   const decisionMap = new Map<string, ByoRerankCandidateDecision>();

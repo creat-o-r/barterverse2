@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
@@ -6,11 +6,13 @@ import {
   ExternalLink,
   Key,
   PlugZap,
+  RefreshCw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { ModalDialog } from '../components/ModalDialog';
 import { checkNanoAvailability } from '../lib/byo-ai/browser-nano';
+import { discoverByoModels } from '../lib/byo-ai/models';
 import {
   startChatGptPkce,
   startHuggingFacePkce,
@@ -67,11 +69,64 @@ export function ConnectAIModal({
   const [nanoStatus, setNanoStatus] = useState<NanoAvailabilityResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<string[] | null>(null);
+  const [discoverySource, setDiscoverySource] = useState<'live' | 'fallback' | null>(null);
+  const [discoveryNote, setDiscoveryNote] = useState<string | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const datalistId = useId();
 
   useEffect(() => {
     if (!open) return;
     void checkNanoAvailability().then(setNanoStatus);
   }, [open]);
+
+  async function refreshModelsFor(
+    provider: ByoAiProvider,
+    overrides?: { apiKey?: string; endpointUrl?: string; useProxy?: boolean }
+  ) {
+    const providerMeta = BYO_PROVIDER_META[provider];
+    if (!providerMeta.supportsLiveModelDiscovery) {
+      setDiscoveredModels(null);
+      setDiscoverySource(null);
+      setDiscoveryNote(null);
+      return;
+    }
+
+    setFetchingModels(true);
+    setDiscoveryNote(null);
+    try {
+      const res = await discoverByoModels({
+        provider,
+        apiKey: overrides?.apiKey ?? (connection?.provider === provider ? connection.apiKey : apiKey),
+        accessToken: connection?.provider === provider ? connection.accessToken : undefined,
+        endpointUrl: overrides?.endpointUrl ?? endpointUrl,
+        useProxy: overrides?.useProxy ?? useProxy,
+      });
+      setDiscoveredModels(res.models);
+      setDiscoverySource(res.source);
+      setDiscoveryNote(res.note ?? null);
+    } finally {
+      setFetchingModels(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const providerMeta = BYO_PROVIDER_META[selected];
+    const hasCreds =
+      selected === 'openrouter_pkce' ||
+      selected === 'ollama_local' ||
+      Boolean(apiKey.trim()) ||
+      Boolean(connection?.provider === selected && (connection.apiKey || connection.accessToken));
+    if (providerMeta.supportsLiveModelDiscovery && hasCreds) {
+      void refreshModelsFor(selected);
+    } else {
+      setDiscoveredModels(null);
+      setDiscoverySource(null);
+      setDiscoveryNote(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, selected]);
 
   function handleSelectProvider(provider: ByoAiProvider) {
     setSelected(provider);
@@ -81,12 +136,17 @@ export function ConnectAIModal({
         : BYO_PROVIDER_META[provider].defaultModel
     );
     setTestResult(null);
+    setDiscoveredModels(null);
+    setDiscoverySource(null);
+    setDiscoveryNote(null);
   }
 
   async function handleConnect() {
     setBusy(true);
     setTestResult(null);
     const meta = BYO_PROVIDER_META[selected];
+  const modelSuggestions = discoveredModels?.length ? discoveredModels : meta.suggestedModels;
+  const chipModels = modelSuggestions.slice(0, 8);
     try {
       if (selected === 'openrouter_pkce') {
         await startOpenRouterPkce(model.trim() || meta.defaultModel);
@@ -186,6 +246,8 @@ export function ConnectAIModal({
   }
 
   const meta = BYO_PROVIDER_META[selected];
+  const modelSuggestions = discoveredModels?.length ? discoveredModels : meta.suggestedModels;
+  const chipModels = modelSuggestions.slice(0, 8);
 
   return (
     <ModalDialog
@@ -303,21 +365,49 @@ export function ConnectAIModal({
             </div>
 
             <div>
-              <label
-                htmlFor="byo-model"
-                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-              >
-                Model ID
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="byo-model"
+                  className="block text-xs font-semibold text-[var(--text-secondary)]"
+                >
+                  Model ID (any newer or custom ID accepted)
+                </label>
+                {meta.supportsLiveModelDiscovery ? (
+                  <button
+                    type="button"
+                    disabled={fetchingModels}
+                    onClick={() => void refreshModelsFor(selected)}
+                    className="bv-btn bv-btn-ghost text-[11px] px-2 py-0.5"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {fetchingModels
+                        ? 'Fetching…'
+                        : discoverySource === 'live' && discoveredModels
+                          ? `Live (${discoveredModels.length})`
+                          : 'Fetch Latest Models'}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
               <input
                 id="byo-model"
                 type="text"
+                list={datalistId}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className="bv-input font-mono text-xs"
               />
+              <datalist id={datalistId}>
+                {modelSuggestions.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
               <div className="flex flex-wrap gap-1.5 mt-2">
-                {meta.suggestedModels.map((m) => (
+                {chipModels.map((m) => (
                   <button
                     key={m}
                     type="button"
@@ -332,6 +422,9 @@ export function ConnectAIModal({
                   </button>
                 ))}
               </div>
+              {discoveryNote ? (
+                <p className="text-[11px] text-[var(--text-muted)] mt-1.5">{discoveryNote}</p>
+              ) : null}
             </div>
 
             {selected === 'chrome_nano' && nanoStatus ? (

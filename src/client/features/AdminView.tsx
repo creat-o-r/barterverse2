@@ -178,7 +178,39 @@ export function AdminView({ user, onNotify }: AdminViewProps) {
                     <div className="font-bold text-[var(--text-primary)]">{s.label}</div>
                     <div className="text-[11px] font-mono text-[var(--text-muted)]">{s.id}</div>
                   </td>
-                  <td className="py-2.5 px-3">{s.costTier}</td>
+                  <td className="py-2.5 px-3">
+                    {s.costTier === 'free' ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--accent-emerald-soft)',
+                          color: 'var(--accent-emerald)',
+                        }}
+                      >
+                        Free ($0)
+                      </span>
+                    ) : s.costTier === 'platform_quota' ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--accent-indigo-soft)',
+                          color: 'var(--accent-indigo)',
+                        }}
+                      >
+                        Platform AI
+                      </span>
+                    ) : (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--brand-soft)',
+                          color: 'var(--brand-soft-fg)',
+                        }}
+                      >
+                        User BYO-AI
+                      </span>
+                    )}
+                  </td>
                   <td className="py-2.5 px-3 font-mono font-semibold">
                     {typeof m.ndcgAt10 === 'number' ? m.ndcgAt10.toFixed(3) : '—'}
                   </td>

@@ -16,14 +16,20 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type {
-  CycleProposal,
-  DismissReason,
-  MatcherExecutionMode,
-  MatchResultCard,
+import {
+  formatValueTierCompact,
+  type CycleProposal,
+  type DismissReason,
+  type MatcherExecutionMode,
+  type MatchResultCard,
 } from '../../core/domain/types';
 import { ScoreBar } from '../components/ScoreBar';
 import { TrustBadge } from '../components/TrustBadge';
+import {
+  ValueTierBadge,
+  ValueTierGuideButton,
+  ValueTierParityPill,
+} from '../components/ValueTier';
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import { runClientDeepRerank } from '../lib/byo-ai/reranker';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -355,6 +361,7 @@ export function MatchesView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <ValueTierGuideButton highlightTier={queryItem?.estimatedValueTier} />
             <button
               type="button"
               onClick={onOpenConnectAi}
@@ -397,7 +404,8 @@ export function MatchesView({
               ) : (
                 myItems.map((item) => (
                   <option key={item.id} value={item.id}>
-                    [{item.intent.replace('_', ' ')}] {item.name}
+                    [{item.intent.replace('_', ' ')}] {item.name} —{' '}
+                    {formatValueTierCompact(item.estimatedValueTier)}
                   </option>
                 ))
               )}
@@ -472,6 +480,21 @@ export function MatchesView({
             </div>
           )}
         </div>
+
+        {queryItem ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <span>Your listing&apos;s value:</span>
+            <ValueTierBadge
+              tier={queryItem.estimatedValueTier}
+              variant="default"
+              interactive
+              isGift={queryItem.intent === 'offer_gift'}
+            />
+            <span className="text-[11px] text-[var(--text-muted)]">
+              (Fairness compares each match against this tier)
+            </span>
+          </div>
+        ) : null}
 
         {/* Sub-tabs: Direct & Reciprocal vs 3-Way Cycles */}
         <div className="flex items-center gap-2 border-t border-[var(--border-default)] pt-3">
@@ -623,13 +646,23 @@ export function MatchesView({
 
                     {/* Item summary */}
                     <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="text-base font-bold text-[var(--text-primary)]">{cand.name}</h2>
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          Tier {cand.estimatedValueTier}/5
-                        </span>
+                      <h2 className="text-base font-bold text-[var(--text-primary)]">{cand.name}</h2>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        <ValueTierBadge
+                          tier={cand.estimatedValueTier}
+                          variant="default"
+                          interactive
+                          isGift={card.isGiftOverride}
+                        />
+                        {queryItem ? (
+                          <ValueTierParityPill
+                            myTier={queryItem.estimatedValueTier}
+                            otherTier={cand.estimatedValueTier}
+                            isGift={card.isGiftOverride}
+                          />
+                        ) : null}
                       </div>
-                      <p className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                      <p className="text-xs text-[var(--text-secondary)] mt-1.5 line-clamp-2">
                         {cand.description}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] text-[var(--text-muted)]">
@@ -833,9 +866,12 @@ export function MatchesView({
                       <ArrowRight className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                       <span className="truncate">{hop.toUserName}</span>
                     </div>
-                    <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
-                      Gives: {hop.item.name}
-                    </p>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
+                        Gives: {hop.item.name}
+                      </p>
+                      <ValueTierBadge tier={hop.item.estimatedValueTier} variant="compact" interactive />
+                    </div>
                     {hop.wantItem ? (
                       <p className="text-[11px] text-[var(--text-muted)] truncate">
                         Satisfies: {hop.wantItem.name}

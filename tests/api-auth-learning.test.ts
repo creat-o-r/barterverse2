@@ -260,4 +260,50 @@ describe('Auth, OG Injection, BYO-AI Override Isolation, & 3-Loop Learning Engin
     expect(imps.length).toBeGreaterThan(0);
     expect(outs.length).toBeGreaterThan(0);
   });
+
+  it('hides demo quick-login and auto-verifies email in production when no mailer is configured', async () => {
+    const prodEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: false,
+      isDev: false,
+      environment: 'production',
+      emailDeliveryConfigured: false,
+    });
+
+    try {
+      const healthRes = await prodEnv.app.fetch(new Request('http://localhost/api/health'));
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as {
+        environment: string;
+        demoLoginEnabled: boolean;
+        emailDeliveryConfigured: boolean;
+      };
+      expect(health.environment).toBe('production');
+      expect(health.demoLoginEnabled).toBe(false);
+      expect(health.emailDeliveryConfigured).toBe(false);
+
+      const signupRes = await prodEnv.app.fetch(
+        new Request('http://localhost/api/auth/sign-up/email', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Prod Trader',
+            email: 'prodtrader@example.com',
+            password: 'securepassword123',
+          }),
+        })
+      );
+      expect(signupRes.status).toBe(200);
+      const cookie = (signupRes.headers.get('set-cookie') ?? '').split(';')[0];
+
+      const meRes = await prodEnv.app.fetch(
+        new Request('http://localhost/api/me', { headers: { cookie } })
+      );
+      expect(meRes.status).toBe(200);
+      const meBody = (await meRes.json()) as { user: { emailVerified: boolean } };
+      expect(meBody.user.emailVerified).toBe(true);
+    } finally {
+      await prodEnv.close();
+    }
+  });
 });

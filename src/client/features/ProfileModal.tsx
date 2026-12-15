@@ -65,6 +65,14 @@ export function ProfileModal({
     setDeliveryMethods(user.logisticsPreferences.defaultDeliveryMethods ?? ['public_meetup']);
   }, [user, open]);
 
+  const healthQuery = useQuery({
+    queryKey: ['health'],
+    queryFn: () => api.getHealth(),
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const locationsQuery = useQuery({
     queryKey: ['my-locations', user?.id],
     queryFn: () => api.getLocations(),
@@ -119,9 +127,13 @@ export function ProfileModal({
   async function handleVerifyDev() {
     setSaving(true);
     try {
-      await api.verifyDev();
+      const res = await api.verifyDev();
       await onUserUpdated();
-      onNotify('success', 'Email verified (dev)', 'You are ready to propose and accept trades.');
+      if (res.verificationEmailSent) {
+        onNotify('info', 'Verification email sent', 'Check your inbox to verify your email address.');
+      } else {
+        onNotify('success', 'Email confirmed', 'You are ready to propose and accept trades.');
+      }
     } catch (err) {
       onNotify('error', 'Verification failed', err instanceof Error ? err.message : undefined);
     } finally {
@@ -183,7 +195,12 @@ export function ProfileModal({
               className="bv-btn bv-btn-primary text-xs py-1.5"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              Verify Email (Dev)
+              {healthQuery.data?.emailDeliveryConfigured &&
+              healthQuery.data?.environment === 'production'
+                ? 'Send Verification Email'
+                : healthQuery.data?.environment === 'development'
+                  ? 'Verify Email (Dev)'
+                  : 'Confirm Email'}
             </button>
           ) : null}
         </div>

@@ -19,6 +19,7 @@ import type {
 import { bootstrapDatabase } from '../db/bootstrap';
 import * as schema from '../db/schema';
 import { backgroundJobs, chatMessages, tradeParticipants, user } from '../db/schema';
+import { seedDatabase } from '../db/seed';
 
 export interface WorkerEnv {
   DATABASE_URL?: string;
@@ -31,11 +32,29 @@ export interface WorkerEnv {
   BETTER_AUTH_URL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM_EMAIL?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_MODEL_FRONTIER?: string;
+  GEMINI_MODEL_FAST?: string;
+  GEMINI_EMBEDDING_MODEL?: string;
   OPENROUTER_API_KEY?: string;
+  OPENROUTER_MODEL_FRONTIER?: string;
+  OPENROUTER_MODEL_FAST?: string;
   GROQ_API_KEY?: string;
+  GROQ_MODEL_FRONTIER?: string;
+  GROQ_MODEL_FAST?: string;
   OPENAI_API_KEY?: string;
+  OPENAI_MODEL_FRONTIER?: string;
+  OPENAI_MODEL_FAST?: string;
+  OPENAI_EMBEDDING_MODEL?: string;
   ANTHROPIC_API_KEY?: string;
+  ANTHROPIC_MODEL_FRONTIER?: string;
+  ANTHROPIC_MODEL_FAST?: string;
+  CF_AI_MODEL_FRONTIER?: string;
+  CF_AI_MODEL_FAST?: string;
+  CF_AI_EMBEDDING_MODEL?: string;
+  AI_AUTO_DISCOVER_MODELS?: string;
   R2_PUBLIC_URL?: string;
   ENVIRONMENT?: string;
 }
@@ -61,15 +80,22 @@ interface WsAttachment {
 
 let bootstrappedConnection: string | null = null;
 let bootstrapPromise: Promise<void> | null = null;
+let stagingSeedChecked = false;
+let stagingSeedPromise: Promise<void> | null = null;
 
 async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
   if (bootstrappedConnection === key && bootstrapPromise) {
     return bootstrapPromise;
   }
   bootstrappedConnection = key;
-  bootstrapPromise = bootstrapDatabase(async (stmt) => {
-    await pool.query(stmt);
-  });
+  bootstrapPromise = (async () => {
+    const check = await pool.query(`SELECT to_regclass('public.items') AS reg`);
+    if (!check.rows?.[0]?.reg) {
+      await bootstrapDatabase(async (stmt) => {
+        await pool.query(stmt);
+      });
+    }
+  })();
   return bootstrapPromise;
 }
 
@@ -488,6 +514,8 @@ async function createWorkerPorts(
   };
 
   const origin = requestUrl ? new URL(requestUrl).origin : undefined;
+  const resendApiKey = env.RESEND_API_KEY?.trim();
+  const environment = env.ENVIRONMENT ?? 'production';
   const ports: AppPorts = {
     db: dbPort,
     realtime,
@@ -495,24 +523,80 @@ async function createWorkerPorts(
     jobs,
     ai: createPlatformAI({
       GEMINI_API_KEY: env.GEMINI_API_KEY,
+      GEMINI_MODEL_FRONTIER: env.GEMINI_MODEL_FRONTIER,
+      GEMINI_MODEL_FAST: env.GEMINI_MODEL_FAST,
+      GEMINI_EMBEDDING_MODEL: env.GEMINI_EMBEDDING_MODEL,
       OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+      OPENROUTER_MODEL_FRONTIER: env.OPENROUTER_MODEL_FRONTIER,
+      OPENROUTER_MODEL_FAST: env.OPENROUTER_MODEL_FAST,
       GROQ_API_KEY: env.GROQ_API_KEY,
+      GROQ_MODEL_FRONTIER: env.GROQ_MODEL_FRONTIER,
+      GROQ_MODEL_FAST: env.GROQ_MODEL_FAST,
       OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL_FRONTIER: env.OPENAI_MODEL_FRONTIER,
+      OPENAI_MODEL_FAST: env.OPENAI_MODEL_FAST,
+      OPENAI_EMBEDDING_MODEL: env.OPENAI_EMBEDDING_MODEL,
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      ANTHROPIC_MODEL_FRONTIER: env.ANTHROPIC_MODEL_FRONTIER,
+      ANTHROPIC_MODEL_FAST: env.ANTHROPIC_MODEL_FAST,
       CF_AI: env.AI,
+      CF_AI_MODEL_FRONTIER: env.CF_AI_MODEL_FRONTIER,
+      CF_AI_MODEL_FAST: env.CF_AI_MODEL_FAST,
+      CF_AI_EMBEDDING_MODEL: env.CF_AI_EMBEDDING_MODEL,
+      AI_AUTO_DISCOVER_MODELS: env.AI_AUTO_DISCOVER_MODELS,
     }),
     indexHtmlTemplate: async () => {
       const assetUrl = new URL('/index.html', requestUrl ?? 'https://barterverse.local');
       const res = await env.ASSETS.fetch(new Request(assetUrl.toString()));
       return res.text();
     },
-    isDev: env.ENVIRONMENT === 'development',
+    isDev: environment === 'development',
+    environment,
+    emailDeliveryConfigured: Boolean(resendApiKey),
+    ...(resendApiKey
+      ? {
+          sendEmail: async ({ to, subject, html }) => {
+            const resp = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resendApiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: env.RESEND_FROM_EMAIL?.trim() || 'BarterVerse <noreply@barterverse.app>',
+                to: [to],
+                subject,
+                html,
+              }),
+            });
+            if (!resp.ok) {
+              throw new Error(`Resend email failed (${resp.status})`);
+            }
+          },
+        }
+      : {}),
     baseUrl: env.BETTER_AUTH_URL ?? origin,
     authSecret: env.BETTER_AUTH_SECRET,
     googleClientId: env.GOOGLE_CLIENT_ID,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET,
   };
   portsRef = ports;
+
+  // Auto-seed strictly in staging (never production) if demo users are not yet present
+  if (environment === 'staging' && !stagingSeedChecked) {
+    if (!stagingSeedPromise) {
+      stagingSeedPromise = (async () => {
+        const res = await pool.query(`SELECT 1 FROM "user" WHERE id = 'user_alice' LIMIT 1`);
+        if ((res.rows?.length ?? 0) === 0) {
+          await seedDatabase(ports);
+        }
+        stagingSeedChecked = true;
+      })().finally(() => {
+        stagingSeedPromise = null;
+      });
+    }
+    await stagingSeedPromise;
+  }
 
   return {
     ports,
