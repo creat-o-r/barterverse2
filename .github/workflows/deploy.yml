@@ -1,0 +1,63 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+  push:
+    branches: [staging, main]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-cloudflare:
+    name: Deploy to Cloudflare Workers
+    if: github.event_name == 'workflow_dispatch' || vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref == 'refs/heads/main' && 'production' || 'staging') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Deploy staging Worker
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/staging')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler deploy --env staging
+
+      - name: Deploy production Worker
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.environment == 'production') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler deploy
+
+      - name: Run post-deploy HTTP smoke check
+        if: vars.DEPLOY_URL != ''
+        env:
+          SMOKE_BASE_URL: ${{ vars.DEPLOY_URL }}
+        run: npm run smoke

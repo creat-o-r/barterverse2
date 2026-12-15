@@ -1,0 +1,91 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "barterverse2",
+  "main": "src/adapters/cloudflare.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": true,
+  "placement": {
+    "mode": "smart"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "BETTER_AUTH_URL": "https://barterverse2.tlayenplatform.workers.dev"
+  },
+  "assets": {
+    "directory": "dist/client",
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/ws/*", "/items/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TRADE_ROOMS",
+        "class_name": "TradeRoomDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["TradeRoomDO"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "barterverse-uploads",
+      "preview_bucket_name": "barterverse-uploads-preview"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "env": {
+    "staging": {
+      "name": "barterverse2-staging",
+      "workers_dev": true,
+      "preview_urls": true,
+      "observability": {
+        "enabled": true
+      },
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "BETTER_AUTH_URL": "https://barterverse2-staging.tlayenplatform.workers.dev"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "TRADE_ROOMS",
+            "class_name": "TradeRoomDO"
+          }
+        ]
+      },
+      "r2_buckets": [
+        {
+          "binding": "BUCKET",
+          "bucket_name": "barterverse-uploads-staging",
+          "preview_bucket_name": "barterverse-uploads-preview"
+        }
+      ],
+      "ai": {
+        "binding": "AI"
+      },
+      "triggers": {
+        "crons": ["*/15 * * * *"]
+      }
+    }
+  }
+  // Optional Hyperdrive binding for Neon / Postgres pooling:
+  // "hyperdrive": [
+  //   { "binding": "HYPERDRIVE", "id": "<your-hyperdrive-id>" }
+  // ]
+}

@@ -1,0 +1,486 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { createNodeWebSocket } from '@hono/node-ws';
+import { and, asc, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { createApp } from '../core/app';
+import { createPlatformAI } from '../core/ai/providers';
+import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
+import { drainPendingJobs } from '../core/jobs';
+import type {
+  AppPorts,
+  DbPort,
+  JobRunnerPort,
+  NewChatMessageInput,
+  ObjectStorePort,
+  PlatformAIPort,
+  RealtimeHubPort,
+} from '../core/ports';
+import { createPgliteDb } from '../db/bootstrap';
+import {
+  backgroundJobs,
+  chatMessages,
+  chatThreads,
+  tradeParticipants,
+  user,
+} from '../db/schema';
+import { seedDatabase } from '../db/seed';
+
+interface WsPeer {
+  send(data: string): void;
+  close?(code?: number, reason?: string): void;
+  readyState?: number;
+}
+
+const roomPeersByHub = new WeakMap<RealtimeHubPort, Map<string, Set<WsPeer>>>();
+
+async function streamToUint8Array(
+  body: Uint8Array | ReadableStream<Uint8Array>
+): Promise<Uint8Array> {
+  if (body instanceof Uint8Array) return body;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function sanitizeStorageKey(rawKey: string): string {
+  const base = path.basename(rawKey).replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!base || base === '.' || base === '..') {
+    return `${crypto.randomUUID()}.bin`;
+  }
+  return base;
+}
+
+function inferContentTypeFromKey(key: string): string {
+  const ext = path.extname(key).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'application/octet-stream';
+}
+
+export function createLocalDiskObjectStore(
+  rootDir = path.resolve(process.cwd(), '.data/uploads')
+): ObjectStorePort {
+  return {
+    async put(key, body, contentType) {
+      await mkdir(rootDir, { recursive: true });
+      const safeKey = sanitizeStorageKey(key);
+      const filePath = path.join(rootDir, safeKey);
+      const metaPath = `${filePath}.meta.json`;
+      const bytes = await streamToUint8Array(body);
+      await writeFile(filePath, bytes);
+      await writeFile(metaPath, JSON.stringify({ contentType }), 'utf8');
+      return {
+        url: `/api/uploads/${encodeURIComponent(safeKey)}`,
+        key: safeKey,
+      };
+    },
+
+    async get(key) {
+      const safeKey = sanitizeStorageKey(key);
+      const filePath = path.join(rootDir, safeKey);
+      const metaPath = `${filePath}.meta.json`;
+      try {
+        const data = await readFile(filePath);
+        let contentType = inferContentTypeFromKey(safeKey);
+        try {
+          const metaRaw = await readFile(metaPath, 'utf8');
+          const meta = JSON.parse(metaRaw) as { contentType?: string };
+          if (meta.contentType) contentType = meta.contentType;
+        } catch {
+          // Use extension fallback
+        }
+        return { data: new Uint8Array(data), contentType };
+      } catch {
+        return null;
+      }
+    },
+
+    async delete(key) {
+      const safeKey = sanitizeStorageKey(key);
+      const filePath = path.join(rootDir, safeKey);
+      const metaPath = `${filePath}.meta.json`;
+      await rm(filePath, { force: true });
+      await rm(metaPath, { force: true });
+    },
+  };
+}
+
+function createInMemoryRealtimeHub(dbPort: DbPort): {
+  hub: RealtimeHubPort;
+  rooms: Map<string, Set<WsPeer>>;
+} {
+  const rooms = new Map<string, Set<WsPeer>>();
+
+  const hub: RealtimeHubPort = {
+    async publish(tradeOfferId: string, event: RealtimeEvent): Promise<void> {
+      const peers = rooms.get(tradeOfferId);
+      if (!peers || peers.size === 0) return;
+      const serialized = JSON.stringify(event);
+      for (const peer of Array.from(peers)) {
+        try {
+          if (peer.readyState !== undefined && peer.readyState !== 1) {
+            peers.delete(peer);
+            continue;
+          }
+          peer.send(serialized);
+        } catch {
+          peers.delete(peer);
+        }
+      }
+    },
+
+    async getMessages(tradeOfferId: string, limit = 100): Promise<ChatMessageDTO[]> {
+      const rows = await dbPort.drizzle
+        .select({
+          id: chatMessages.id,
+          tradeOfferId: chatMessages.tradeOfferId,
+          senderUserId: chatMessages.senderUserId,
+          senderKind: chatMessages.senderKind,
+          body: chatMessages.body,
+          metadataJson: chatMessages.metadataJson,
+          createdAt: chatMessages.createdAt,
+          userName: user.name,
+        })
+        .from(chatMessages)
+        .leftJoin(user, eq(chatMessages.senderUserId, user.id))
+        .where(eq(chatMessages.tradeOfferId, tradeOfferId))
+        .orderBy(asc(chatMessages.createdAt))
+        .limit(limit);
+
+      return rows.map((r) => ({
+        id: r.id,
+        tradeOfferId: r.tradeOfferId,
+        senderUserId: r.senderUserId,
+        senderName:
+          r.userName ??
+          (r.senderKind === 'ai_negotiator'
+            ? 'AI Trade Negotiator'
+            : r.senderKind === 'system'
+              ? 'System'
+              : 'Trader'),
+        senderKind: r.senderKind,
+        body: r.body,
+        metadataJson: r.metadataJson ?? null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    },
+
+    async appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO> {
+      const now = new Date();
+      await dbPort.drizzle
+        .insert(chatThreads)
+        .values({
+          tradeOfferId: msg.tradeOfferId,
+          lastMessageAt: now,
+          summaryJson: {},
+          createdAt: now,
+        })
+        .onConflictDoNothing();
+
+      const [inserted] = await dbPort.drizzle
+        .insert(chatMessages)
+        .values({
+          tradeOfferId: msg.tradeOfferId,
+          senderUserId: msg.senderUserId,
+          senderKind: msg.senderKind,
+          body: msg.body,
+          metadataJson: msg.metadataJson ?? null,
+          createdAt: now,
+        })
+        .returning();
+
+      await dbPort.drizzle
+        .update(chatThreads)
+        .set({ lastMessageAt: now })
+        .where(eq(chatThreads.tradeOfferId, msg.tradeOfferId));
+
+      const dto: ChatMessageDTO = {
+        id: inserted.id,
+        tradeOfferId: inserted.tradeOfferId,
+        senderUserId: inserted.senderUserId,
+        senderName: msg.senderName,
+        senderKind: inserted.senderKind,
+        body: inserted.body,
+        metadataJson: inserted.metadataJson ?? null,
+        createdAt: inserted.createdAt.toISOString(),
+      };
+
+      await hub.publish(msg.tradeOfferId, { type: 'chat_message', message: dto });
+      return dto;
+    },
+  };
+
+  roomPeersByHub.set(hub, rooms);
+  return { hub, rooms };
+}
+
+export async function readLocalIndexHtmlTemplate(): Promise<string> {
+  const candidates = [
+    path.resolve(process.cwd(), 'dist/client/index.html'),
+    path.resolve(process.cwd(), 'index.html'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return readFile(candidate, 'utf8');
+    }
+  }
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--OG_TAGS-->
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>`;
+}
+
+export async function createLocalTestEnvironment(opts?: {
+  dataDir?: string;
+  ai?: PlatformAIPort;
+  autoSeed?: boolean;
+}) {
+  const { db, pg, close: closePglite } = await createPgliteDb(opts?.dataDir ?? ':memory:');
+  let closed = false;
+
+  const dbPort: DbPort = {
+    drizzle: db,
+    async rawQuery<T extends Record<string, unknown> = Record<string, unknown>>(
+      sqlText: string,
+      params: unknown[] = []
+    ): Promise<T[]> {
+      const res = await pg.query<T>(sqlText, params);
+      return res.rows;
+    },
+  };
+
+  const { hub } = createInMemoryRealtimeHub(dbPort);
+  const storage = createLocalDiskObjectStore();
+
+  let draining = false;
+  let drainAgain = false;
+  let portsRef: AppPorts | null = null;
+
+  const jobs: JobRunnerPort = {
+    async enqueue(jobType, payload) {
+      const [row] = await dbPort.drizzle
+        .insert(backgroundJobs)
+        .values({
+          jobType,
+          payloadJson: payload,
+          status: 'pending',
+        })
+        .returning({ id: backgroundJobs.id });
+      return row.id;
+    },
+
+    kick() {
+      if (closed || !portsRef) return;
+      queueMicrotask(() => {
+        if (closed || !portsRef) return;
+        if (draining) {
+          drainAgain = true;
+          return;
+        }
+        const run = async () => {
+          draining = true;
+          try {
+            do {
+              drainAgain = false;
+              if (closed || !portsRef) break;
+              await drainPendingJobs(portsRef, 10);
+            } while (drainAgain && !closed);
+          } catch {
+            // Avoid unhandled rejections on background microtask during teardown
+          } finally {
+            draining = false;
+          }
+        };
+        void run();
+      });
+    },
+  };
+
+  const ports: AppPorts = {
+    db: dbPort,
+    realtime: hub,
+    storage,
+    jobs,
+    ai: opts?.ai ?? createPlatformAI(process.env),
+    indexHtmlTemplate: readLocalIndexHtmlTemplate,
+    isDev: process.env.NODE_ENV !== 'production',
+    baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:5173',
+    authSecret: process.env.BETTER_AUTH_SECRET,
+    googleClientId: process.env.GOOGLE_CLIENT_ID,
+    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
+  };
+  portsRef = ports;
+
+  const { app, auth } = createApp(ports);
+
+  if (opts?.autoSeed) {
+    await seedDatabase(ports);
+    await drainPendingJobs(ports, 50);
+  }
+
+  const close = async () => {
+    closed = true;
+    await closePglite();
+  };
+
+  return { ports, app, auth, close };
+}
+
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+async function startLocalServer(): Promise<void> {
+  const port = Number(process.env.PORT ?? 3000);
+  const dataDir = process.env.PGLITE_DATA_DIR ?? '.data/pglite';
+  const env = await createLocalTestEnvironment({
+    dataDir,
+    autoSeed: true,
+  });
+
+  const hostApp = new Hono();
+  const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app: hostApp });
+  const rooms = roomPeersByHub.get(env.ports.realtime) ?? new Map<string, Set<WsPeer>>();
+
+  hostApp.get(
+    '/ws/trades/:tradeId',
+    upgradeWebSocket(async (c) => {
+      const tradeId = c.req.param('tradeId') ?? '';
+      const session = await env.auth.api.getSession({ headers: c.req.raw.headers });
+      let allowedUser: { id: string; name: string } | null = null;
+
+      if (session?.user?.id) {
+        const [participant] = await env.ports.db.drizzle
+          .select({ userId: tradeParticipants.userId })
+          .from(tradeParticipants)
+          .where(
+            and(
+              eq(tradeParticipants.tradeOfferId, tradeId),
+              eq(tradeParticipants.userId, session.user.id)
+            )
+          )
+          .limit(1);
+        if (participant) {
+          allowedUser = {
+            id: session.user.id,
+            name: session.user.name || 'Trader',
+          };
+        }
+      }
+
+      return {
+        onOpen(_evt, ws) {
+          if (!allowedUser) {
+            ws.close(4401, 'Unauthorized');
+            return;
+          }
+          let set = rooms.get(tradeId);
+          if (!set) {
+            set = new Set();
+            rooms.set(tradeId, set);
+          }
+          set.add(ws);
+        },
+        async onMessage(evt, ws) {
+          if (!allowedUser) return;
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
+            const payload = JSON.parse(raw) as {
+              type?: string;
+              body?: string;
+              isTyping?: boolean;
+            };
+            if (payload.type === 'typing') {
+              await env.ports.realtime.publish(tradeId, {
+                type: 'typing',
+                userId: allowedUser.id,
+                userName: allowedUser.name,
+                isTyping: Boolean(payload.isTyping),
+              });
+            } else if (
+              (payload.type === 'chat_message' || payload.type === 'message') &&
+              typeof payload.body === 'string' &&
+              payload.body.trim().length > 0
+            ) {
+              await env.ports.realtime.appendMessage({
+                tradeOfferId: tradeId,
+                senderUserId: allowedUser.id,
+                senderName: allowedUser.name,
+                senderKind: 'user',
+                body: payload.body.trim(),
+              });
+            }
+          } catch {
+            // Ignore malformed WS payloads
+            void ws;
+          }
+        },
+        onClose(_evt, ws) {
+          rooms.get(tradeId)?.delete(ws);
+        },
+      };
+    })
+  );
+
+  hostApp.route('/', env.app);
+
+  const distClientDir = path.resolve(process.cwd(), 'dist/client');
+  if (existsSync(distClientDir)) {
+    hostApp.use('/*', serveStatic({ root: './dist/client' }));
+    hostApp.get('*', async (c) => {
+      if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
+        return c.notFound();
+      }
+      const html = await readLocalIndexHtmlTemplate();
+      return c.html(html);
+    });
+  }
+
+  const server = serve({
+    fetch: hostApp.fetch,
+    port,
+  });
+  injectWebSocket(server);
+  console.log(`[local] BarterVerse API listening on http://localhost:${port}`);
+}
+
+if (isMainModule()) {
+  startLocalServer().catch((err) => {
+    console.error('[local] Failed to start server:', err);
+    process.exit(1);
+  });
+}

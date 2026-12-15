@@ -1,0 +1,460 @@
+import { and, countDistinct, eq } from 'drizzle-orm';
+import {
+  items,
+  moderationReports,
+  projectItems,
+  projectMembers,
+  projects,
+  userLocations,
+} from '../../db/schema';
+import { buildItemEmbeddingText, embedTextDeterministic } from '../ai/embeddings';
+import type { AppPorts, DrizzleDb } from '../ports';
+import { createItemSchema, type CreateItemInput } from './types';
+
+interface SafetyRule {
+  pattern: RegExp;
+  reason: string;
+  severity: 'low' | 'medium' | 'high';
+}
+
+const PROHIBITED_BARTER_RULES: SafetyRule[] = [
+  {
+    pattern: /\b(firearms?|handguns?|rifles?|shotguns?|ammunition|ammo|gunpowder|silencers?|ghost\s*gun)\b/i,
+    reason: 'Prohibited firearm or ammunition keyword detected',
+    severity: 'high',
+  },
+  {
+    pattern: /\b(explosives?|dynamite|detonators?|grenades?|pipe\s*bombs?|c4\s*explosive)\b/i,
+    reason: 'Prohibited explosive or hazardous material keyword detected',
+    severity: 'high',
+  },
+  {
+    pattern: /\b(counterfeit|replica\s*(?:currency|bills|notes)|fake\s*(?:id|passport|designer))\b/i,
+    reason: 'Counterfeit or fraudulent goods keyword detected',
+    severity: 'high',
+  },
+  {
+    pattern:
+      /\b(prescription\s*drugs?|controlled\s*substances?|oxycodone|fentanyl|heroin|cocaine|methamphetamine|adderall|xanax|vicodin)\b/i,
+    reason: 'Prohibited prescription drug or controlled substance keyword detected',
+    severity: 'high',
+  },
+  {
+    pattern: /\b(stolen\s*goods?|hot\s*merchandise|credit\s*card\s*dump|ransomware|malware)\b/i,
+    reason: 'Potentially illegal or stolen property keyword detected',
+    severity: 'high',
+  },
+  {
+    pattern: /\b(switchblade|brass\s*knuckles|taser|stun\s*gun|marijuana|cannabis|vape\s*cartridge)\b/i,
+    reason: 'Restricted weapon or age-gated substance keyword detected',
+    severity: 'medium',
+  },
+  {
+    pattern: /\b(gift\s*card\s*balance|cash\s*equivalent|crypto\s*seed\s*phrase)\b/i,
+    reason: 'Cash-equivalent barter risk keyword detected',
+    severity: 'low',
+  },
+];
+
+function detectSafetyFlag(
+  input: CreateItemInput
+): { reason: string; severity: 'low' | 'medium' | 'high' } | undefined {
+  const specText = Object.entries(input.specifications ?? {})
+    .map(([k, v]) => `${k} ${v}`)
+    .join(' ');
+  const combined = [
+    input.name,
+    input.category,
+    input.description,
+    input.desiredSummary ?? '',
+    specText,
+    ...(input.returnWants ?? []).map((w) => `${w.name} ${w.description ?? ''}`),
+  ].join(' ');
+
+  let matched: { reason: string; severity: 'low' | 'medium' | 'high' } | undefined;
+  const severityRank: Record<'low' | 'medium' | 'high', number> = { low: 1, medium: 2, high: 3 };
+
+  for (const rule of PROHIBITED_BARTER_RULES) {
+    if (rule.pattern.test(combined)) {
+      if (!matched || severityRank[rule.severity] > severityRank[matched.severity]) {
+        matched = { reason: rule.reason, severity: rule.severity };
+      }
+    }
+  }
+  return matched;
+}
+
+export function validateAndNormalizeItemInput(input: CreateItemInput): {
+  normalized: CreateItemInput;
+  safetyFlag?: { reason: string; severity: 'low' | 'medium' | 'high' };
+} {
+  const rawConditionProvided = (input as Partial<CreateItemInput>).condition;
+  const parsed = createItemSchema.parse(input);
+
+  if (parsed.intent === 'offer_gift' && parsed.returnWants.length > 0) {
+    throw new Error('Gift listings (offer_gift) cannot require returnWants');
+  }
+  if (parsed.intent === 'offer_gift' && (parsed.desiredCategories.length > 0 || Boolean(parsed.desiredSummary?.trim()))) {
+    throw new Error('Gift listings (offer_gift) cannot demand desiredCategories or desiredSummary');
+  }
+
+  if (parsed.availableFrom && parsed.availableUntil) {
+    const fromMs = Date.parse(parsed.availableFrom);
+    const untilMs = Date.parse(parsed.availableUntil);
+    if (Number.isFinite(fromMs) && Number.isFinite(untilMs) && fromMs > untilMs) {
+      throw new Error('availableFrom must be before or equal to availableUntil');
+    }
+  }
+
+  const normalizedCondition =
+    parsed.itemKind === 'digital' || parsed.itemKind === 'service'
+      ? rawConditionProvided && rawConditionProvided !== 'good'
+        ? rawConditionProvided
+        : 'not_applicable'
+      : parsed.condition;
+
+  const normalizedDeliveryMethods =
+    parsed.itemKind === 'digital' &&
+    parsed.deliveryMethods.length === 1 &&
+    parsed.deliveryMethods[0] === 'public_meetup' &&
+    !(input as Partial<CreateItemInput>).deliveryMethods
+      ? (['digital'] as CreateItemInput['deliveryMethods'])
+      : parsed.deliveryMethods;
+
+  const normalized: CreateItemInput = {
+    ...parsed,
+    name: parsed.name.trim(),
+    category: parsed.category.trim(),
+    description: parsed.description.trim(),
+    condition: normalizedCondition,
+    deliveryMethods: normalizedDeliveryMethods,
+    desiredCategories: parsed.intent === 'offer_gift' ? [] : parsed.desiredCategories.map((c) => c.trim()).filter(Boolean),
+    desiredSummary: parsed.intent === 'offer_gift' ? null : parsed.desiredSummary?.trim() || null,
+    returnWants: parsed.intent === 'offer_gift' ? [] : parsed.returnWants,
+  };
+
+  const safetyFlag = detectSafetyFlag(normalized);
+  return safetyFlag ? { normalized, safetyFlag } : { normalized };
+}
+
+async function computeSingleEmbedding(ports: AppPorts, text: string): Promise<number[]> {
+  try {
+    const vecs = await ports.ai.embed([text]);
+    if (Array.isArray(vecs[0]) && vecs[0].length === 384) {
+      return vecs[0];
+    }
+  } catch {
+    // Fallback below
+  }
+  return embedTextDeterministic(text);
+}
+
+export async function createItemWithReturnWants(
+  ports: AppPorts,
+  ownerId: string,
+  input: CreateItemInput
+): Promise<{
+  item: typeof items.$inferSelect;
+  spawnedWants: Array<typeof items.$inferSelect>;
+}> {
+  const { normalized, safetyFlag } = validateAndNormalizeItemInput(input);
+  const db = ports.db.drizzle;
+
+  let resolvedLat = normalized.lat ?? null;
+  let resolvedLng = normalized.lng ?? null;
+  let resolvedDisplayArea = normalized.displayArea ?? null;
+
+  if (normalized.locationId && (resolvedLat == null || resolvedLng == null)) {
+    const [loc] = await db
+      .select()
+      .from(userLocations)
+      .where(and(eq(userLocations.id, normalized.locationId), eq(userLocations.userId, ownerId)))
+      .limit(1);
+    if (loc) {
+      resolvedLat = loc.lat;
+      resolvedLng = loc.lng;
+      resolvedDisplayArea = resolvedDisplayArea ?? loc.displayArea;
+    }
+  }
+
+  const itemText = buildItemEmbeddingText({
+    name: normalized.name,
+    category: normalized.category,
+    description: normalized.description,
+    specifications: normalized.specifications,
+    condition: normalized.condition,
+  });
+  const embedding = await computeSingleEmbedding(ports, itemText);
+
+  let desiredEmbedding: number[] | null = null;
+  if (
+    normalized.intent === 'offer_trade' &&
+    (normalized.desiredSummary ||
+      normalized.desiredCategories.length > 0 ||
+      normalized.returnWants.length > 0)
+  ) {
+    const desiredParts = [
+      normalized.desiredSummary ?? '',
+      normalized.desiredCategories.join(' '),
+      ...normalized.returnWants.map((w) => `${w.name} ${w.category} ${w.description ?? ''}`),
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (desiredParts.length > 0) {
+      desiredEmbedding = await computeSingleEmbedding(ports, desiredParts.join(' | '));
+    }
+  }
+
+  const [createdItem] = await db
+    .insert(items)
+    .values({
+      ownerId,
+      intent: normalized.intent,
+      itemKind: normalized.itemKind,
+      flexibility: normalized.flexibility,
+      condition: normalized.condition,
+      status: 'available',
+      category: normalized.category,
+      name: normalized.name,
+      description: normalized.description,
+      imageUrls: normalized.imageUrls,
+      specifications: normalized.specifications,
+      estimatedValueTier: normalized.estimatedValueTier,
+      locationId: normalized.locationId ?? null,
+      lat: resolvedLat,
+      lng: resolvedLng,
+      displayArea: resolvedDisplayArea,
+      deliveryMethods: normalized.deliveryMethods,
+      availableFrom: normalized.availableFrom ? new Date(normalized.availableFrom) : null,
+      availableUntil: normalized.availableUntil ? new Date(normalized.availableUntil) : null,
+      fixedDate: normalized.fixedDate ? new Date(normalized.fixedDate) : null,
+      logisticsNotes: normalized.logisticsNotes ?? null,
+      desiredCategories: normalized.desiredCategories,
+      desiredSummary: normalized.desiredSummary ?? null,
+      linkedOfferId: null,
+      embedding,
+      desiredEmbedding,
+    })
+    .returning();
+
+  const spawnedWants: Array<typeof items.$inferSelect> = [];
+  for (const wantDraft of normalized.returnWants) {
+    const wantText = buildItemEmbeddingText({
+      name: wantDraft.name,
+      category: wantDraft.category,
+      description: wantDraft.description ?? wantDraft.name,
+    });
+    const wantEmbedding = await computeSingleEmbedding(ports, wantText);
+    const [spawned] = await db
+      .insert(items)
+      .values({
+        ownerId,
+        intent: 'want',
+        itemKind: normalized.itemKind,
+        flexibility: wantDraft.flexibility,
+        condition: 'not_applicable',
+        status: 'available',
+        category: wantDraft.category,
+        name: wantDraft.name.trim(),
+        description: (wantDraft.description ?? `Looking for ${wantDraft.name}`).trim(),
+        imageUrls: [],
+        specifications: {},
+        estimatedValueTier: wantDraft.estimatedValueTier ?? normalized.estimatedValueTier,
+        locationId: normalized.locationId ?? null,
+        lat: resolvedLat,
+        lng: resolvedLng,
+        displayArea: resolvedDisplayArea,
+        deliveryMethods: normalized.deliveryMethods,
+        availableFrom: normalized.availableFrom ? new Date(normalized.availableFrom) : null,
+        availableUntil: normalized.availableUntil ? new Date(normalized.availableUntil) : null,
+        fixedDate: normalized.fixedDate ? new Date(normalized.fixedDate) : null,
+        logisticsNotes: normalized.logisticsNotes ?? null,
+        desiredCategories: [],
+        desiredSummary: null,
+        linkedOfferId: createdItem.id,
+        embedding: wantEmbedding,
+        desiredEmbedding: null,
+      })
+      .returning();
+    spawnedWants.push(spawned);
+  }
+
+  if (safetyFlag) {
+    await db.insert(moderationReports).values({
+      reporterUserId: null,
+      targetType: 'item',
+      targetId: createdItem.id,
+      reason: safetyFlag.reason,
+      severity: safetyFlag.severity,
+      status: 'open',
+    });
+  }
+
+  if (normalized.projectId) {
+    const check = await canAddProjectItem(db, normalized.projectId, ownerId, createdItem.id);
+    if (check.ok) {
+      await db
+        .insert(projectItems)
+        .values({
+          projectId: normalized.projectId,
+          itemId: createdItem.id,
+          addedByUserId: ownerId,
+        })
+        .onConflictDoNothing();
+
+      const [proj] = await db
+        .select({ ownerId: projects.ownerId, visibility: projects.visibility })
+        .from(projects)
+        .where(eq(projects.id, normalized.projectId))
+        .limit(1);
+      if (proj && proj.visibility === 'shared') {
+        await db
+          .insert(projectMembers)
+          .values({
+            projectId: normalized.projectId,
+            userId: ownerId,
+            role: proj.ownerId === ownerId ? 'owner' : 'contributor',
+          })
+          .onConflictDoNothing();
+      }
+    }
+  }
+
+  await ports.jobs.enqueue('materialize_edges', { itemId: createdItem.id });
+  for (const w of spawnedWants) {
+    await ports.jobs.enqueue('materialize_edges', { itemId: w.id });
+  }
+  ports.jobs.kick();
+
+  return { item: createdItem, spawnedWants };
+}
+
+export async function canViewProject(
+  db: DrizzleDb,
+  projectId: string,
+  viewerUserId: string | null
+): Promise<boolean> {
+  const [project] = await db
+    .select({ ownerId: projects.ownerId, visibility: projects.visibility })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+
+  if (!project) return false;
+  if (project.visibility === 'shared') return true;
+  return viewerUserId !== null && project.ownerId === viewerUserId;
+}
+
+export async function canAddProjectItem(
+  db: DrizzleDb,
+  projectId: string,
+  userId: string,
+  itemId: string
+): Promise<{ ok: boolean; reason?: string }> {
+  const [[project], [item]] = await Promise.all([
+    db
+      .select({ id: projects.id, ownerId: projects.ownerId, visibility: projects.visibility })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1),
+    db
+      .select({ id: items.id, ownerId: items.ownerId })
+      .from(items)
+      .where(eq(items.id, itemId))
+      .limit(1),
+  ]);
+
+  if (!project) return { ok: false, reason: 'Project not found' };
+  if (!item) return { ok: false, reason: 'Item not found' };
+
+  if (project.visibility === 'private' && project.ownerId !== userId) {
+    return { ok: false, reason: 'Only the project owner can add items to a private project' };
+  }
+  if (item.ownerId !== userId) {
+    return { ok: false, reason: 'You can only add your own items to a project' };
+  }
+  return { ok: true };
+}
+
+export async function canRemoveProjectItem(
+  db: DrizzleDb,
+  projectId: string,
+  userId: string,
+  itemId: string
+): Promise<{ ok: boolean; reason?: string }> {
+  const [[project], [item], [link]] = await Promise.all([
+    db
+      .select({ id: projects.id, ownerId: projects.ownerId, visibility: projects.visibility })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1),
+    db
+      .select({ id: items.id, ownerId: items.ownerId })
+      .from(items)
+      .where(eq(items.id, itemId))
+      .limit(1),
+    db
+      .select({ addedByUserId: projectItems.addedByUserId })
+      .from(projectItems)
+      .where(and(eq(projectItems.projectId, projectId), eq(projectItems.itemId, itemId)))
+      .limit(1),
+  ]);
+
+  if (!project) return { ok: false, reason: 'Project not found' };
+
+  if (project.visibility === 'private') {
+    if (project.ownerId !== userId) {
+      return { ok: false, reason: 'Only the project owner can remove items from a private project' };
+    }
+    return { ok: true };
+  }
+
+  if (
+    project.ownerId === userId ||
+    item?.ownerId === userId ||
+    link?.addedByUserId === userId
+  ) {
+    return { ok: true };
+  }
+
+  return { ok: false, reason: 'Only the project owner or item owner can remove this item' };
+}
+
+export async function deleteProjectWithGuard(
+  db: DrizzleDb,
+  projectId: string,
+  userId: string
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const [project] = await db
+    .select({ id: projects.id, ownerId: projects.ownerId, visibility: projects.visibility })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+
+  if (!project) {
+    return { ok: false, status: 404, error: 'Project not found' };
+  }
+  if (project.ownerId !== userId) {
+    return { ok: false, status: 403, error: 'Only the project owner can delete this project' };
+  }
+
+  if (project.visibility === 'shared') {
+    const [row] = await db
+      .select({ uniqueOwners: countDistinct(items.ownerId) })
+      .from(projectItems)
+      .innerJoin(items, eq(projectItems.itemId, items.id))
+      .where(eq(projectItems.projectId, projectId));
+
+    const uniqueOwners = Number(row?.uniqueOwners ?? 0);
+    if (uniqueOwners > 1) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Cannot delete a shared project containing items from multiple owners',
+      };
+    }
+  }
+
+  await db.delete(projects).where(eq(projects.id, projectId));
+  return { ok: true, status: 200 };
+}

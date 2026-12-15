@@ -1,0 +1,660 @@
+import { useState, type FormEvent } from 'react';
+import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import {
+  DELIVERY_METHODS,
+  FLEXIBILITIES,
+  ITEM_CONDITIONS,
+  ITEM_INTENTS,
+  ITEM_KINDS,
+  type CreateItemInput,
+  type DeliveryMethod,
+  type Flexibility,
+  type ItemCondition,
+  type ItemIntent,
+  type ItemKind,
+  type ReturnWantDraft,
+} from '../../core/domain/types';
+import { ModalDialog } from '../components/ModalDialog';
+import { api, type UserProfileDTO } from '../lib/api';
+
+interface CreateItemModalProps {
+  open: boolean;
+  onClose: () => void;
+  user: UserProfileDTO | null;
+  onCreated: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+}
+
+const CATEGORIES = [
+  'Electronics',
+  'Cameras & Photo',
+  'Audio & Music',
+  'Cycling & Outdoors',
+  'Tools & Maker',
+  'Design & Creative',
+  'Home & Studio',
+  'Books & Media',
+  'General',
+];
+
+export function CreateItemModal({
+  open,
+  onClose,
+  user,
+  onCreated,
+  onNotify,
+}: CreateItemModalProps) {
+  const [intent, setIntent] = useState<ItemIntent>('offer_trade');
+  const [itemKind, setItemKind] = useState<ItemKind>('physical');
+  const [flexibility, setFlexibility] = useState<Flexibility>('category');
+  const [condition, setCondition] = useState<ItemCondition>('good');
+  const [category, setCategory] = useState('Electronics');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [estimatedValueTier, setEstimatedValueTier] = useState(3);
+  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
+  const [locationId, setLocationId] = useState('');
+  const [displayArea, setDisplayArea] = useState('Downtown');
+  const [logisticsNotes, setLogisticsNotes] = useState('');
+  const [availableFrom, setAvailableFrom] = useState('');
+  const [availableUntil, setAvailableUntil] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
+
+  // Specifications key/value list
+  const [specs, setSpecs] = useState<Array<{ key: string; val: string }>>([]);
+
+  // Inline Linked Return-Wants ("What would you take in return?")
+  const [desiredSummary, setDesiredSummary] = useState('');
+  const [desiredCategories, setDesiredCategories] = useState<string[]>([]);
+  const [returnWants, setReturnWants] = useState<ReturnWantDraft[]>([
+    { name: '', category: 'Electronics', flexibility: 'category', estimatedValueTier: 3 },
+  ]);
+
+  const [submitting, setSubmitting] = useState(false);
+
+  function toggleDelivery(method: DeliveryMethod) {
+    setDeliveryMethods((prev) =>
+      prev.includes(method)
+        ? prev.length > 1
+          ? prev.filter((m) => m !== method)
+          : prev
+        : [...prev, method]
+    );
+  }
+
+  function toggleDesiredCategory(cat: string) {
+    setDesiredCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  }
+
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      const remaining = 5 - imageUrls.length;
+      for (const file of files.slice(0, remaining)) {
+        const res = await api.uploadImage(file);
+        setImageUrls((prev) => [...prev, res.url]);
+      }
+    } catch (err) {
+      onNotify('error', 'Image upload failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    setSubmitting(true);
+
+    try {
+      const loc = user.locations?.find((l) => l.id === locationId);
+      const specMap: Record<string, string> = {};
+      for (const s of specs) {
+        if (s.key.trim() && s.val.trim()) {
+          specMap[s.key.trim()] = s.val.trim();
+        }
+      }
+
+      const validReturnWants =
+        intent === 'offer_trade'
+          ? returnWants.filter((w) => w.name.trim().length >= 2)
+          : [];
+
+      const payload: CreateItemInput = {
+        intent,
+        itemKind,
+        flexibility,
+        condition: itemKind === 'physical' ? condition : 'not_applicable',
+        category,
+        name: name.trim(),
+        description: description.trim(),
+        imageUrls,
+        specifications: specMap,
+        estimatedValueTier,
+        locationId: loc ? loc.id : null,
+        lat: loc ? loc.lat : null,
+        lng: loc ? loc.lng : null,
+        displayArea: loc ? loc.displayArea : displayArea.trim() || null,
+        deliveryMethods,
+        availableFrom: availableFrom ? new Date(availableFrom).toISOString() : null,
+        availableUntil: availableUntil ? new Date(availableUntil).toISOString() : null,
+        fixedDate: null,
+        logisticsNotes: logisticsNotes.trim() || null,
+        desiredCategories: intent === 'offer_trade' ? desiredCategories : [],
+        desiredSummary: intent === 'offer_trade' ? desiredSummary.trim() || null : null,
+        returnWants: validReturnWants,
+        projectId: null,
+      };
+
+      const created = await api.createItem(payload);
+      const rwCount = created.createdReturnWants?.length ?? validReturnWants.length;
+      onNotify(
+        'success',
+        'Listing published!',
+        rwCount > 0 ? `${created.item.name} + ${rwCount} linked return-want(s)` : created.item.name
+      );
+      setName('');
+      setDescription('');
+      setDesiredSummary('');
+      setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category', estimatedValueTier: 3 }]);
+      setImageUrls([]);
+      setSpecs([]);
+      onCreated();
+      onClose();
+    } catch (err) {
+      onNotify('error', 'Failed to create item', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="Create Listing"
+      subtitle="Discriminated intent & inline linked return-wants keep the 3-way barter graph dense"
+      size="lg"
+    >
+      <form onSubmit={handleSubmit} className="space-y-5">
+        {/* Intent Selector */}
+        <div>
+          <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+            Listing Intent
+          </span>
+          <div className="grid grid-cols-3 gap-2">
+            {ITEM_INTENTS.map((val) => {
+              const title =
+                val === 'offer_trade'
+                  ? 'Offer Trade'
+                  : val === 'offer_gift'
+                    ? 'Gift It Forward'
+                    : 'Want / Seeking';
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setIntent(val)}
+                  className={`bv-btn text-xs py-2.5 ${
+                    intent === val
+                      ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                      : 'bv-btn-secondary'
+                  }`}
+                >
+                  {title}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Basic Info */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="sm:col-span-2">
+            <label htmlFor="item-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Title
+            </label>
+            <input
+              id="item-name"
+              required
+              minLength={2}
+              maxLength={180}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Sony A7 III Mirrorless Camera Body"
+              className="bv-input"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="item-category" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Category
+            </label>
+            <select
+              id="item-category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="bv-select"
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="item-kind" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Item Kind
+            </label>
+            <select
+              id="item-kind"
+              value={itemKind}
+              onChange={(e) => {
+                const next = e.target.value as ItemKind;
+                setItemKind(next);
+                if (next === 'digital' && !deliveryMethods.includes('digital')) {
+                  setDeliveryMethods(['digital']);
+                }
+              }}
+              className="bv-select"
+            >
+              {ITEM_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="item-flexibility" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Match Flexibility
+            </label>
+            <select
+              id="item-flexibility"
+              value={flexibility}
+              onChange={(e) => setFlexibility(e.target.value as Flexibility)}
+              className="bv-select"
+            >
+              {FLEXIBILITIES.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="item-condition" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Condition
+            </label>
+            <select
+              id="item-condition"
+              value={itemKind === 'physical' ? condition : 'not_applicable'}
+              disabled={itemKind !== 'physical'}
+              onChange={(e) => setCondition(e.target.value as ItemCondition)}
+              className="bv-select"
+            >
+              {ITEM_CONDITIONS.map((c) => (
+                <option key={c} value={c}>
+                  {c.replace('_', ' ')}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="item-desc" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Description (include negations like &ldquo;NO cracked screens&rdquo; for AI accuracy)
+            </label>
+            <textarea
+              id="item-desc"
+              rows={3}
+              required
+              minLength={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Clean shutter count, includes 2 batteries. No damaged lenses please."
+              className="bv-textarea"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="item-tier" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Estimated Value Tier (1 = Small, 5 = High): <strong>{estimatedValueTier}</strong>
+            </label>
+            <input
+              id="item-tier"
+              type="range"
+              min={1}
+              max={5}
+              value={estimatedValueTier}
+              onChange={(e) => setEstimatedValueTier(Number(e.target.value))}
+              className="w-full"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              Location / Saved Place
+            </label>
+            {user?.locations && user.locations.length > 0 ? (
+              <select
+                id="item-area"
+                value={locationId}
+                onChange={(e) => setLocationId(e.target.value)}
+                className="bv-select"
+              >
+                <option value="">Custom ({displayArea})</option>
+                {user.locations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.label} — {loc.displayArea}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="item-area"
+                type="text"
+                value={displayArea}
+                onChange={(e) => setDisplayArea(e.target.value)}
+                placeholder="Neighborhood or city"
+                className="bv-input"
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Delivery methods */}
+        <div>
+          <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+            Delivery Methods
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {DELIVERY_METHODS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => toggleDelivery(m)}
+                className={`bv-btn text-xs py-1 px-2.5 ${
+                  deliveryMethods.includes(m)
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                {m.replace('_', ' ')}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Photos upload */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">
+              Photos (up to 5 via ObjectStore)
+            </span>
+            <label className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 cursor-pointer">
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{uploading ? 'Uploading…' : 'Upload Image'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                disabled={uploading || imageUrls.length >= 5}
+                onChange={handleFileUpload}
+                className="sr-only"
+              />
+            </label>
+          </div>
+          {imageUrls.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {imageUrls.map((url, idx) => (
+                <div key={`${url}-${idx}`} className="relative">
+                  <img
+                    src={url}
+                    alt={`Upload ${idx + 1}`}
+                    className="w-20 h-20 object-cover rounded-lg border border-[var(--border-default)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setImageUrls((p) => p.filter((_, i) => i !== idx))}
+                    aria-label="Remove photo"
+                    className="absolute -top-1.5 -right-1.5 rounded-full bg-[var(--accent-rose)] text-white p-1 border-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Specifications */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">
+              Structured Specs (mount, size, wattage…)
+            </span>
+            <button
+              type="button"
+              onClick={() => setSpecs((p) => [...p, { key: '', val: '' }])}
+              className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Spec
+            </button>
+          </div>
+          {specs.map((row, idx) => (
+            <div key={idx} className="grid grid-cols-12 gap-2">
+              <input
+                type="text"
+                placeholder="Spec name (e.g. mount)"
+                value={row.key}
+                onChange={(e) =>
+                  setSpecs((p) =>
+                    p.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r))
+                  )
+                }
+                className="bv-input col-span-5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Value (e.g. Sony E)"
+                value={row.val}
+                onChange={(e) =>
+                  setSpecs((p) =>
+                    p.map((r, i) => (i === idx ? { ...r, val: e.target.value } : r))
+                  )
+                }
+                className="bv-input col-span-6 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => setSpecs((p) => p.filter((_, i) => i !== idx))}
+                className="bv-btn bv-btn-ghost col-span-1 p-1"
+                aria-label="Remove spec"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Temporal availability */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label htmlFor="avail-from" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+              Available From
+            </label>
+            <input
+              id="avail-from"
+              type="date"
+              value={availableFrom}
+              onChange={(e) => setAvailableFrom(e.target.value)}
+              className="bv-input text-xs"
+            />
+          </div>
+          <div>
+            <label htmlFor="avail-until" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+              Available Until
+            </label>
+            <input
+              id="avail-until"
+              type="date"
+              value={availableUntil}
+              onChange={(e) => setAvailableUntil(e.target.value)}
+              className="bv-input text-xs"
+            />
+          </div>
+          <div>
+            <label htmlFor="logistics-notes" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+              Logistics Notes
+            </label>
+            <input
+              id="logistics-notes"
+              type="text"
+              value={logisticsNotes}
+              onChange={(e) => setLogisticsNotes(e.target.value)}
+              placeholder="Weekends preferred"
+              className="bv-input text-xs"
+            />
+          </div>
+        </div>
+
+        {/* Graph-Density Rule: Inline Linked Return-Wants for offer_trade */}
+        {intent === 'offer_trade' ? (
+          <div
+            className="rounded-xl p-4 border space-y-3"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-strong)',
+            }}
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                What would you take in return?
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Automatically spawns linked &ldquo;want&rdquo; nodes so 2-way swaps and 3-way cycles never starve.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="desired-summary" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Return Preference Summary
+              </label>
+              <input
+                id="desired-summary"
+                type="text"
+                value={desiredSummary}
+                onChange={(e) => setDesiredSummary(e.target.value)}
+                placeholder="e.g. Gravel bike, studio monitors, or mechanical keyboard"
+                className="bv-input text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => toggleDesiredCategory(c)}
+                  className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer ${
+                    desiredCategories.includes(c)
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] font-semibold'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Linked Return-Want Cards ({returnWants.length}/5)
+                </span>
+                {returnWants.length < 5 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReturnWants((p) => [
+                        ...p,
+                        {
+                          name: '',
+                          category: 'Electronics',
+                          flexibility: 'category',
+                          estimatedValueTier: estimatedValueTier,
+                        },
+                      ])
+                    }
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Return Want
+                  </button>
+                ) : null}
+              </div>
+              {returnWants.map((rw, idx) => (
+                <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    placeholder="Item wanted (e.g. Shure SM7B mic)"
+                    value={rw.name}
+                    onChange={(e) =>
+                      setReturnWants((p) =>
+                        p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                      )
+                    }
+                    className="bv-input sm:col-span-6 text-xs"
+                  />
+                  <select
+                    value={rw.category}
+                    onChange={(e) =>
+                      setReturnWants((p) =>
+                        p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
+                      )
+                    }
+                    className="bv-select sm:col-span-4 text-xs"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setReturnWants((p) => p.filter((_, i) => i !== idx))}
+                    className="bv-btn bv-btn-ghost sm:col-span-2 text-xs py-1"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
+          <button type="button" onClick={onClose} className="bv-btn bv-btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={submitting} className="bv-btn bv-btn-primary">
+            {submitting ? 'Publishing…' : 'Publish Listing'}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
+  );
+}

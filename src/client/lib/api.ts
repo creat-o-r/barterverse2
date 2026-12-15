@@ -1,0 +1,767 @@
+import type {
+  CalibrationPoint,
+  ChatMessageDTO,
+  CreateItemInput,
+  CycleProposal,
+  DeliveryMethod,
+  DismissReason,
+  EdgeSignals,
+  Flexibility,
+  GoldenBenchmarkReport,
+  ItemCondition,
+  ItemIntent,
+  ItemKind,
+  ItemStatus,
+  LogisticsPreferences,
+  MatcherExecutionMode,
+  MatchResultCard,
+  OutcomeEventType,
+  StrategyWeights,
+  TradeStatus,
+  UserPreferences,
+  UserPrivacy,
+  WeightFitProposal,
+} from '../../core/domain/types';
+
+export interface UserLocationDTO {
+  id: string;
+  userId: string;
+  label: string;
+  lat: number;
+  lng: number;
+  displayArea: string;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface UserBlockDTO {
+  id: string;
+  blockerUserId: string;
+  blockedUserId: string;
+  blockedUserName?: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface UserProfileDTO {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string | null;
+  bio: string;
+  role: 'user' | 'admin';
+  privacy: UserPrivacy;
+  ratingAvg: number;
+  ratingsCount: number;
+  tradesCompleted: number;
+  preferences: UserPreferences;
+  logisticsPreferences: LogisticsPreferences;
+  preferredMatcherStrategy: string;
+  locations?: UserLocationDTO[];
+}
+
+export interface ItemDTO {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  ownerRatingAvg: number;
+  ownerTradesCompleted: number;
+  intent: ItemIntent;
+  itemKind: ItemKind;
+  flexibility: Flexibility;
+  condition: ItemCondition;
+  status: ItemStatus;
+  category: string;
+  name: string;
+  description: string;
+  imageUrls: string[];
+  specifications: Record<string, string>;
+  estimatedValueTier: number;
+  locationId: string | null;
+  lat: number | null;
+  lng: number | null;
+  displayArea: string | null;
+  deliveryMethods: DeliveryMethod[];
+  availableFrom: string | null;
+  availableUntil: string | null;
+  fixedDate: string | null;
+  logisticsNotes: string | null;
+  desiredCategories: string[];
+  desiredSummary: string | null;
+  linkedOfferId: string | null;
+  distanceKm?: number | null;
+  linkedReturnWants?: ItemDTO[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ItemsListResponse {
+  items: ItemDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface ItemsFilterParams {
+  q?: string;
+  intent?: ItemIntent | '';
+  category?: string;
+  itemKind?: ItemKind | '';
+  condition?: ItemCondition | '';
+  maxDistanceKm?: number | null;
+  deliveryMethod?: DeliveryMethod | '';
+  minScore?: number | null;
+  sort?: 'best_match' | 'newest' | 'closest' | 'highest_rated';
+  page?: number;
+  limit?: number;
+  ownerId?: string;
+  status?: ItemStatus | '';
+}
+
+export interface QuickListDraftItem {
+  clientId?: string;
+  intent: ItemIntent;
+  itemKind: ItemKind;
+  flexibility: Flexibility;
+  condition: ItemCondition;
+  category: string;
+  name: string;
+  description: string;
+  estimatedValueTier: number;
+  deliveryMethods: DeliveryMethod[];
+  specifications: Record<string, string>;
+  desiredCategories: string[];
+  desiredSummary?: string;
+  returnWants: Array<{
+    name: string;
+    category: string;
+    description?: string;
+    flexibility?: Flexibility;
+    estimatedValueTier?: number;
+  }>;
+}
+
+export interface QuickListParseResponse {
+  assistantReply: string;
+  extractedItems: QuickListDraftItem[];
+  suggestedProjectName?: string;
+}
+
+export interface QuickListCommitResponse {
+  createdItems: ItemDTO[];
+  project?: ProjectDTO | null;
+}
+
+export interface MatchesQueryResponse {
+  queryItem: ItemDTO;
+  strategyId: string;
+  compareStrategyId?: string | null;
+  mode: MatcherExecutionMode;
+  matches: MatchResultCard[];
+  cycles: CycleProposal[];
+  latencyMs?: number;
+}
+
+export interface ProjectDTO {
+  id: string;
+  ownerId: string;
+  ownerName?: string;
+  name: string;
+  description: string;
+  visibility: 'private' | 'shared';
+  itemCount?: number;
+  uniqueOwnerCount?: number;
+  items?: Array<ItemDTO & { addedByUserId?: string }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TradeLegDTO {
+  id: string;
+  tradeOfferId: string;
+  fromUserId: string;
+  fromUserName?: string;
+  toUserId: string;
+  toUserName?: string;
+  itemId: string;
+  itemName?: string;
+  itemImageUrl?: string | null;
+  itemIntent?: ItemIntent;
+  wantItemId: string | null;
+  wantItemName?: string | null;
+}
+
+export interface TradeParticipantDTO {
+  id: string;
+  tradeOfferId: string;
+  userId: string;
+  userName?: string;
+  acceptedAt: string | null;
+  completedAt: string | null;
+  rejectedAt: string | null;
+}
+
+export interface TradeOfferDTO {
+  id: string;
+  initiatorUserId: string;
+  title: string;
+  notes: string;
+  status: TradeStatus;
+  cycleDepth: number;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  legs: TradeLegDTO[];
+  participants: TradeParticipantDTO[];
+  hasRatedByMe?: boolean;
+}
+
+export interface MatcherStrategyDTO {
+  id: string;
+  version: string;
+  label: string;
+  kind: 'server' | 'client_byo';
+  costTier: 'free' | 'platform_quota' | 'user_byo';
+  status: 'active' | 'candidate' | 'shadow' | 'retired';
+  weightsJson: StrategyWeights;
+  calibrationJson: CalibrationPoint[];
+  metricsJson: {
+    ndcgAt10?: number;
+    cyclePrecision?: number;
+    dealbreakerFalsePositiveRate?: number;
+    avgReward?: number;
+    impressions?: number;
+    [key: string]: unknown;
+  };
+  alphaSuccess: number;
+  betaFailure: number;
+  updatedAt: string;
+}
+
+export interface JudgeAuditItemDTO {
+  outcomeId: string;
+  impressionId: string;
+  queryItemId: string;
+  queryItemName?: string;
+  candidateItemId: string | null;
+  candidateItemName?: string;
+  strategyId: string;
+  strategyScore: number;
+  judgeScore: number;
+  judgeNotes: string;
+  promotedToGolden: boolean;
+  createdAt: string;
+}
+
+export interface ModerationReportDTO {
+  id: string;
+  reporterUserId: string | null;
+  reporterName?: string | null;
+  targetType: 'item' | 'user' | 'message';
+  targetId: string;
+  reason: string;
+  severity: 'low' | 'medium' | 'high';
+  status: 'open' | 'resolved' | 'dismissed';
+  resolutionNotes: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface AdminOverviewDTO {
+  strategies: MatcherStrategyDTO[];
+  latestGoldenReport: GoldenBenchmarkReport | null;
+  flaggedAudits: JudgeAuditItemDTO[];
+  weightProposals: WeightFitProposal[];
+  moderationReports: ModerationReportDTO[];
+  totals?: {
+    users: number;
+    items: number;
+    trades: number;
+    impressions: number;
+    outcomes: number;
+  };
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  details?: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, {
+    credentials: 'include',
+    ...init,
+    headers,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text };
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+    const msg =
+      (typeof errObj.error === 'string' && errObj.error) ||
+      (typeof errObj.message === 'string' && errObj.message) ||
+      `Request failed (${res.status})`;
+    const code = typeof errObj.code === 'string' ? errObj.code : undefined;
+    throw new ApiError(msg, res.status, code, parsed);
+  }
+
+  return parsed as T;
+}
+
+function buildQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') {
+      qs.set(k, String(v));
+    }
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : '';
+}
+
+export const api = {
+  // Health
+  getHealth() {
+    return request<{
+      ok: boolean;
+      aiProvider: string;
+      googleOAuthEnabled?: boolean;
+      ts: string;
+    }>('/api/health');
+  },
+
+  // Auth & Profile
+  signInEmail(email: string, password: string) {
+    return request<{ user?: UserProfileDTO; token?: string }>('/api/auth/sign-in/email', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  },
+  signInGoogle(callbackURL: string) {
+    return request<{ url?: string; redirect?: boolean }>('/api/auth/sign-in/social', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'google', callbackURL }),
+    });
+  },
+  signUpEmail(name: string, email: string, password: string) {
+    return request<{ user?: UserProfileDTO; token?: string }>('/api/auth/sign-up/email', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password }),
+    });
+  },
+  signOut() {
+    return request<{ success?: boolean }>('/api/auth/sign-out', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  async getMe(): Promise<UserProfileDTO | null> {
+    try {
+      const res = await request<{ user?: UserProfileDTO } | UserProfileDTO>('/api/me');
+      if (res && typeof res === 'object' && 'user' in res) {
+        return res.user ?? null;
+      }
+      return (res as UserProfileDTO) ?? null;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        return null;
+      }
+      throw err;
+    }
+  },
+  updateMe(payload: {
+    name?: string;
+    bio?: string;
+    privacy?: UserPrivacy;
+    preferredMatcherStrategy?: string;
+    preferences?: Partial<UserPreferences>;
+    logisticsPreferences?: Partial<LogisticsPreferences>;
+  }) {
+    return request<{ user: UserProfileDTO }>('/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  verifyDev() {
+    return request<{ ok?: boolean; emailVerified?: boolean; user?: UserProfileDTO }>('/api/me/verify-dev', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  getLocations() {
+    return request<{ locations: UserLocationDTO[] }>('/api/me/locations');
+  },
+  createLocation(payload: {
+    label: string;
+    lat: number;
+    lng: number;
+    displayArea: string;
+    isDefault?: boolean;
+  }) {
+    return request<{ location: UserLocationDTO }>('/api/me/locations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteLocation(id: string) {
+    return request<{ ok: boolean }>(`/api/me/locations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  getBlocks() {
+    return request<{ blocks: UserBlockDTO[] }>('/api/me/blocks');
+  },
+  blockUser(blockedUserId: string, reason?: string) {
+    return request<{ block: UserBlockDTO }>('/api/me/blocks', {
+      method: 'POST',
+      body: JSON.stringify({ blockedUserId, reason: reason ?? '' }),
+    });
+  },
+  unblockUser(blockedUserId: string) {
+    return request<{ ok: boolean }>(`/api/me/blocks/${encodeURIComponent(blockedUserId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Items & Uploads
+  listItems(filters: ItemsFilterParams = {}) {
+    const qs = buildQuery({
+      q: filters.q,
+      intent: filters.intent,
+      category: filters.category,
+      itemKind: filters.itemKind,
+      condition: filters.condition,
+      maxDistanceKm: filters.maxDistanceKm,
+      deliveryMethod: filters.deliveryMethod,
+      minScore: filters.minScore,
+      sort: filters.sort,
+      page: filters.page,
+      limit: filters.limit,
+      ownerId: filters.ownerId,
+      status: filters.status,
+    });
+    return request<ItemsListResponse>(`/api/items${qs}`);
+  },
+  getItem(id: string) {
+    return request<{ item: ItemDTO }>(`/api/items/${encodeURIComponent(id)}`);
+  },
+  createItem(input: CreateItemInput) {
+    return request<{ item: ItemDTO; createdReturnWants?: ItemDTO[] }>('/api/items', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateItem(id: string, patch: Partial<CreateItemInput> & { status?: ItemStatus }) {
+    return request<{ item: ItemDTO }>(`/api/items/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteItem(id: string) {
+    return request<{ ok: boolean }>(`/api/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async uploadImage(file: File): Promise<{ url: string; key: string }> {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ url: string; key: string }>('/api/uploads', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  // Quick-List
+  parseQuickList(text: string, history?: Array<{ role: 'user' | 'assistant'; content: string }>) {
+    return request<QuickListParseResponse>('/api/quick-list/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text, history }),
+    });
+  },
+  commitQuickList(payload: {
+    items: QuickListDraftItem[];
+    saveAsProject?: boolean;
+    projectName?: string;
+    projectVisibility?: 'private' | 'shared';
+  }) {
+    return request<QuickListCommitResponse>('/api/quick-list/commit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Matching & Outcomes
+  getMatches(
+    itemId: string,
+    opts?: { strategyId?: string; mode?: MatcherExecutionMode; compareStrategyId?: string }
+  ) {
+    const qs = buildQuery({
+      strategyId: opts?.strategyId,
+      mode: opts?.mode,
+      compareStrategyId: opts?.compareStrategyId,
+    });
+    return request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}${qs}`);
+  },
+  rerankMatches(itemId: string, strategyId = 'frontier_bundle@v1') {
+    return request<MatchesQueryResponse>(`/api/matches/${encodeURIComponent(itemId)}/rerank`, {
+      method: 'POST',
+      body: JSON.stringify({ strategyId }),
+    });
+  },
+  saveUserMatchOverride(payload: {
+    fromItemId: string;
+    toItemId: string;
+    strategyId: string;
+    signals: EdgeSignals;
+  }) {
+    return request<{ ok: boolean }>('/api/matches/user-override', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  recordMatchOutcome(payload: {
+    impressionId: string;
+    eventType: OutcomeEventType;
+    reasonCode?: DismissReason;
+  }) {
+    return request<{ ok: boolean; rewardWeight?: number }>('/api/matches/outcomes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  explainMatch(payload: {
+    queryItemId: string;
+    candidateItemId: string;
+    signals?: EdgeSignals;
+  }) {
+    return request<{ rationale: string; negotiationTips?: string[] }>('/api/matches/explain', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Projects
+  listProjects() {
+    return request<{ projects: ProjectDTO[] }>('/api/projects');
+  },
+  getProject(id: string) {
+    return request<{ project: ProjectDTO }>(`/api/projects/${encodeURIComponent(id)}`);
+  },
+  createProject(payload: { name: string; description?: string; visibility: 'private' | 'shared' }) {
+    return request<{ project: ProjectDTO }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteProject(id: string) {
+    return request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  addProjectItem(projectId: string, itemId: string) {
+    return request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ itemId }),
+    });
+  },
+  removeProjectItem(projectId: string, itemId: string) {
+    return request<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/items/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // Trades & Realtime Chat
+  listTrades() {
+    return request<{ trades: TradeOfferDTO[] }>('/api/trades');
+  },
+  createTrade(payload: {
+    title: string;
+    notes?: string;
+    cycleDepth?: number;
+    expiresInHours?: number;
+    legs: Array<{
+      fromUserId: string;
+      toUserId: string;
+      itemId: string;
+      wantItemId?: string | null;
+    }>;
+  }) {
+    return request<{ trade: TradeOfferDTO }>('/api/trades', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  acceptTrade(id: string) {
+    return request<{ trade: TradeOfferDTO }>(`/api/trades/${encodeURIComponent(id)}/accept`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  completeTrade(id: string) {
+    return request<{ trade: TradeOfferDTO }>(`/api/trades/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  cancelTrade(id: string, reason?: string) {
+    return request<{ trade: TradeOfferDTO }>(`/api/trades/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason ?? '' }),
+    });
+  },
+  rateTrade(
+    id: string,
+    payload: {
+      rateeUserId: string;
+      overall: number;
+      responsiveness: number;
+      accuracy: number;
+      communication: number;
+      comment: string;
+    }
+  ) {
+    return request<{ ok: boolean }>(`/api/trades/${encodeURIComponent(id)}/rate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getTradeMessages(id: string) {
+    return request<{ messages: ChatMessageDTO[] }>(`/api/trades/${encodeURIComponent(id)}/messages`);
+  },
+  sendTradeMessage(id: string, body: string) {
+    return request<{ message: ChatMessageDTO }>(`/api/trades/${encodeURIComponent(id)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+  },
+  askAiNegotiator(id: string, prompt?: string) {
+    return request<{ message: ChatMessageDTO; suggestions?: string[] }>(
+      `/api/trades/${encodeURIComponent(id)}/negotiate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt: prompt ?? '' }),
+      }
+    );
+  },
+
+  // Reports & BYO-AI Proxy
+  createReport(payload: {
+    targetType: 'item' | 'user' | 'message';
+    targetId: string;
+    reason: string;
+    severity?: 'low' | 'medium' | 'high';
+  }) {
+    return request<{ report: ModerationReportDTO }>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  byoProxy(payload: {
+    url: string;
+    method?: 'GET' | 'POST';
+    headers?: Record<string, string>;
+    body?: unknown;
+  }) {
+    return request<{ status: number; data: unknown }>('/api/byo-ai/proxy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Learning & Admin
+  listStrategies() {
+    return request<{ strategies: MatcherStrategyDTO[] }>('/api/learning/strategies');
+  },
+  getAdminOverview() {
+    return request<AdminOverviewDTO>('/api/admin/overview');
+  },
+  runGoldenBenchmark() {
+    return request<{ report: GoldenBenchmarkReport }>('/api/admin/learning/run-golden', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  auditSampleWithJudge(limit = 5) {
+    return request<{ audited: JudgeAuditItemDTO[] }>('/api/admin/learning/audit-sample', {
+      method: 'POST',
+      body: JSON.stringify({ limit }),
+    });
+  },
+  promoteAuditToGolden(outcomeId: string) {
+    return request<{ ok: boolean; fixtureId?: string }>('/api/admin/learning/promote-golden', {
+      method: 'POST',
+      body: JSON.stringify({ outcomeId }),
+    });
+  },
+  fitWeights(targetStrategyId = 'learned_ltr@v1') {
+    return request<{ proposal: WeightFitProposal }>('/api/admin/learning/fit-weights', {
+      method: 'POST',
+      body: JSON.stringify({ targetStrategyId }),
+    });
+  },
+  approveWeightProposal(proposalId: string) {
+    return request<{ ok: boolean; proposal?: WeightFitProposal }>(
+      '/api/admin/learning/approve-proposal',
+      {
+        method: 'POST',
+        body: JSON.stringify({ proposalId }),
+      }
+    );
+  },
+  rollbackWeightProposal(proposalId: string) {
+    return request<{ ok: boolean; proposal?: WeightFitProposal }>(
+      '/api/admin/learning/rollback-proposal',
+      {
+        method: 'POST',
+        body: JSON.stringify({ proposalId }),
+      }
+    );
+  },
+  updateStrategyStatus(id: string, status: 'active' | 'candidate' | 'shadow' | 'retired') {
+    return request<{ strategy: MatcherStrategyDTO }>(
+      `/api/admin/strategies/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      }
+    );
+  },
+  resolveModerationReport(
+    id: string,
+    payload: { status: 'resolved' | 'dismissed'; resolutionNotes?: string }
+  ) {
+    return request<{ report: ModerationReportDTO }>(
+      `/api/admin/moderation/${encodeURIComponent(id)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+};

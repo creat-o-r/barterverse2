@@ -1,0 +1,62 @@
+const baseUrl = (process.env.SMOKE_BASE_URL ?? process.argv[2] ?? 'http://127.0.0.1:4173').replace(
+  /\/+$/,
+  ''
+);
+
+async function run() {
+  // 1. Health check
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  if (!healthRes.ok) {
+    throw new Error(`/api/health failed with HTTP ${healthRes.status}`);
+  }
+  const healthJson = await healthRes.json();
+  if (!healthJson || healthJson.ok !== true) {
+    throw new Error(`/api/health returned unexpected payload: ${JSON.stringify(healthJson)}`);
+  }
+  console.log(`[smoke] PASS GET /api/health (aiProvider=${healthJson.aiProvider ?? 'unknown'})`);
+
+  // 2. SPA HTML check
+  const homeRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'text/html' } });
+  if (!homeRes.ok) {
+    throw new Error(`GET / failed with HTTP ${homeRes.status}`);
+  }
+  const homeHtml = await homeRes.text();
+  if (!homeHtml.includes('<div id="root">')) {
+    throw new Error('GET / did not contain <div id="root">');
+  }
+  console.log('[smoke] PASS GET / (SPA root present)');
+
+  // 3. Items feed JSON check
+  const itemsRes = await fetch(`${baseUrl}/api/items`);
+  if (!itemsRes.ok) {
+    throw new Error(`GET /api/items failed with HTTP ${itemsRes.status}`);
+  }
+  const itemsJson = await itemsRes.json();
+  if (!itemsJson || !Array.isArray(itemsJson.items)) {
+    throw new Error(`GET /api/items returned invalid shape: ${JSON.stringify(itemsJson)}`);
+  }
+  console.log(`[smoke] PASS GET /api/items (count=${itemsJson.items.length})`);
+
+  // 4. OpenGraph tag injection on /items/:id
+  if (itemsJson.items.length > 0 && itemsJson.items[0]?.id) {
+    const itemId = encodeURIComponent(itemsJson.items[0].id);
+    const ogRes = await fetch(`${baseUrl}/items/${itemId}`, {
+      headers: { Accept: 'text/html' },
+    });
+    if (!ogRes.ok) {
+      throw new Error(`GET /items/${itemId} failed with HTTP ${ogRes.status}`);
+    }
+    const ogHtml = await ogRes.text();
+    if (!ogHtml.includes('property="og:title"')) {
+      throw new Error(`GET /items/${itemId} missing property="og:title"`);
+    }
+    console.log(`[smoke] PASS GET /items/${itemId} (OpenGraph tags injected)`);
+  } else {
+    console.log('[smoke] SKIP /items/:id OG check (no items returned)');
+  }
+}
+
+run().catch((err) => {
+  console.error('[smoke] FAIL:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

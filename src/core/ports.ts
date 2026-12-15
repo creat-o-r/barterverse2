@@ -1,0 +1,73 @@
+import type { PgDatabase } from 'drizzle-orm/pg-core';
+import type * as schema from '../db/schema';
+import type { ChatMessageDTO, JobType, RealtimeEvent } from './domain/types';
+
+export type DrizzleDb = PgDatabase<any, typeof schema>;
+
+export interface DbPort {
+  drizzle: DrizzleDb;
+  rawQuery<T extends Record<string, unknown> = Record<string, unknown>>(
+    sqlText: string,
+    params?: unknown[]
+  ): Promise<T[]>;
+}
+
+export interface NewChatMessageInput {
+  tradeOfferId: string;
+  senderUserId: string | null;
+  senderName: string;
+  senderKind: 'user' | 'ai_negotiator' | 'system';
+  body: string;
+  metadataJson?: Record<string, unknown> | null;
+}
+
+export interface RealtimeHubPort {
+  publish(tradeOfferId: string, event: RealtimeEvent): Promise<void>;
+  getMessages(tradeOfferId: string, limit?: number): Promise<ChatMessageDTO[]>;
+  appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO>;
+}
+
+export interface ObjectStorePort {
+  put(
+    key: string,
+    body: Uint8Array | ReadableStream<Uint8Array>,
+    contentType: string
+  ): Promise<{ url: string; key: string }>;
+  get?(key: string): Promise<{ data: Uint8Array; contentType: string } | null>;
+  delete(key: string): Promise<void>;
+}
+
+export interface JobRunnerPort {
+  enqueue(jobType: JobType, payload: Record<string, unknown>): Promise<string>;
+  kick(): void;
+}
+
+export interface StructuredLLMRequest {
+  system: string;
+  prompt: string;
+  jsonSchema: Record<string, unknown>;
+  tier?: 'fast' | 'frontier';
+  maxOutputTokens?: number;
+}
+
+export interface PlatformAIPort {
+  providerName: string;
+  isAvailable(): boolean;
+  embed(texts: string[]): Promise<number[][]>;
+  completeJSON<T>(opts: StructuredLLMRequest): Promise<T | null>;
+  completeText?(system: string, prompt: string, tier?: 'fast' | 'frontier'): Promise<string | null>;
+}
+
+export interface AppPorts {
+  db: DbPort;
+  realtime: RealtimeHubPort;
+  storage: ObjectStorePort;
+  jobs: JobRunnerPort;
+  ai: PlatformAIPort;
+  indexHtmlTemplate?: () => Promise<string>;
+  isDev?: boolean;
+  baseUrl?: string;
+  authSecret?: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
+}

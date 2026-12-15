@@ -1,0 +1,22 @@
+# Local Wrangler Worker Secrets (.dev.vars)
+# Copy this file to `.dev.vars` for `npm run cf:dev` (never commit `.dev.vars`).
+
+# Required
+DATABASE_URL=postgres://user:password@ep-example.us-east-2.aws.neon.tech/barterverse?sslmode=require
+BETTER_AUTH_SECRET=replace-with-32-char-random-secret
+BETTER_AUTH_URL=http://localhost:8787
+
+# Optional Public R2 Custom Domain (falls back to /api/uploads/:key if unset)
+R2_PUBLIC_URL=
+
+# Optional Google OAuth
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# Optional Platform Free-Tier / Escalation AI Keys
+# (Workers AI binding `AI` and deterministic offline matching work without these)
+GEMINI_API_KEY=
+OPENROUTER_API_KEY=
+GROQ_API_KEY=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=

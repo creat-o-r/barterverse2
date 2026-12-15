@@ -1,0 +1,511 @@
+import {
+  pgTable,
+  text,
+  boolean,
+  integer,
+  doublePrecision,
+  timestamp,
+  jsonb,
+  vector,
+  uniqueIndex,
+  index,
+} from 'drizzle-orm/pg-core';
+import {
+  DEFAULT_LOGISTICS_PREFERENCES,
+  DEFAULT_USER_PREFERENCES,
+  type BundleAdjustment,
+  type CalibrationPoint,
+  type DeliveryMethod,
+  type Flexibility,
+  type GoldenFixture,
+  type ItemCondition,
+  type ItemIntent,
+  type ItemKind,
+  type ItemStatus,
+  type LogisticsPreferences,
+  type OutcomeEventType,
+  type RawEdgeFeatures,
+  type StrategyWeights,
+  type TradeStatus,
+  type UserPreferences,
+  type UserPrivacy,
+  type JobType,
+} from '../core/domain/types';
+
+export const user = pgTable('user', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  name: text('name').notNull(),
+  email: text('email').notNull().unique(),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  image: text('image'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  // BarterVerse domain extensions (all nullable or defaulted for Better Auth compatibility)
+  bio: text('bio').notNull().default(''),
+  role: text('role').$type<'user' | 'admin'>().notNull().default('user'),
+  privacy: text('privacy').$type<UserPrivacy>().notNull().default('public'),
+  ratingAvg: doublePrecision('rating_avg').notNull().default(0),
+  ratingsCount: integer('ratings_count').notNull().default(0),
+  tradesCompleted: integer('trades_completed').notNull().default(0),
+  preferences: jsonb('preferences').$type<UserPreferences>().notNull().default(DEFAULT_USER_PREFERENCES),
+  logisticsPreferences: jsonb('logistics_preferences')
+    .$type<LogisticsPreferences>()
+    .notNull()
+    .default(DEFAULT_LOGISTICS_PREFERENCES),
+  preferredMatcherStrategy: text('preferred_matcher_strategy').notNull().default('auto'),
+});
+
+export const session = pgTable('session', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  token: text('token').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const account = pgTable('account', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull(),
+  providerId: text('provider_id').notNull(),
+  accessToken: text('access_token'),
+  refreshToken: text('refresh_token'),
+  idToken: text('id_token'),
+  accessTokenExpiresAt: timestamp('access_token_expires_at', { withTimezone: true }),
+  refreshTokenExpiresAt: timestamp('refresh_token_expires_at', { withTimezone: true }),
+  scope: text('scope'),
+  password: text('password'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const verification = pgTable('verification', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  identifier: text('identifier').notNull(),
+  value: text('value').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+});
+
+export const userLocations = pgTable(
+  'user_locations',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    displayArea: text('display_area').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('user_locations_user_idx').on(t.userId)]
+);
+
+export const items = pgTable(
+  'items',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    intent: text('intent').$type<ItemIntent>().notNull(),
+    itemKind: text('item_kind').$type<ItemKind>().notNull().default('physical'),
+    flexibility: text('flexibility').$type<Flexibility>().notNull().default('category'),
+    condition: text('condition').$type<ItemCondition>().notNull().default('good'),
+    status: text('status').$type<ItemStatus>().notNull().default('available'),
+    category: text('category').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    imageUrls: jsonb('image_urls').$type<string[]>().notNull().default([]),
+    specifications: jsonb('specifications').$type<Record<string, string>>().notNull().default({}),
+    estimatedValueTier: integer('estimated_value_tier').notNull().default(3),
+    locationId: text('location_id').references(() => userLocations.id, { onDelete: 'set null' }),
+    lat: doublePrecision('lat'),
+    lng: doublePrecision('lng'),
+    displayArea: text('display_area'),
+    deliveryMethods: jsonb('delivery_methods')
+      .$type<DeliveryMethod[]>()
+      .notNull()
+      .default(['public_meetup']),
+    availableFrom: timestamp('available_from', { withTimezone: true }),
+    availableUntil: timestamp('available_until', { withTimezone: true }),
+    fixedDate: timestamp('fixed_date', { withTimezone: true }),
+    logisticsNotes: text('logistics_notes'),
+    desiredCategories: jsonb('desired_categories').$type<string[]>().notNull().default([]),
+    desiredSummary: text('desired_summary'),
+    linkedOfferId: text('linked_offer_id'),
+    embedding: vector('embedding', { dimensions: 384 }),
+    desiredEmbedding: vector('desired_embedding', { dimensions: 384 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('items_owner_status_idx').on(t.ownerId, t.status),
+    index('items_intent_status_idx').on(t.intent, t.status),
+    index('items_linked_offer_idx').on(t.linkedOfferId),
+  ]
+);
+
+export const projects = pgTable(
+  'projects',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    visibility: text('visibility').$type<'private' | 'shared'>().notNull().default('private'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('projects_owner_idx').on(t.ownerId)]
+);
+
+export const projectItems = pgTable(
+  'project_items',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    itemId: text('item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    addedByUserId: text('added_by_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('project_items_proj_item_uniq').on(t.projectId, t.itemId)]
+);
+
+export const projectMembers = pgTable(
+  'project_members',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    role: text('role').$type<'owner' | 'contributor'>().notNull().default('contributor'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('project_members_proj_user_uniq').on(t.projectId, t.userId)]
+);
+
+export const matcherStrategies = pgTable('matcher_strategies', {
+  id: text('id').primaryKey(),
+  version: text('version').notNull(),
+  label: text('label').notNull(),
+  kind: text('kind').$type<'server' | 'client_byo'>().notNull().default('server'),
+  costTier: text('cost_tier').$type<'free' | 'platform_quota' | 'user_byo'>().notNull().default('free'),
+  status: text('status').$type<'active' | 'candidate' | 'shadow' | 'retired'>().notNull().default('active'),
+  weightsJson: jsonb('weights_json').$type<StrategyWeights>().notNull(),
+  calibrationJson: jsonb('calibration_json').$type<CalibrationPoint[]>().notNull().default([]),
+  metricsJson: jsonb('metrics_json').$type<Record<string, unknown>>().notNull().default({}),
+  alphaSuccess: doublePrecision('alpha_success').notNull().default(1),
+  betaFailure: doublePrecision('beta_failure').notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const matchEdges = pgTable(
+  'match_edges',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    fromItemId: text('from_item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    toItemId: text('to_item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    fromUserId: text('from_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    toUserId: text('to_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    strategyId: text('strategy_id').notNull(),
+    strategyVersion: text('strategy_version').notNull(),
+    pFulfill: doublePrecision('p_fulfill').notNull(),
+    pLogistics: doublePrecision('p_logistics').notNull(),
+    pFairness: doublePrecision('p_fairness').notNull(),
+    pSynergy: doublePrecision('p_synergy').notNull(),
+    rawFeatures: jsonb('raw_features').$type<RawEdgeFeatures>(),
+    calibratedScore: doublePrecision('calibrated_score').notNull(),
+    dealbreakers: jsonb('dealbreakers').$type<string[]>().notNull().default([]),
+    bundleAdjustment: jsonb('bundle_adjustment').$type<BundleAdjustment | null>(),
+    rationale: text('rationale'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('match_edges_pair_uniq').on(t.fromItemId, t.toItemId),
+    index('match_edges_to_item_idx').on(t.toItemId, t.calibratedScore),
+    index('match_edges_from_item_idx').on(t.fromItemId, t.calibratedScore),
+    index('match_edges_users_idx').on(t.fromUserId, t.toUserId),
+  ]
+);
+
+export const userMatchOverrides = pgTable(
+  'user_match_overrides',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    fromItemId: text('from_item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    toItemId: text('to_item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    strategyId: text('strategy_id').notNull(),
+    pFulfill: doublePrecision('p_fulfill').notNull(),
+    pLogistics: doublePrecision('p_logistics').notNull(),
+    pFairness: doublePrecision('p_fairness').notNull(),
+    pSynergy: doublePrecision('p_synergy').notNull(),
+    calibratedScore: doublePrecision('calibrated_score').notNull(),
+    dealbreakers: jsonb('dealbreakers').$type<string[]>().notNull().default([]),
+    bundleAdjustment: jsonb('bundle_adjustment').$type<BundleAdjustment | null>(),
+    rationale: text('rationale'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('user_match_overrides_uniq').on(t.userId, t.fromItemId, t.toItemId)]
+);
+
+export const matchImpressions = pgTable(
+  'match_impressions',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    viewerUserId: text('viewer_user_id').references(() => user.id, { onDelete: 'set null' }),
+    queryItemId: text('query_item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    candidateItemId: text('candidate_item_id').references(() => items.id, { onDelete: 'cascade' }),
+    cycleJson: jsonb('cycle_json').$type<Record<string, unknown> | null>(),
+    strategyId: text('strategy_id').notNull(),
+    strategyVersion: text('strategy_version').notNull(),
+    executionMode: text('execution_mode').notNull().default('single'),
+    rankPosition: integer('rank_position').notNull().default(0),
+    rawFeatures: jsonb('raw_features').$type<Record<string, unknown>>().notNull().default({}),
+    calibratedScore: doublePrecision('calibrated_score').notNull(),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    costEst: doublePrecision('cost_est').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('match_impressions_strategy_idx').on(t.strategyId, t.createdAt)]
+);
+
+export const matchOutcomes = pgTable(
+  'match_outcomes',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    impressionId: text('impression_id')
+      .notNull()
+      .references(() => matchImpressions.id, { onDelete: 'cascade' }),
+    actorUserId: text('actor_user_id').references(() => user.id, { onDelete: 'set null' }),
+    eventType: text('event_type').$type<OutcomeEventType>().notNull(),
+    reasonCode: text('reason_code'),
+    rewardWeight: doublePrecision('reward_weight').notNull().default(0),
+    judgeScore: integer('judge_score'),
+    judgeNotes: text('judge_notes'),
+    promotedToGolden: boolean('promoted_to_golden').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('match_outcomes_impression_idx').on(t.impressionId)]
+);
+
+export const goldenFixtures = pgTable('golden_fixtures', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  category: text('category').notNull(),
+  fixtureJson: jsonb('fixture_json').$type<GoldenFixture>().notNull(),
+  source: text('source').$type<'builtin' | 'promoted_judge'>().notNull().default('builtin'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const weightProposals = pgTable('weight_proposals', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  targetStrategyId: text('target_strategy_id').notNull(),
+  proposedWeightsJson: jsonb('proposed_weights_json').$type<StrategyWeights>().notNull(),
+  proposedCalibrationJson: jsonb('proposed_calibration_json').$type<CalibrationPoint[]>().notNull(),
+  goldenReportJson: jsonb('golden_report_json').$type<Record<string, unknown>>().notNull(),
+  replayLiftPct: doublePrecision('replay_lift_pct').notNull().default(0),
+  goldenRegressions: integer('golden_regressions').notNull().default(0),
+  status: text('status')
+    .$type<'pending' | 'approved' | 'rejected' | 'rolled_back'>()
+    .notNull()
+    .default('pending'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+});
+
+export const tradeOffers = pgTable(
+  'trade_offers',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    initiatorUserId: text('initiator_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    notes: text('notes').notNull().default(''),
+    status: text('status').$type<TradeStatus>().notNull().default('pending'),
+    cycleDepth: integer('cycle_depth').notNull().default(2),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('trade_offers_status_idx').on(t.status, t.expiresAt)]
+);
+
+export const tradeLegs = pgTable(
+  'trade_legs',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    tradeOfferId: text('trade_offer_id')
+      .notNull()
+      .references(() => tradeOffers.id, { onDelete: 'cascade' }),
+    fromUserId: text('from_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    toUserId: text('to_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    itemId: text('item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    wantItemId: text('want_item_id').references(() => items.id, { onDelete: 'set null' }),
+  },
+  (t) => [
+    index('trade_legs_offer_idx').on(t.tradeOfferId),
+    index('trade_legs_item_idx').on(t.itemId),
+  ]
+);
+
+export const tradeParticipants = pgTable(
+  'trade_participants',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    tradeOfferId: text('trade_offer_id')
+      .notNull()
+      .references(() => tradeOffers.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    rejectedAt: timestamp('rejected_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('trade_participants_uniq').on(t.tradeOfferId, t.userId)]
+);
+
+export const chatThreads = pgTable('chat_threads', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  tradeOfferId: text('trade_offer_id')
+    .notNull()
+    .unique()
+    .references(() => tradeOffers.id, { onDelete: 'cascade' }),
+  lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+  summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const chatMessages = pgTable(
+  'chat_messages',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    tradeOfferId: text('trade_offer_id')
+      .notNull()
+      .references(() => tradeOffers.id, { onDelete: 'cascade' }),
+    senderUserId: text('sender_user_id').references(() => user.id, { onDelete: 'set null' }),
+    senderKind: text('sender_kind').$type<'user' | 'ai_negotiator' | 'system'>().notNull().default('user'),
+    body: text('body').notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('chat_messages_offer_idx').on(t.tradeOfferId, t.createdAt)]
+);
+
+export const ratings = pgTable(
+  'ratings',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    tradeOfferId: text('trade_offer_id')
+      .notNull()
+      .references(() => tradeOffers.id, { onDelete: 'cascade' }),
+    raterUserId: text('rater_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    rateeUserId: text('ratee_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    overall: integer('overall').notNull(),
+    responsiveness: integer('responsiveness').notNull(),
+    accuracy: integer('accuracy').notNull(),
+    communication: integer('communication').notNull(),
+    comment: text('comment').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('ratings_uniq').on(t.tradeOfferId, t.raterUserId, t.rateeUserId)]
+);
+
+export const userBlocks = pgTable(
+  'user_blocks',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    blockerUserId: text('blocker_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    blockedUserId: text('blocked_user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    reason: text('reason').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('user_blocks_uniq').on(t.blockerUserId, t.blockedUserId)]
+);
+
+export const moderationReports = pgTable('moderation_reports', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  reporterUserId: text('reporter_user_id').references(() => user.id, { onDelete: 'set null' }),
+  targetType: text('target_type').$type<'item' | 'user' | 'message'>().notNull(),
+  targetId: text('target_id').notNull(),
+  reason: text('reason').notNull(),
+  severity: text('severity').$type<'low' | 'medium' | 'high'>().notNull().default('medium'),
+  status: text('status').$type<'open' | 'resolved' | 'dismissed'>().notNull().default('open'),
+  resolutionNotes: text('resolution_notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+});
+
+export const backgroundJobs = pgTable(
+  'background_jobs',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    jobType: text('job_type').$type<JobType>().notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status')
+      .$type<'pending' | 'processing' | 'completed' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [index('background_jobs_status_idx').on(t.status, t.createdAt)]
+);
