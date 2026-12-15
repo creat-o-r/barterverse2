@@ -187,7 +187,7 @@ export function AdminView({ user, onNotify }: AdminViewProps) {
                           color: 'var(--accent-emerald)',
                         }}
                       >
-                        Free ($0)
+                        Free
                       </span>
                     ) : s.costTier === 'platform_quota' ? (
                       <span

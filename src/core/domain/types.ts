@@ -392,8 +392,7 @@ export type ValueTierTone = 'slate' | 'emerald' | 'teal' | 'indigo' | 'amber';
 export interface ValueTierInfo {
   tier: ValueTierNumber;
   label: string;
-  shortLabel: string;
-  priceRange: string;
+  effortAnchor: string;
   examples: string;
   tone: ValueTierTone;
 }
@@ -401,42 +400,37 @@ export interface ValueTierInfo {
 export const VALUE_TIERS: readonly ValueTierInfo[] = [
   {
     tier: 1,
-    label: 'Starter',
-    shortLabel: 'T1',
-    priceRange: 'Under $25',
-    examples: 'Cables, books, foam tiles, small favors',
+    label: 'Small',
+    effortAnchor: 'Quick favor',
+    examples: 'Books, cables, spare foam tiles, 30-min favor',
     tone: 'slate',
   },
   {
     tier: 2,
-    label: 'Casual',
-    shortLabel: 'T2',
-    priceRange: '$25–$100',
-    examples: 'Cookware, yoga gear, board games, 1–2h help',
+    label: 'Everyday',
+    effortAnchor: '1–2h help',
+    examples: 'Cookware, yoga gear, board games, short task',
     tone: 'emerald',
   },
   {
     tier: 3,
-    label: 'Mid-Range',
-    shortLabel: 'T3',
-    priceRange: '$100–$400',
-    examples: 'Prime lenses, keyboards, studio panels, half-day service',
+    label: 'Substantial',
+    effortAnchor: 'Half-day skill',
+    examples: 'Prime lenses, keyboards, studio panels, 4h trade work',
     tone: 'teal',
   },
   {
     tier: 4,
-    label: 'Premium',
-    shortLabel: 'T4',
-    priceRange: '$400–$1,200',
+    label: 'Major',
+    effortAnchor: 'Full-day skill',
     examples: 'Tablets, cameras, guitars, espresso machines',
     tone: 'indigo',
   },
   {
     tier: 5,
     label: 'Flagship',
-    shortLabel: 'T5',
-    priceRange: '$1,200+',
-    examples: 'Pro laptops, studio rigs, bikes, major projects',
+    effortAnchor: 'Multi-day project',
+    examples: 'Pro laptops, studio rigs, bikes, major builds',
     tone: 'amber',
   },
 ] as const;
@@ -448,12 +442,12 @@ export function getValueTierInfo(tier: number): ValueTierInfo {
 
 export function formatValueTierOption(tier: number): string {
   const info = getValueTierInfo(tier);
-  return `Tier ${info.tier} · ${info.label} (${info.priceRange})`;
+  return `${info.label} · ${info.effortAnchor} (${info.tier} of 5)`;
 }
 
 export function formatValueTierCompact(tier: number): string {
   const info = getValueTierInfo(tier);
-  return `${info.shortLabel} · ${info.label} (${info.priceRange})`;
+  return `${info.label} · ${info.effortAnchor}`;
 }
 
 export interface TierParityInfo {
@@ -473,7 +467,7 @@ export function getTierParityInfo(
       delta: 0,
       status: 'gift',
       shortLabel: 'Free Gift',
-      detail: 'Gifts always count as 100% fair — no equal-value return expected.',
+      detail: 'Gifts are freely shared — no equal swap expected.',
     };
   }
   const a = getValueTierInfo(tierA);
@@ -483,30 +477,30 @@ export function getTierParityInfo(
     return {
       delta,
       status: 'even',
-      shortLabel: 'Even Tier',
-      detail: `Both are Tier ${a.tier} (${a.label}, ${a.priceRange}) — 100% value parity.`,
+      shortLabel: 'Even Swap',
+      detail: `Both are ${a.label} (${a.tier} of 5) — balanced trade.`,
     };
   }
   if (delta === 1) {
     return {
       delta,
       status: 'close',
-      shortLabel: '±1 Close Tier',
-      detail: `One tier apart (${a.shortLabel} vs ${b.shortLabel}) — strong ~84% fairness parity.`,
+      shortLabel: 'Close Match',
+      detail: `One step apart (${a.label} vs ${b.label}) — strong swap balance.`,
     };
   }
   if (delta === 2) {
     return {
       delta,
       status: 'gap',
-      shortLabel: '2-Tier Gap',
-      detail: `Two tiers apart (${a.shortLabel} vs ${b.shortLabel}) — consider bundling an extra item to balance value.`,
+      shortLabel: 'Swap Gap',
+      detail: `Two steps apart (${a.label} vs ${b.label}) — consider bundling an extra item to balance.`,
     };
   }
   return {
     delta,
     status: 'lopsided',
-    shortLabel: 'Large Value Gap',
-    detail: `Three+ tiers apart (${a.shortLabel} vs ${b.shortLabel}) — penalized in fairness scoring and 3-way cycles.`,
+    shortLabel: 'Large Gap',
+    detail: `Three+ steps apart (${a.label} vs ${b.label}) — heavily unbalanced for a 1-for-1 trade.`,
   };
 }

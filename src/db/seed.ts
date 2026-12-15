@@ -21,6 +21,8 @@ import {
   account,
   chatMessages,
   chatThreads,
+  collabEntries,
+  collabVotes,
   goldenFixtures,
   items,
   matchEdges,
@@ -836,6 +838,64 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         body: 'Hey Diego! The Breville has been descaled this week and includes the 54mm portafilter and tamper.',
         metadataJson: null,
       },
+    ])
+    .onConflictDoNothing();
+
+  // Starter collaborative design, test, and decentralized network entries
+  await db
+    .insert(collabEntries)
+    .values([
+      {
+        id: 'collab_seed_design_1',
+        authorUserId: 'user_alice',
+        kind: 'design',
+        title: 'Cross-node 3-way barter cycle handoff protocol',
+        summary:
+          'Allow participants across federated BarterVerse nodes to co-sign a 3-way cycle without exposing private email addresses or central custody.',
+        externalUrl: null,
+        payloadJson: { specSection: 'docs/DECENTRALIZED_NETWORK.md#cycles' },
+        status: 'exploring',
+        votesCount: 2,
+      },
+      {
+        id: 'collab_seed_test_1',
+        authorUserId: 'user_ben',
+        kind: 'test',
+        title: 'Digital service vs local physical return-want distance guard',
+        summary:
+          'Remote digital tutoring offers should bypass distance penalties, while still honoring pickup distance when paired with a local physical return-want.',
+        externalUrl: null,
+        payloadJson: {
+          queryTitle: 'TypeScript & WebGPU Architecture Review (Digital)',
+          candidateTitle: 'Makita 18V Brushless Hammer Drill (Local Pickup)',
+          expectedOutcome: 'should_match',
+        },
+        status: 'open',
+        votesCount: 1,
+      },
+      {
+        id: 'collab_seed_network_1',
+        authorUserId: 'user_admin',
+        kind: 'network',
+        title: 'Signed portable item envelopes (WebCrypto Ed25519)',
+        summary:
+          'Sign /api/network/feed item envelopes with each node keypair so peers can verify authenticity offline before indexing listings.',
+        externalUrl: null,
+        payloadJson: { targetProtocol: 'barterverse/0.2' },
+        status: 'open',
+        votesCount: 2,
+      },
+    ])
+    .onConflictDoNothing();
+
+  await db
+    .insert(collabVotes)
+    .values([
+      { id: 'cv_seed_1', entryId: 'collab_seed_design_1', userId: 'user_alice' },
+      { id: 'cv_seed_2', entryId: 'collab_seed_design_1', userId: 'user_ben' },
+      { id: 'cv_seed_3', entryId: 'collab_seed_test_1', userId: 'user_ben' },
+      { id: 'cv_seed_4', entryId: 'collab_seed_network_1', userId: 'user_admin' },
+      { id: 'cv_seed_5', entryId: 'collab_seed_network_1', userId: 'user_alice' },
     ])
     .onConflictDoNothing();
 

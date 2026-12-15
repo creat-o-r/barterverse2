@@ -363,6 +363,44 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "completed_at" timestamptz
   );`,
   `CREATE INDEX IF NOT EXISTS "background_jobs_status_idx" ON "background_jobs" ("status", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "collab_entries" (
+    "id" text PRIMARY KEY NOT NULL,
+    "author_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "kind" text NOT NULL,
+    "title" text NOT NULL,
+    "summary" text NOT NULL,
+    "external_url" text,
+    "payload_json" jsonb,
+    "status" text NOT NULL DEFAULT 'open',
+    "votes_count" integer NOT NULL DEFAULT 0,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "collab_entries_kind_status_idx" ON "collab_entries" ("kind", "status", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "collab_votes" (
+    "id" text PRIMARY KEY NOT NULL,
+    "entry_id" text NOT NULL REFERENCES "collab_entries"("id") ON DELETE CASCADE,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "collab_votes_entry_user_uniq" ON "collab_votes" ("entry_id", "user_id");`,
+
+  `CREATE TABLE IF NOT EXISTS "network_peers" (
+    "id" text PRIMARY KEY NOT NULL,
+    "origin" text NOT NULL UNIQUE,
+    "node_id" text NOT NULL,
+    "name" text NOT NULL,
+    "protocol_version" text NOT NULL DEFAULT 'barterverse/0.1',
+    "region" text,
+    "status" text NOT NULL DEFAULT 'proposed',
+    "capabilities_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+    "last_seen_at" timestamptz,
+    "added_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "network_peers_status_idx" ON "network_peers" ("status", "created_at");`,
 ];
 
 export async function bootstrapDatabase(execSql: (stmt: string) => Promise<void>): Promise<void> {

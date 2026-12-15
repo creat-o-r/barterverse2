@@ -74,4 +74,8 @@ export interface AppPorts {
   googleClientId?: string;
   googleClientSecret?: string;
   gitSha?: string;
+  nodeName?: string;
+  nodeRegion?: string;
+  nodeMode?: 'standalone' | 'federated';
+  openSourceRepo?: string;
 }

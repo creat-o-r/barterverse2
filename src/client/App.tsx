@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavShell, type AppTab } from './components/NavShell';
+import { CollabFooter } from './components/CollabFooter';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer';
 import { AdminView } from './features/AdminView';
 import { AuthModal } from './features/AuthModal';
@@ -9,6 +10,11 @@ import { CreateItemModal } from './features/CreateItemModal';
 import { DiscoverView } from './features/DiscoverView';
 import { ItemDetailModal } from './features/ItemDetailModal';
 import { MatchesView } from './features/MatchesView';
+import {
+  OpenCollabModal,
+  type CollabTab,
+  type TestCaseDraft,
+} from './features/OpenCollabModal';
 import { ProfileModal } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
 import { QuickListView } from './features/QuickListView';
@@ -18,6 +24,7 @@ import { clearAiLastError } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
+import { getStoredQaMode, saveQaMode } from './lib/qa-mode';
 import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 
 export function App() {
@@ -34,6 +41,10 @@ export function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [collabTab, setCollabTab] = useState<CollabTab>('design');
+  const [qaMode, setQaMode] = useState<boolean>(() => getStoredQaMode());
+  const [prefillTestCase, setPrefillTestCase] = useState<TestCaseDraft | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback(
@@ -131,6 +142,17 @@ export function App() {
     }
   }
 
+  function handleToggleQaMode(enabled: boolean) {
+    saveQaMode(enabled);
+    setQaMode(enabled);
+    notify('info', enabled ? 'Optional QA Mode enabled' : 'QA Mode disabled');
+  }
+
+  function handleOpenCollab(tab: CollabTab) {
+    setCollabTab(tab);
+    setCollabOpen(true);
+  }
+
   async function refreshUserAndData() {
     await qc.invalidateQueries({ queryKey: ['me'] });
     await qc.invalidateQueries({ queryKey: ['items'] });
@@ -191,6 +213,12 @@ export function App() {
             user={user}
             initialItemId={matchesItemId}
             byoConnection={byoConnection}
+            qaMode={qaMode}
+            onSuggestTestCase={(draft) => {
+              setPrefillTestCase(draft);
+              setCollabTab('test');
+              setCollabOpen(true);
+            }}
             onOpenConnectAi={() => setConnectAiOpen(true)}
             onRequireAuth={() => setAuthOpen(true)}
             onTradeCreated={() => {
@@ -219,6 +247,11 @@ export function App() {
 
         {activeTab === 'admin' ? <AdminView user={user} onNotify={notify} /> : null}
       </main>
+
+      <CollabFooter
+        qaMode={qaMode}
+        onOpenCollab={handleOpenCollab}
+      />
 
       {/* Modals using native <dialog> */}
       <AuthModal
@@ -270,6 +303,20 @@ export function App() {
         onClose={() => setProfileOpen(false)}
         user={user}
         onUserUpdated={refreshUserAndData}
+        onNotify={notify}
+      />
+
+      <OpenCollabModal
+        open={collabOpen}
+        activeTab={collabTab}
+        onSelectTab={setCollabTab}
+        onClose={() => setCollabOpen(false)}
+        user={user}
+        qaMode={qaMode}
+        onToggleQaMode={handleToggleQaMode}
+        prefillTestCase={prefillTestCase}
+        onClearPrefill={() => setPrefillTestCase(null)}
+        onRequireAuth={() => setAuthOpen(true)}
         onNotify={notify}
       />
 

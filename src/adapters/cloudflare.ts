@@ -58,6 +58,9 @@ export interface WorkerEnv {
   R2_PUBLIC_URL?: string;
   ENVIRONMENT?: string;
   GIT_SHA?: string;
+  NODE_NAME?: string;
+  NODE_REGION?: string;
+  NODE_MODE?: string;
 }
 
 interface RoomMessageRow {
@@ -90,8 +93,16 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
   }
   bootstrappedConnection = key;
   bootstrapPromise = (async () => {
-    const check = await pool.query(`SELECT to_regclass('public.items') AS reg`);
-    if (!check.rows?.[0]?.reg) {
+    const check = await pool.query(`
+      SELECT
+        to_regclass('public.items') AS items_reg,
+        to_regclass('public.collab_entries') AS collab_reg,
+        to_regclass('public.network_peers') AS peers_reg
+    `);
+    const row = check.rows?.[0] as
+      | { items_reg?: string | null; collab_reg?: string | null; peers_reg?: string | null }
+      | undefined;
+    if (!row?.items_reg || !row?.collab_reg || !row?.peers_reg) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
       });
@@ -581,6 +592,9 @@ async function createWorkerPorts(
     googleClientId: env.GOOGLE_CLIENT_ID,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET,
     gitSha: env.GIT_SHA?.trim() || undefined,
+    nodeName: env.NODE_NAME,
+    nodeRegion: env.NODE_REGION,
+    nodeMode: env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
   };
   portsRef = ports;
 
@@ -653,7 +667,11 @@ export default {
         /^\/items\/[^/]+$/.test(url.pathname) &&
         (request.headers.get('Accept') ?? '').includes('text/html');
 
-      if (url.pathname.startsWith('/api/') || isItemHtmlRequest) {
+      if (
+        url.pathname.startsWith('/api/') ||
+        url.pathname.startsWith('/.well-known/') ||
+        isItemHtmlRequest
+      ) {
         return await app.fetch(request, env, ctx);
       }
 

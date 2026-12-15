@@ -54,6 +54,19 @@ async function run() {
   } else {
     console.log('[smoke] SKIP /items/:id OG check (no items returned)');
   }
+
+  // 5. Decentralized node discovery manifest check
+  const nodeRes = await fetch(`${baseUrl}/.well-known/barterverse-node.json`);
+  if (!nodeRes.ok) {
+    throw new Error(`GET /.well-known/barterverse-node.json failed with HTTP ${nodeRes.status}`);
+  }
+  const nodeJson = await nodeRes.json();
+  if (!nodeJson || nodeJson.protocolVersion !== 'barterverse/0.1') {
+    throw new Error(
+      `GET /.well-known/barterverse-node.json returned unexpected payload: ${JSON.stringify(nodeJson)}`
+    );
+  }
+  console.log(`[smoke] PASS GET /.well-known/barterverse-node.json (${nodeJson.nodeId})`);
 }
 
 run().catch((err) => {

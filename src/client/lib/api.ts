@@ -22,6 +22,13 @@ import type {
   UserPrivacy,
   WeightFitProposal,
 } from '../../core/domain/types';
+import type {
+  CollabEntryKind,
+  CollabEntryStatus,
+  NodeManifest,
+  PeerStatus,
+  PortableItemEnvelope,
+} from '../../core/network/protocol';
 import {
   formatPlatformProviderName,
   getPlatformAiProvider,
@@ -288,6 +295,55 @@ export interface AdminOverviewDTO {
     impressions: number;
     outcomes: number;
   };
+}
+
+export interface CollabEntryDTO {
+  id: string;
+  authorUserId: string | null;
+  authorName: string;
+  kind: CollabEntryKind;
+  title: string;
+  summary: string;
+  externalUrl: string | null;
+  payloadJson: Record<string, unknown> | null;
+  status: CollabEntryStatus;
+  votesCount: number;
+  votedByMe?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollabSummaryDTO {
+  totalEntries: number;
+  byKind: Record<CollabEntryKind, number>;
+  byStatus: Record<CollabEntryStatus, number>;
+  goldenFixtureCount: number;
+  activePeerCount: number;
+  latestGoldenReport: GoldenBenchmarkReport | null;
+}
+
+export interface NetworkPeerDTO {
+  id: string;
+  origin: string;
+  nodeId: string;
+  name: string;
+  protocolVersion: string;
+  region: string | null;
+  status: PeerStatus;
+  capabilities: string[];
+  lastSeenAt: string | null;
+  addedByUserId: string | null;
+  addedByName?: string | null;
+  createdAt: string;
+}
+
+export interface NetworkFeedResponse {
+  protocolVersion: string;
+  originNode: string;
+  page: number;
+  limit: number;
+  total: number;
+  items: PortableItemEnvelope[];
 }
 
 export class ApiError extends Error {
@@ -848,5 +904,78 @@ export const api = {
         body: JSON.stringify(payload),
       }
     );
+  },
+
+  // Open Collaborative Lab & Decentralized Network
+  getNodeManifest() {
+    return request<NodeManifest>('/api/network/node');
+  },
+  getNetworkFeed(page = 1, limit = 20) {
+    return request<NetworkFeedResponse>(`/api/network/feed?page=${page}&limit=${limit}`);
+  },
+  listNetworkPeers() {
+    return request<{ peers: NetworkPeerDTO[] }>('/api/network/peers');
+  },
+  proposeNetworkPeer(payload: { origin: string; name?: string; region?: string }) {
+    return request<{ peer: NetworkPeerDTO; reachable: boolean }>('/api/network/peers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateNetworkPeer(id: string, payload: { status: PeerStatus; name?: string; region?: string }) {
+    return request<{ peer: NetworkPeerDTO }>(`/api/network/peers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteNetworkPeer(id: string) {
+    return request<{ ok: boolean; id: string }>(`/api/network/peers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  getExportMeUrl() {
+    return '/api/network/export/me';
+  },
+  getCollabSummary(runCheck = false) {
+    return request<CollabSummaryDTO>(`/api/collab/summary${runCheck ? '?runCheck=1' : ''}`);
+  },
+  listCollabEntries(params?: { kind?: CollabEntryKind | ''; status?: CollabEntryStatus | '' }) {
+    const qs = new URLSearchParams();
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.status) qs.set('status', params.status);
+    const suffix = qs.toString();
+    return request<{ entries: CollabEntryDTO[] }>(
+      `/api/collab/entries${suffix ? `?${suffix}` : ''}`
+    );
+  },
+  createCollabEntry(payload: {
+    kind: CollabEntryKind;
+    title: string;
+    summary: string;
+    externalUrl?: string | null;
+    payloadJson?: Record<string, unknown> | null;
+  }) {
+    return request<{ entry: CollabEntryDTO }>('/api/collab/entries', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleCollabVote(id: string) {
+    return request<{ id: string; votedByMe: boolean; votesCount: number }>(
+      `/api/collab/entries/${encodeURIComponent(id)}/vote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+  updateCollabEntry(
+    id: string,
+    payload: { status?: CollabEntryStatus; title?: string; summary?: string }
+  ) {
+    return request<{ entry: CollabEntryDTO }>(`/api/collab/entries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
   },
 };

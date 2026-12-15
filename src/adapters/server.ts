@@ -326,6 +326,9 @@ export async function startProductionServer(): Promise<void> {
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     gitSha: process.env.GIT_SHA?.trim() || undefined,
+    nodeName: process.env.NODE_NAME,
+    nodeRegion: process.env.NODE_REGION,
+    nodeMode: process.env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
   };
   portsRef = ports;
 
@@ -422,7 +425,11 @@ export async function startProductionServer(): Promise<void> {
   if (existsSync(distClientDir)) {
     hostApp.use('/*', serveStatic({ root: './dist/client' }));
     hostApp.get('*', async (c) => {
-      if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
+      if (
+        c.req.path.startsWith('/api/') ||
+        c.req.path.startsWith('/ws/') ||
+        c.req.path.startsWith('/.well-known/')
+      ) {
         return c.notFound();
       }
       const html = await readLocalIndexHtmlTemplate();
