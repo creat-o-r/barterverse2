@@ -38,7 +38,7 @@ export function QuickListView({
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (tier 4 / $400–$1,200) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
+        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (Major swap level) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
@@ -67,7 +67,7 @@ export function QuickListView({
           extractedItems: QuickListDraftItem[];
         }>(byoConnection, {
           system:
-            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Starter <$25, 2=Casual $25-$100, 3=Mid-Range $100-$400, 4=Premium $400-$1,200, 5=Flagship $1,200+). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
+            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
           prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
           jsonSchema: {
             type: 'object',
@@ -196,7 +196,7 @@ export function QuickListView({
               type="button"
               onClick={() =>
                 setPrompt(
-                  'Offering a Keychron Q1 mechanical keyboard (like new, tier 3 / $100–$400) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+                  'Offering a Keychron Q1 mechanical keyboard (like new, Substantial swap level) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
                 )
               }
               className="bv-btn bv-btn-ghost text-xs py-1 px-2"
@@ -340,7 +340,7 @@ export function QuickListView({
                       htmlFor={`draft-tier-${idx}`}
                       className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
                     >
-                      Value Tier
+                      Swap Scale
                     </label>
                     <select
                       id={`draft-tier-${idx}`}

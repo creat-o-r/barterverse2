@@ -1,0 +1,35 @@
+name: Collaborative Test Case
+description: Suggest a barter match, dealbreaker, or cycle regression test case
+title: "[Test Case] "
+labels: ["test-case"]
+body:
+  - type: input
+    id: query_item
+    attributes:
+      label: Query Item
+      placeholder: e.g. Sony A7 IV Mirrorless Body
+    validations:
+      required: true
+  - type: input
+    id: candidate_item
+    attributes:
+      label: Candidate Item
+      placeholder: e.g. Canon EF 50mm f/1.4 Lens (no adapter)
+    validations:
+      required: true
+  - type: dropdown
+    id: expected
+    attributes:
+      label: Expected Outcome
+      options:
+        - should_match
+        - dealbreaker
+        - unfair_value
+        - cycle
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / Golden JSON
+      description: Optional explanation or Golden JSON copied from the in-app Test Lab.

@@ -1,14 +1,18 @@
 import { zValidator } from '@hono/zod-validator';
-import { and, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
   chatMessages,
+  collabEntries,
+  collabVotes,
+  goldenFixtures,
   items,
   matcherStrategies,
   matchImpressions,
   matchOutcomes,
   moderationReports,
+  networkPeers,
   projectItems,
   projectMembers,
   projects,
@@ -76,6 +80,22 @@ import {
   rerankItemMatches,
 } from './matchers/registry';
 import { injectItemOgTags } from './og';
+import {
+  BARTERVERSE_PROTOCOL_VERSION,
+  buildNodeId,
+  buildNodeManifest,
+  COLLAB_ENTRY_KINDS,
+  COLLAB_ENTRY_STATUSES,
+  createCollabEntrySchema,
+  probePeerManifest,
+  proposePeerSchema,
+  toPortableItemEnvelope,
+  updateCollabEntrySchema,
+  updatePeerSchema,
+  validateSafePeerOrigin,
+  type CollabEntryKind,
+  type CollabEntryStatus,
+} from './network/protocol';
 import type { AppPorts } from './ports';
 
 const ALLOWED_BYO_AI_HOSTS = new Set([
@@ -1404,7 +1424,7 @@ export function createApp(ports: AppPorts) {
         }>({
           tier: 'fast',
           system:
-            'Extract structured BarterVerse listings from the user text. Include intent (offer_trade, offer_gift, want), itemKind (physical, service, digital), flexibility (strict, category, any), condition (new, like_new, good, fair, for_parts, not_applicable), category, name, description, estimatedValueTier (1=Starter <$25, 2=Casual $25-$100, 3=Mid-Range $100-$400, 4=Premium $400-$1,200, 5=Flagship $1,200+), deliveryMethods, desiredCategories, and returnWants.',
+            'Extract structured BarterVerse listings from the user text. Include intent (offer_trade, offer_gift, want), itemKind (physical, service, digital), flexibility (strict, category, any), condition (new, like_new, good, fair, for_parts, not_applicable), category, name, description, estimatedValueTier (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts), deliveryMethods, desiredCategories, and returnWants.',
           prompt: JSON.stringify({ text: body.text, history: body.history ?? [] }),
           jsonSchema: {
             type: 'object',
@@ -2746,6 +2766,576 @@ export function createApp(ports: AppPorts) {
           ...updated,
           createdAt: toIsoString(updated.createdAt)!,
           resolvedAt: toIsoString(updated.resolvedAt),
+        },
+      });
+    })
+
+    // -------------------------------------------------------------------------
+    // Open-Source Decentralized Network & Node Discovery (barterverse/0.1)
+    // -------------------------------------------------------------------------
+    .get('/.well-known/barterverse-node.json', async (c) => {
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ value: count() })
+          .from(collabEntries)
+          .where(eq(collabEntries.status, 'open')),
+      ]);
+
+      const manifest = buildNodeManifest({
+        origin,
+        name: ports.nodeName,
+        region: ports.nodeRegion,
+        mode: ports.nodeMode,
+        environment: ports.environment,
+        openSourceRepo: ports.openSourceRepo,
+        stats: {
+          publicItems: Number(publicItemsRow[0]?.value ?? 0),
+          activePeers: Number(activePeersRow[0]?.value ?? 0),
+          openProposals: Number(openProposalsRow[0]?.value ?? 0),
+        },
+      });
+
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=60');
+      return c.json(manifest);
+    })
+    .get('/api/network/node', async (c) => {
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ value: count() })
+          .from(collabEntries)
+          .where(eq(collabEntries.status, 'open')),
+      ]);
+
+      const manifest = buildNodeManifest({
+        origin,
+        name: ports.nodeName,
+        region: ports.nodeRegion,
+        mode: ports.nodeMode,
+        environment: ports.environment,
+        openSourceRepo: ports.openSourceRepo,
+        stats: {
+          publicItems: Number(publicItemsRow[0]?.value ?? 0),
+          activePeers: Number(activePeersRow[0]?.value ?? 0),
+          openProposals: Number(openProposalsRow[0]?.value ?? 0),
+        },
+      });
+
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=60');
+      return c.json(manifest);
+    })
+    .get('/api/network/feed', async (c) => {
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const page = Math.max(1, Number(c.req.query('page') ?? 1) || 1);
+      const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
+      const offset = (page - 1) * limit;
+
+      const [totalRow, rows] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
+        db
+          .select({
+            item: items,
+            ownerName: user.name,
+            ownerRatingAvg: user.ratingAvg,
+            ownerTradesCompleted: user.tradesCompleted,
+          })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public')))
+          .orderBy(desc(items.updatedAt))
+          .limit(limit)
+          .offset(offset),
+      ]);
+
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.json({
+        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
+        originNode: origin,
+        page,
+        limit,
+        total: Number(totalRow[0]?.value ?? 0),
+        items: rows.map((r) =>
+          toPortableItemEnvelope(
+            r.item,
+            {
+              name: r.ownerName,
+              ratingAvg: r.ownerRatingAvg,
+              tradesCompleted: r.ownerTradesCompleted,
+            },
+            origin
+          )
+        ),
+      });
+    })
+    .get('/api/network/peers', async (c) => {
+      const rows = await db
+        .select({
+          peer: networkPeers,
+          addedByName: user.name,
+        })
+        .from(networkPeers)
+        .leftJoin(user, eq(networkPeers.addedByUserId, user.id))
+        .orderBy(asc(networkPeers.status), desc(networkPeers.createdAt))
+        .limit(50);
+
+      return c.json({
+        peers: rows.map((r) => ({
+          id: r.peer.id,
+          origin: r.peer.origin,
+          nodeId: r.peer.nodeId,
+          name: r.peer.name,
+          protocolVersion: r.peer.protocolVersion,
+          region: r.peer.region,
+          status: r.peer.status,
+          capabilities: r.peer.capabilitiesJson ?? [],
+          lastSeenAt: toIsoString(r.peer.lastSeenAt),
+          addedByUserId: r.peer.addedByUserId,
+          addedByName: r.addedByName ?? null,
+          createdAt: toIsoString(r.peer.createdAt)!,
+        })),
+      });
+    })
+    .post('/api/network/peers', zValidator('json', proposePeerSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      const originCheck = validateSafePeerOrigin(body.origin);
+      if (!originCheck.ok) {
+        return c.json({ error: originCheck.error }, 400);
+      }
+
+      const [existing] = await db
+        .select({ id: networkPeers.id })
+        .from(networkPeers)
+        .where(eq(networkPeers.origin, originCheck.origin))
+        .limit(1);
+      if (existing) {
+        return c.json({ error: 'Peer node origin is already registered' }, 409);
+      }
+
+      const probe = await probePeerManifest(originCheck.origin);
+      const status = me.role === 'admin' && probe.reachable ? 'active' : 'proposed';
+      const now = new Date();
+
+      const [created] = await db
+        .insert(networkPeers)
+        .values({
+          origin: originCheck.origin,
+          nodeId: probe.nodeId ?? buildNodeId(originCheck.origin),
+          name: body.name?.trim() || probe.name || originCheck.hostname,
+          protocolVersion: probe.protocolVersion ?? BARTERVERSE_PROTOCOL_VERSION,
+          region: body.region?.trim() || probe.region || null,
+          status,
+          capabilitiesJson: probe.capabilities ?? [],
+          lastSeenAt: probe.reachable ? now : null,
+          addedByUserId: me.id,
+          createdAt: now,
+        })
+        .returning();
+
+      return c.json(
+        {
+          peer: {
+            id: created.id,
+            origin: created.origin,
+            nodeId: created.nodeId,
+            name: created.name,
+            protocolVersion: created.protocolVersion,
+            region: created.region,
+            status: created.status,
+            capabilities: created.capabilitiesJson ?? [],
+            lastSeenAt: toIsoString(created.lastSeenAt),
+            addedByUserId: created.addedByUserId,
+            addedByName: me.name,
+            createdAt: toIsoString(created.createdAt)!,
+          },
+          reachable: probe.reachable,
+        },
+        201
+      );
+    })
+    .patch('/api/network/peers/:id', zValidator('json', updatePeerSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      if (me.role !== 'admin') return c.json({ error: 'Forbidden' }, 403);
+
+      const id = c.req.param('id');
+      const body = c.req.valid('json');
+      const updates: Partial<typeof networkPeers.$inferInsert> = {
+        status: body.status,
+      };
+      if (body.name !== undefined) updates.name = body.name.trim();
+      if (body.region !== undefined) updates.region = body.region.trim() || null;
+
+      const [updated] = await db
+        .update(networkPeers)
+        .set(updates)
+        .where(eq(networkPeers.id, id))
+        .returning();
+      if (!updated) return c.json({ error: 'Peer node not found' }, 404);
+
+      return c.json({
+        peer: {
+          id: updated.id,
+          origin: updated.origin,
+          nodeId: updated.nodeId,
+          name: updated.name,
+          protocolVersion: updated.protocolVersion,
+          region: updated.region,
+          status: updated.status,
+          capabilities: updated.capabilitiesJson ?? [],
+          lastSeenAt: toIsoString(updated.lastSeenAt),
+          addedByUserId: updated.addedByUserId,
+          createdAt: toIsoString(updated.createdAt)!,
+        },
+      });
+    })
+    .delete('/api/network/peers/:id', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      if (me.role !== 'admin') return c.json({ error: 'Forbidden' }, 403);
+
+      const id = c.req.param('id');
+      const [deleted] = await db
+        .delete(networkPeers)
+        .where(eq(networkPeers.id, id))
+        .returning({ id: networkPeers.id });
+      if (!deleted) return c.json({ error: 'Peer node not found' }, 404);
+      return c.json({ ok: true, id: deleted.id });
+    })
+    .get('/api/network/export/me', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const [locations, myItems, myProjects] = await Promise.all([
+        db.select().from(userLocations).where(eq(userLocations.userId, me.id)),
+        db.select().from(items).where(eq(items.ownerId, me.id)).orderBy(desc(items.createdAt)),
+        db.select().from(projects).where(eq(projects.ownerId, me.id)).orderBy(desc(projects.createdAt)),
+      ]);
+
+      const exportBundle = {
+        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
+        exportedAt: new Date().toISOString(),
+        sourceNode: {
+          origin,
+          nodeId: buildNodeId(origin),
+          name: ports.nodeName?.trim() || 'BarterVerse Community Node',
+        },
+        profile: {
+          id: me.id,
+          name: me.name,
+          bio: me.bio,
+          privacy: me.privacy,
+          preferences: { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}) },
+          logisticsPreferences: {
+            ...DEFAULT_LOGISTICS_PREFERENCES,
+            ...(me.logisticsPreferences ?? {}),
+          },
+          preferredMatcherStrategy: me.preferredMatcherStrategy,
+          createdAt: toIsoString(me.createdAt)!,
+        },
+        stats: {
+          tradesCompleted: me.tradesCompleted,
+          ratingAvg: me.ratingAvg,
+          ratingsCount: me.ratingsCount,
+        },
+        locations: locations.map((l) => ({
+          id: l.id,
+          label: l.label,
+          displayArea: l.displayArea,
+          lat: l.lat,
+          lng: l.lng,
+          isDefault: l.isDefault,
+        })),
+        items: myItems.map((row) => serializeItemRow(row, me)),
+        projects: myProjects.map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          visibility: p.visibility,
+          createdAt: toIsoString(p.createdAt)!,
+        })),
+      };
+
+      c.header('Content-Disposition', 'attachment; filename="barterverse-portable-export.json"');
+      return c.json(exportBundle);
+    })
+
+    // -------------------------------------------------------------------------
+    // Subtle, Optional Collaborative Design, Testing & Development
+    // -------------------------------------------------------------------------
+    .get('/api/collab/summary', async (c) => {
+      const runCheck = c.req.query('runCheck') === '1' || c.req.query('runCheck') === 'true';
+
+      const [entryRows, fixtureRow, peerRow] = await Promise.all([
+        db.select({ kind: collabEntries.kind, status: collabEntries.status }).from(collabEntries),
+        db.select({ value: count() }).from(goldenFixtures),
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active')),
+      ]);
+
+      if (runCheck || !latestGoldenReportCache) {
+        if (runCheck) {
+          latestGoldenReportCache = await runGoldenBenchmark({ db: ports.db });
+        }
+      }
+
+      const byKind: Record<CollabEntryKind, number> = {
+        design: 0,
+        test: 0,
+        dev: 0,
+        network: 0,
+      };
+      const byStatus: Record<CollabEntryStatus, number> = {
+        open: 0,
+        exploring: 0,
+        shipped: 0,
+      };
+      for (const row of entryRows) {
+        if (row.kind in byKind) byKind[row.kind]++;
+        if (row.status in byStatus) byStatus[row.status]++;
+      }
+
+      return c.json({
+        totalEntries: entryRows.length,
+        byKind,
+        byStatus,
+        goldenFixtureCount: Number(fixtureRow[0]?.value ?? 0),
+        activePeerCount: Number(peerRow[0]?.value ?? 0),
+        latestGoldenReport: latestGoldenReportCache,
+      });
+    })
+    .get('/api/collab/entries', async (c) => {
+      const me = await getSessionUser(c);
+      const kindParam = c.req.query('kind')?.trim();
+      const statusParam = c.req.query('status')?.trim();
+
+      const conditions = [];
+      if (kindParam && (COLLAB_ENTRY_KINDS as readonly string[]).includes(kindParam)) {
+        conditions.push(eq(collabEntries.kind, kindParam as CollabEntryKind));
+      }
+      if (statusParam && (COLLAB_ENTRY_STATUSES as readonly string[]).includes(statusParam)) {
+        conditions.push(eq(collabEntries.status, statusParam as CollabEntryStatus));
+      }
+
+      const rows = await db
+        .select({
+          entry: collabEntries,
+          authorName: user.name,
+        })
+        .from(collabEntries)
+        .leftJoin(user, eq(collabEntries.authorUserId, user.id))
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .orderBy(desc(collabEntries.votesCount), desc(collabEntries.createdAt))
+        .limit(50);
+
+      let myVotedIds = new Set<string>();
+      if (me && rows.length > 0) {
+        const voteRows = await db
+          .select({ entryId: collabVotes.entryId })
+          .from(collabVotes)
+          .where(
+            and(
+              eq(collabVotes.userId, me.id),
+              inArray(
+                collabVotes.entryId,
+                rows.map((r) => r.entry.id)
+              )
+            )
+          );
+        myVotedIds = new Set(voteRows.map((v) => v.entryId));
+      }
+
+      return c.json({
+        entries: rows.map((r) => ({
+          id: r.entry.id,
+          authorUserId: r.entry.authorUserId,
+          authorName: r.authorName ?? 'Contributor',
+          kind: r.entry.kind,
+          title: r.entry.title,
+          summary: r.entry.summary,
+          externalUrl: r.entry.externalUrl,
+          payloadJson: r.entry.payloadJson ?? null,
+          status: r.entry.status,
+          votesCount: r.entry.votesCount,
+          votedByMe: myVotedIds.has(r.entry.id),
+          createdAt: toIsoString(r.entry.createdAt)!,
+          updatedAt: toIsoString(r.entry.updatedAt)!,
+        })),
+      });
+    })
+    .post('/api/collab/entries', zValidator('json', createCollabEntrySchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      const now = new Date();
+      const [created] = await db
+        .insert(collabEntries)
+        .values({
+          authorUserId: me.id,
+          kind: body.kind,
+          title: body.title,
+          summary: body.summary,
+          externalUrl: body.externalUrl ?? null,
+          payloadJson: body.payloadJson ?? null,
+          status: 'open',
+          votesCount: 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await db
+        .insert(collabVotes)
+        .values({
+          entryId: created.id,
+          userId: me.id,
+          createdAt: now,
+        })
+        .onConflictDoNothing();
+
+      return c.json(
+        {
+          entry: {
+            id: created.id,
+            authorUserId: created.authorUserId,
+            authorName: me.name,
+            kind: created.kind,
+            title: created.title,
+            summary: created.summary,
+            externalUrl: created.externalUrl,
+            payloadJson: created.payloadJson ?? null,
+            status: created.status,
+            votesCount: created.votesCount,
+            votedByMe: true,
+            createdAt: toIsoString(created.createdAt)!,
+            updatedAt: toIsoString(created.updatedAt)!,
+          },
+        },
+        201
+      );
+    })
+    .post('/api/collab/entries/:id/vote', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [entry] = await db
+        .select()
+        .from(collabEntries)
+        .where(eq(collabEntries.id, id))
+        .limit(1);
+      if (!entry) return c.json({ error: 'Entry not found' }, 404);
+
+      const [existingVote] = await db
+        .select({ id: collabVotes.id })
+        .from(collabVotes)
+        .where(and(eq(collabVotes.entryId, id), eq(collabVotes.userId, me.id)))
+        .limit(1);
+
+      let votedByMe: boolean;
+      if (existingVote) {
+        await db.delete(collabVotes).where(eq(collabVotes.id, existingVote.id));
+        votedByMe = false;
+      } else {
+        await db.insert(collabVotes).values({
+          entryId: id,
+          userId: me.id,
+        });
+        votedByMe = true;
+      }
+
+      const [voteTotal] = await db
+        .select({ value: count() })
+        .from(collabVotes)
+        .where(eq(collabVotes.entryId, id));
+      const votesCount = Number(voteTotal?.value ?? 0);
+
+      await db
+        .update(collabEntries)
+        .set({ votesCount, updatedAt: new Date() })
+        .where(eq(collabEntries.id, id));
+
+      return c.json({ id, votedByMe, votesCount });
+    })
+    .patch('/api/collab/entries/:id', zValidator('json', updateCollabEntrySchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [entry] = await db
+        .select()
+        .from(collabEntries)
+        .where(eq(collabEntries.id, id))
+        .limit(1);
+      if (!entry) return c.json({ error: 'Entry not found' }, 404);
+
+      const body = c.req.valid('json');
+      const isAuthor = entry.authorUserId === me.id;
+      const isAdmin = me.role === 'admin';
+      if (!isAuthor && !isAdmin) {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      if (body.status !== undefined && !isAdmin) {
+        return c.json({ error: 'Only admins can change entry status' }, 403);
+      }
+
+      const updates: Partial<typeof collabEntries.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (body.status !== undefined) updates.status = body.status;
+      if (body.title !== undefined) updates.title = body.title;
+      if (body.summary !== undefined) updates.summary = body.summary;
+
+      const [updated] = await db
+        .update(collabEntries)
+        .set(updates)
+        .where(eq(collabEntries.id, id))
+        .returning();
+
+      return c.json({
+        entry: {
+          id: updated.id,
+          authorUserId: updated.authorUserId,
+          kind: updated.kind,
+          title: updated.title,
+          summary: updated.summary,
+          externalUrl: updated.externalUrl,
+          payloadJson: updated.payloadJson ?? null,
+          status: updated.status,
+          votesCount: updated.votesCount,
+          createdAt: toIsoString(updated.createdAt)!,
+          updatedAt: toIsoString(updated.updatedAt)!,
         },
       });
     })

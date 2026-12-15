@@ -31,6 +31,11 @@ import {
   type UserPrivacy,
   type JobType,
 } from '../core/domain/types';
+import type {
+  CollabEntryKind,
+  CollabEntryStatus,
+  PeerStatus,
+} from '../core/network/protocol';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -508,4 +513,55 @@ export const backgroundJobs = pgTable(
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },
   (t) => [index('background_jobs_status_idx').on(t.status, t.createdAt)]
+);
+
+export const collabEntries = pgTable(
+  'collab_entries',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    authorUserId: text('author_user_id').references(() => user.id, { onDelete: 'set null' }),
+    kind: text('kind').$type<CollabEntryKind>().notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    externalUrl: text('external_url'),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown> | null>(),
+    status: text('status').$type<CollabEntryStatus>().notNull().default('open'),
+    votesCount: integer('votes_count').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('collab_entries_kind_status_idx').on(t.kind, t.status, t.createdAt)]
+);
+
+export const collabVotes = pgTable(
+  'collab_votes',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    entryId: text('entry_id')
+      .notNull()
+      .references(() => collabEntries.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('collab_votes_entry_user_uniq').on(t.entryId, t.userId)]
+);
+
+export const networkPeers = pgTable(
+  'network_peers',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    origin: text('origin').notNull().unique(),
+    nodeId: text('node_id').notNull(),
+    name: text('name').notNull(),
+    protocolVersion: text('protocol_version').notNull().default('barterverse/0.1'),
+    region: text('region'),
+    status: text('status').$type<PeerStatus>().notNull().default('proposed'),
+    capabilitiesJson: jsonb('capabilities_json').$type<string[]>().notNull().default([]),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    addedByUserId: text('added_by_user_id').references(() => user.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('network_peers_status_idx').on(t.status, t.createdAt)]
 );

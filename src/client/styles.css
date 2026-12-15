@@ -575,3 +575,43 @@ dialog::backdrop {
   outline: 2px solid var(--brand-primary);
   outline-offset: 2px;
 }
+
+/* Accessible Open Lab & Network tabs */
+.bv-collab-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.bv-collab-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bv-collab-tab:hover {
+  color: var(--text-primary);
+}
+
+.bv-collab-tab[aria-selected="true"] {
+  color: var(--brand-primary);
+}
+
+.bv-collab-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--brand-primary);
+}

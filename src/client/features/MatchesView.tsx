@@ -7,6 +7,7 @@ import {
   Brain,
   ChevronDown,
   ChevronUp,
+  FlaskConical,
   Gift,
   Lightbulb,
   MessageSquareText,
@@ -33,11 +34,14 @@ import {
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import { runClientDeepRerank } from '../lib/byo-ai/reranker';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
+import type { TestCaseDraft } from './OpenCollabModal';
 
 interface MatchesViewProps {
   user: UserProfileDTO | null;
   initialItemId: string | null;
   byoConnection: ByoAiConnection | null;
+  qaMode?: boolean;
+  onSuggestTestCase?: (draft: TestCaseDraft) => void;
   onOpenConnectAi: () => void;
   onRequireAuth: () => void;
   onTradeCreated: () => void;
@@ -64,6 +68,8 @@ export function MatchesView({
   user,
   initialItemId,
   byoConnection,
+  qaMode = false,
+  onSuggestTestCase,
   onOpenConnectAi,
   onRequireAuth,
   onTradeCreated,
@@ -483,7 +489,7 @@ export function MatchesView({
 
         {queryItem ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-            <span>Your listing&apos;s value:</span>
+            <span>Your listing&apos;s scale:</span>
             <ValueTierBadge
               tier={queryItem.estimatedValueTier}
               variant="default"
@@ -491,7 +497,7 @@ export function MatchesView({
               isGift={queryItem.intent === 'offer_gift'}
             />
             <span className="text-[11px] text-[var(--text-muted)]">
-              (Fairness compares each match against this tier)
+              (Fairness compares each match against this level)
             </span>
           </div>
         ) : null}
@@ -765,6 +771,39 @@ export function MatchesView({
                             ) : null}
                           </>
                         )}
+                      </div>
+                    ) : null}
+
+                    {qaMode ? (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] pt-1">
+                        <span className="font-mono truncate">
+                          {card.strategyId} · {Math.round(card.finalScore * 100)}%
+                          {typeof matchesQuery.data?.latencyMs === 'number'
+                            ? ` · ${matchesQuery.data.latencyMs}ms`
+                            : ''}
+                        </span>
+                        {onSuggestTestCase && queryItem ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSuggestTestCase({
+                                queryTitle: queryItem.name,
+                                candidateTitle: cand.name,
+                                expectedOutcome:
+                                  card.signals.dealbreakers.length > 0
+                                    ? 'dealbreaker'
+                                    : 'should_match',
+                                strategyId: card.strategyId,
+                                observedScore: card.finalScore,
+                                notes: `Observed ${Math.round(card.finalScore * 100)}% via ${card.strategyId}`,
+                              })
+                            }
+                            className="bv-btn bv-btn-ghost px-2 py-0.5 text-[11px] text-[var(--brand-primary)]"
+                          >
+                            <FlaskConical className="w-3 h-3" />
+                            <span>Suggest test</span>
+                          </button>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>

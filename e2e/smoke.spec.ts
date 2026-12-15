@@ -155,36 +155,81 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await page.goto('/');
 
-    // Discover cards show tier name and price range instead of bare numbers
-    await expect(page.getByText(/Mid-Range \(\$100–\$400\)/i).first()).toBeVisible();
+    // Discover cards show pure-barter Swap Scale labels with zero $ currency anywhere
+    await expect(page.getByText(/Substantial · Half-day skill/i).first()).toBeVisible();
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
 
-    // Tier Guide popover explains all 5 tiers
+    // Swap Scale popover explains all 5 barter levels with zero $ currency
     await page.getByTestId('value-tier-guide-btn').click();
     const guidePopover = page.getByTestId('value-tier-guide-popover');
     await expect(guidePopover).toBeVisible();
-    await expect(guidePopover.getByText(/Tier 1 · Starter/i)).toBeVisible();
-    await expect(guidePopover.getByText(/Tier 5 · Flagship/i)).toBeVisible();
-    await guidePopover.getByRole('button', { name: 'Close value tier guide' }).click();
+    await expect(guidePopover.getByText(/Swap Scale Guide \(1–5\)/i)).toBeVisible();
+    await expect(guidePopover.getByText('Quick favor')).toBeVisible();
+    await expect(guidePopover.getByText('Multi-day project')).toBeVisible();
+    expect(await guidePopover.innerText()).not.toContain('$');
+    await guidePopover.getByRole('button', { name: 'Close swap scale guide' }).click();
 
-    // List Item modal displays 5 visual radio tier cards with examples
+    // List Item modal displays 5 visual radio Swap Scale cards with effort anchors
     await signInAsDemo(page, 'Alice');
     await page.getByRole('button', { name: /List Item/i }).first().click();
 
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('Starter', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('$400–$1,200', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('$1,200+', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Small', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Full-day skill', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Multi-day project', { exact: true })).toBeVisible();
 
-    await dialog.locator('label', { hasText: 'Premium' }).click();
-    await expect(dialog.getByText(/Tier 4 \(Premium, \$400–\$1,200\):/i)).toBeVisible();
+    await dialog.locator('label', { hasText: 'Major' }).click();
+    await expect(dialog.getByText(/Major \(Full-day skill, 4 of 5\):/i)).toBeVisible();
 
-    const uniqueTitle = `Tier 4 Camera ${Date.now()}`;
+    const uniqueTitle = `Major Scale Camera ${Date.now()}`;
     await dialog.locator('#item-name').fill(uniqueTitle);
     await dialog.locator('#item-desc').fill('Clean mirrorless body, ready to swap.');
     await dialog.getByRole('button', { name: 'Publish Listing' }).click();
 
     await expect(page.getByText(uniqueTitle).first()).toBeVisible();
-    await expect(page.getByText(/T4 · Premium \(\$400–\$1,200\)/i).first()).toBeVisible();
+    await expect(page.getByText(/Major · Full-day skill/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('provides subtle optional collaborative design, test lab, and decentralized node manifest', async ({
+    page,
+    request,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    const manifestRes = await request.get('/.well-known/barterverse-node.json');
+    expect(manifestRes.status()).toBe(200);
+    const manifest = (await manifestRes.json()) as { protocolVersion?: string };
+    expect(manifest.protocolVersion).toBe('barterverse/0.1');
+
+    await signInAsDemo(page, 'Alice');
+
+    await page.getByRole('button', { name: 'Co-Design' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Open Lab & Network' })).toBeVisible();
+
+    const uniqueProposal = `Minimalist E2E RFC ${Date.now()}`;
+    await dialog.getByRole('button', { name: 'Propose Idea / RFC' }).click();
+    await dialog.getByPlaceholder('Short, specific proposal title').fill(uniqueProposal);
+    await dialog
+      .getByPlaceholder(/What problem does it solve/i)
+      .fill('Keep collaborative controls tucked cleanly in the footer modal.');
+    await dialog.getByRole('button', { name: 'Share Proposal' }).click();
+    await expect(dialog.getByText(uniqueProposal)).toBeVisible();
+
+    await dialog.getByRole('tab', { name: 'Test Lab' }).click();
+    await expect(dialog.getByText('Golden Benchmark Suite')).toBeVisible();
+    await dialog.getByRole('switch').click();
+    await expect(dialog.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+
+    await dialog.getByRole('tab', { name: 'Network' }).click();
+    await expect(dialog.getByText('Data Portability')).toBeVisible();
+    await expect(dialog.getByRole('link', { name: 'Export My Data (JSON)' })).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
+    await expect(page.getByRole('button', { name: 'QA on' })).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });

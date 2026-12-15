@@ -1,0 +1,30 @@
+name: Design RFC
+description: Propose a concise system design or decentralized protocol improvement
+title: "[RFC] "
+labels: ["design-rfc"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Motivation
+      description: Briefly describe what could be simpler, safer, or more decentralized.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Concise Proposal
+      description: Proposed architecture, API, or UX change (keep it subtle/optional for end users).
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - Core Matching / Domain
+        - Collaborative UX
+        - Decentralized Network Protocol
+        - Host Adapter / Self-Hosting
+    validations:
+      required: true
