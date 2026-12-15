@@ -603,6 +603,7 @@ export function createApp(ports: AppPorts) {
     category: z.string().optional(),
     itemKind: z.enum(ITEM_KINDS).optional(),
     condition: z.enum(ITEM_CONDITIONS).optional(),
+    valueTier: z.coerce.number().int().min(1).max(5).optional(),
     delivery: z.enum(DELIVERY_METHODS).optional(),
     deliveryMethod: z.enum(DELIVERY_METHODS).optional(),
     lat: z.coerce.number().min(-90).max(90).optional(),
@@ -1066,6 +1067,9 @@ export function createApp(ports: AppPorts) {
       }
       if (query.condition) {
         whereClauses.push(`i.condition = ${addParam(query.condition)}`);
+      }
+      if (query.valueTier !== undefined) {
+        whereClauses.push(`i.estimated_value_tier = ${addParam(query.valueTier)}`);
       }
       const delivery = query.deliveryMethod ?? query.delivery;
       if (delivery) {

@@ -3,12 +3,14 @@ import { CheckCircle2, FolderPlus, Send, Sparkles, Trash2, Zap } from 'lucide-re
 import {
   ITEM_INTENTS,
   ITEM_KINDS,
-  VALUE_TIERS,
-  formatValueTierCompact,
   type ItemIntent,
   type ItemKind,
 } from '../../core/domain/types';
-import { ValueTierGuideButton } from '../components/ValueTier';
+import {
+  ValueTierGuideButton,
+  ValueTierSelector,
+  ValueTierStrip,
+} from '../components/ValueTier';
 import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -237,6 +239,8 @@ export function QuickListView({
           </div>
         </div>
 
+        <ValueTierStrip />
+
         {drafts.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
             Send a message on the left to extract editable offer, gift, and want cards here.
@@ -288,7 +292,7 @@ export function QuickListView({
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label
                       htmlFor={`draft-category-${idx}`}
@@ -335,33 +339,18 @@ export function QuickListView({
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label
-                      htmlFor={`draft-tier-${idx}`}
-                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
-                    >
-                      Swap Scale
-                    </label>
-                    <select
-                      id={`draft-tier-${idx}`}
-                      value={card.estimatedValueTier}
-                      onChange={(e) =>
-                        setDrafts((p) =>
-                          p.map((x, i) =>
-                            i === idx ? { ...x, estimatedValueTier: Number(e.target.value) } : x
-                          )
-                        )
-                      }
-                      className="bv-select text-xs"
-                    >
-                      {VALUE_TIERS.map((t) => (
-                        <option key={t.tier} value={t.tier}>
-                          {formatValueTierCompact(t.tier)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
+                <ValueTierSelector
+                  compact
+                  name={`quicklist-card-${idx}-tier`}
+                  value={card.estimatedValueTier}
+                  isGift={card.intent === 'offer_gift'}
+                  onChange={(nextTier) =>
+                    setDrafts((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, estimatedValueTier: nextTier } : x))
+                    )
+                  }
+                />
                 <textarea
                   rows={2}
                   value={card.description}

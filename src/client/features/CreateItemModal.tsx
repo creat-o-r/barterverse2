@@ -235,6 +235,14 @@ export function CreateItemModal({
             />
           </div>
 
+          <div className="sm:col-span-2">
+            <ValueTierSelector
+              value={estimatedValueTier}
+              onChange={setEstimatedValueTier}
+              isGift={intent === 'offer_gift'}
+            />
+          </div>
+
           <div>
             <label htmlFor="item-category" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
               Category
@@ -327,14 +335,6 @@ export function CreateItemModal({
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Clean shutter count, includes 2 batteries. No damaged lenses please."
               className="bv-textarea"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <ValueTierSelector
-              value={estimatedValueTier}
-              onChange={setEstimatedValueTier}
-              isGift={intent === 'offer_gift'}
             />
           </div>
 
