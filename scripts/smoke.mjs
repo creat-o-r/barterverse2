@@ -2,8 +2,11 @@ const baseUrl = (process.env.SMOKE_BASE_URL ?? process.argv[2] ?? 'http://127.0.
   /\/+$/,
   ''
 );
+const expectedSha = process.env.SMOKE_EXPECT_SHA?.trim() || '';
+const maxAttempts = Math.max(1, Number(process.env.SMOKE_ATTEMPTS ?? 6) || 6);
+const retryDelayMs = Math.max(500, Number(process.env.SMOKE_RETRY_DELAY_MS ?? 4000) || 4000);
 
-async function run() {
+async function runOnce() {
   // 1. Health check
   const healthRes = await fetch(`${baseUrl}/api/health`);
   if (!healthRes.ok) {
@@ -13,7 +16,14 @@ async function run() {
   if (!healthJson || healthJson.ok !== true) {
     throw new Error(`/api/health returned unexpected payload: ${JSON.stringify(healthJson)}`);
   }
-  console.log(`[smoke] PASS GET /api/health (aiProvider=${healthJson.aiProvider ?? 'unknown'})`);
+  if (expectedSha && healthJson.gitSha !== expectedSha) {
+    throw new Error(
+      `/api/health returned gitSha=${healthJson.gitSha ?? 'missing'}, expected ${expectedSha}`
+    );
+  }
+  console.log(
+    `[smoke] PASS GET /api/health (aiProvider=${healthJson.aiProvider ?? 'unknown'}, gitSha=${healthJson.gitSha ?? 'unknown'})`
+  );
 
   // 2. SPA HTML check
   const homeRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'text/html' } });
@@ -67,6 +77,27 @@ async function run() {
     );
   }
   console.log(`[smoke] PASS GET /.well-known/barterverse-node.json (${nodeJson.nodeId})`);
+}
+
+async function run() {
+  /** @type {unknown} */
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await runOnce();
+      return;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < maxAttempts) {
+        console.log(
+          `[smoke] Attempt ${attempt}/${maxAttempts} failed (${msg}); retrying in ${retryDelayMs}ms...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+    }
+  }
+  throw lastError;
 }
 
 run().catch((err) => {

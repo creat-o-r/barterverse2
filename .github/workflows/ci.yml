@@ -176,6 +176,7 @@ jobs:
       - name: Run required staging smoke check
         env:
           SMOKE_BASE_URL: ${{ vars.DEPLOY_URL }}
+          SMOKE_EXPECT_SHA: ${{ github.sha }}
         run: |
           test -n "$SMOKE_BASE_URL"
           npm run smoke
@@ -227,6 +228,7 @@ jobs:
       - name: Run required production smoke check
         env:
           SMOKE_BASE_URL: ${{ vars.DEPLOY_URL }}
+          SMOKE_EXPECT_SHA: ${{ github.sha }}
         run: |
           test -n "$SMOKE_BASE_URL"
           npm run smoke
