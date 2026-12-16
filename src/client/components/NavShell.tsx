@@ -368,7 +368,7 @@ export function NavShell({
               </span>
               <span className="leading-tight">
                 <span className="font-display font-extrabold text-sm sm:text-base tracking-tight text-[var(--text-primary)] block">
-                  BarterVerse <span className="text-[var(--brand-primary)]">v2</span>
+                  BarterVerse <span className="text-[var(--brand-primary)] hidden sm:inline">v2</span>
                 </span>
                 <span className="text-[11px] text-[var(--text-muted)] hidden xl:block">
                   Zero-Vault Multi-Party Barter
@@ -501,7 +501,7 @@ export function NavShell({
             </nav>
 
             {/* Right actions */}
-            <div className="bv-header-actions flex items-center gap-1.5 sm:gap-2">
+            <div className="bv-header-actions flex items-center gap-1 sm:gap-2">
               <AiStatusBadge
                 byoConnection={byoConnection}
                 platformAiProvider={platformAiProvider}
@@ -521,7 +521,7 @@ export function NavShell({
                       aria-controls={listMenuId}
                       aria-expanded={listMenuOpen}
                       data-testid="list-menu-button"
-                      className="bv-btn bv-btn-primary bv-list-trigger text-xs px-2.5 sm:px-3 py-1.5"
+                      className="bv-btn bv-btn-primary bv-list-trigger text-xs px-2 sm:px-3 py-1.5 gap-1 sm:gap-1.5"
                     >
                       <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span className="visually-hidden sm:not-sr-only">List</span>
@@ -613,7 +613,7 @@ export function NavShell({
                       aria-controls={accountMenuId}
                       aria-expanded={accountMenuOpen}
                       data-testid="account-menu-button"
-                      className="bv-btn bv-btn-secondary bv-account-trigger text-xs px-2 py-1.5"
+                      className="bv-btn bv-btn-secondary bv-account-trigger text-xs px-1.5 sm:px-2 py-1.5"
                     >
                       {user.image ? (
                         <img

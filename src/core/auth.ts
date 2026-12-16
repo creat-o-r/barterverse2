@@ -90,12 +90,21 @@ export function createAuth(ports: AppPorts) {
       ports.googleClientSecret &&
       ports.googleClientSecret.trim().length > 0
   );
+  const isProductionEnv = !ports.isDev && ports.environment === 'production';
 
   return betterAuth({
     appName: 'BarterVerse',
     baseURL: baseUrl,
     secret: ports.authSecret ?? 'barterverse-dev-secret-change-in-production-32chars',
     trustedOrigins,
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'],
+      },
+    },
+    rateLimit: {
+      enabled: isProductionEnv,
+    },
     database: drizzleAdapter(ports.db.drizzle, {
       provider: 'pg',
       schema,
