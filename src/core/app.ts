@@ -392,7 +392,7 @@ function parseQuickListHeuristic(text: string): {
     assistantReply:
       extractedItems.length > 1
         ? `I extracted ${extractedItems.length} structured listings from your note. Review the details or linked return-wants below before publishing.`
-        : `I drafted "${extractedItems[0]?.name}" (${extractedItems[0]?.category}). You can tweak its specs, value tier, or linked return-wants below.`,
+        : `I drafted "${extractedItems[0]?.name}" (${extractedItems[0]?.category}). You can tweak its specs, category, or linked return-wants below.`,
     extractedItems,
     suggestedProjectName,
   };

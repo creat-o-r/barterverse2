@@ -6,11 +6,6 @@ import {
   type ItemIntent,
   type ItemKind,
 } from '../../core/domain/types';
-import {
-  ValueTierGuideButton,
-  ValueTierSelector,
-  ValueTierStrip,
-} from '../components/ValueTier';
 import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -40,7 +35,7 @@ export function QuickListView({
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera (Major tier) and want a gravel bike or studio monitors; also gifting away an extra tripod."',
+        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera and want a gravel bike or studio monitors; also gifting away an extra tripod."',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
@@ -198,7 +193,7 @@ export function QuickListView({
               type="button"
               onClick={() =>
                 setPrompt(
-                  'Offering a Keychron Q1 mechanical keyboard (like new, Substantial tier) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+                  'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
                 )
               }
               className="bv-btn bv-btn-ghost text-xs py-1 px-2"
@@ -222,24 +217,19 @@ export function QuickListView({
               Extracted Listing Cards ({drafts.length})
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Review &amp; edit intents, categories, and value tiers before committing to Postgres.
+              Review &amp; edit intents, categories, and details before committing to Postgres.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <ValueTierGuideButton />
-            {drafts.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setDrafts([])}
-                className="bv-btn bv-btn-ghost text-xs"
-              >
-                Clear All
-              </button>
-            ) : null}
-          </div>
+          {drafts.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setDrafts([])}
+              className="bv-btn bv-btn-ghost text-xs"
+            >
+              Clear All
+            </button>
+          ) : null}
         </div>
-
-        <ValueTierStrip />
 
         {drafts.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
@@ -340,18 +330,6 @@ export function QuickListView({
                     </select>
                   </div>
                 </div>
-                <ValueTierSelector
-                  compact
-                  name={`quicklist-card-${idx}-tier`}
-                  itemKind={card.itemKind}
-                  value={card.estimatedValueTier}
-                  isGift={card.intent === 'offer_gift'}
-                  onChange={(nextTier) =>
-                    setDrafts((p) =>
-                      p.map((x, i) => (i === idx ? { ...x, estimatedValueTier: nextTier } : x))
-                    )
-                  }
-                />
                 <textarea
                   rows={2}
                   value={card.description}

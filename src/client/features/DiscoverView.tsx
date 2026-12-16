@@ -22,11 +22,6 @@ import {
   type ItemKind,
 } from '../../core/domain/types';
 import { TrustBadge } from '../components/TrustBadge';
-import {
-  ValueTierBadge,
-  ValueTierGuideButton,
-  ValueTierStrip,
-} from '../components/ValueTier';
 import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '../lib/api';
 
 interface DiscoverViewProps {
@@ -94,7 +89,6 @@ export function DiscoverView({
     category: '',
     itemKind: '',
     condition: '',
-    valueTier: null,
     maxDistanceKm: null,
     deliveryMethod: '',
     minScore: null,
@@ -129,8 +123,7 @@ export function DiscoverView({
               Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <ValueTierGuideButton />
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setShowFilters((s) => !s)}
@@ -190,11 +183,9 @@ export function DiscoverView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() =>
-              setFilters((p) => ({ ...p, intent: '', ownerId: '', valueTier: null, page: 1 }))
-            }
+            onClick={() => setFilters((p) => ({ ...p, intent: '', ownerId: '', page: 1 }))}
             className={`bv-btn text-xs py-1 px-3 rounded-full ${
-              !filters.intent && !filters.ownerId && !filters.valueTier
+              !filters.intent && !filters.ownerId
                 ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                 : 'bv-btn-secondary'
             }`}
@@ -249,12 +240,6 @@ export function DiscoverView({
             </button>
           ) : null}
         </div>
-
-        {/* Always-visible Swap Tiers filter & scale bar */}
-        <ValueTierStrip
-          selectedTier={filters.valueTier ?? null}
-          onSelectTier={(tier) => setFilters((p) => ({ ...p, valueTier: tier, page: 1 }))}
-        />
 
         {/* Expanded Filter grid */}
         {showFilters ? (
@@ -452,13 +437,14 @@ export function DiscoverView({
                         <BadgeIcon className="w-3 h-3" />
                         {badge.label}
                       </span>
-                      <ValueTierBadge
-                        tier={item.estimatedValueTier}
-                        itemKind={item.itemKind}
-                        variant="default"
-                        interactive
-                        isGift={item.intent === 'offer_gift'}
-                      />
+                      <span className="text-[11px] font-medium text-[var(--text-muted)] inline-flex items-center gap-1">
+                        {item.itemKind === 'digital' || item.itemKind === 'service' ? (
+                          <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
+                        ) : (
+                          <Wrench className="w-3 h-3" />
+                        )}
+                        {item.category}
+                      </span>
                     </div>
 
                     <button
@@ -483,14 +469,6 @@ export function DiscoverView({
                     ) : null}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
-                      <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
-                        {item.itemKind === 'digital' || item.itemKind === 'service' ? (
-                          <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
-                        ) : (
-                          <Wrench className="w-3 h-3" />
-                        )}
-                        {item.category}
-                      </span>
                       {item.itemKind === 'digital' ? (
                         <span className="inline-flex items-center gap-1 text-[var(--brand-primary)] font-medium">
                           <Globe className="w-3 h-3" /> Remote / Digital

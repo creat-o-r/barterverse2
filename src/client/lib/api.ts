@@ -123,7 +123,6 @@ export interface ItemsFilterParams {
   category?: string;
   itemKind?: ItemKind | '';
   condition?: ItemCondition | '';
-  valueTier?: number | null;
   maxDistanceKm?: number | null;
   deliveryMethod?: DeliveryMethod | '';
   minScore?: number | null;
@@ -534,7 +533,6 @@ export const api = {
       category: filters.category,
       itemKind: filters.itemKind,
       condition: filters.condition,
-      valueTier: filters.valueTier,
       maxDistanceKm: filters.maxDistanceKm,
       deliveryMethod: filters.deliveryMethod,
       minScore: filters.minScore,

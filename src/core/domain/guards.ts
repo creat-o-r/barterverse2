@@ -9,7 +9,12 @@ import {
 } from '../../db/schema';
 import { buildItemEmbeddingText, embedTextDeterministic } from '../ai/embeddings';
 import type { AppPorts, DrizzleDb } from '../ports';
-import { createItemSchema, type CreateItemInput } from './types';
+import {
+  createItemSchema,
+  inferEstimatedValueTier,
+  type CreateItemInput,
+  type NormalizedCreateItemInput,
+} from './types';
 
 interface SafetyRule {
   pattern: RegExp;
@@ -85,10 +90,11 @@ function detectSafetyFlag(
 }
 
 export function validateAndNormalizeItemInput(input: CreateItemInput): {
-  normalized: CreateItemInput;
+  normalized: NormalizedCreateItemInput;
   safetyFlag?: { reason: string; severity: 'low' | 'medium' | 'high' };
 } {
   const rawConditionProvided = (input as Partial<CreateItemInput>).condition;
+  const rawTierProvided = (input as Partial<CreateItemInput>).estimatedValueTier;
   const parsed = createItemSchema.parse(input);
 
   if (parsed.intent === 'offer_gift' && parsed.returnWants.length > 0) {
@@ -121,12 +127,25 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
       ? (['digital'] as CreateItemInput['deliveryMethods'])
       : parsed.deliveryMethods;
 
-  const normalized: CreateItemInput = {
+  const resolvedEstimatedValueTier =
+    typeof rawTierProvided === 'number' && Number.isFinite(rawTierProvided)
+      ? Math.min(5, Math.max(1, Math.round(rawTierProvided)))
+      : inferEstimatedValueTier({
+          name: parsed.name,
+          description: parsed.description,
+          category: parsed.category,
+          itemKind: parsed.itemKind,
+          condition: normalizedCondition,
+          intent: parsed.intent,
+        });
+
+  const normalized: NormalizedCreateItemInput = {
     ...parsed,
     name: parsed.name.trim(),
     category: parsed.category.trim(),
     description: parsed.description.trim(),
     condition: normalizedCondition,
+    estimatedValueTier: resolvedEstimatedValueTier,
     deliveryMethods: normalizedDeliveryMethods,
     desiredCategories: parsed.intent === 'offer_gift' ? [] : parsed.desiredCategories.map((c) => c.trim()).filter(Boolean),
     desiredSummary: parsed.intent === 'offer_gift' ? null : parsed.desiredSummary?.trim() || null,

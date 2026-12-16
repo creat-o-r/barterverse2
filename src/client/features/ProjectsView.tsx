@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderKanban, Globe, Lock, Plus, ShieldAlert, Trash2 } from 'lucide-react';
-import { ValueTierBadge } from '../components/ValueTier';
 import { api, ApiError, type ProjectDTO, type UserProfileDTO } from '../lib/api';
 
 interface ProjectsViewProps {
@@ -326,19 +325,10 @@ export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProp
                       key={item.id}
                       className="rounded-xl border border-[var(--border-default)] p-3 flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-bold text-[var(--text-primary)] truncate">
-                            {item.name}
-                          </p>
-                          <ValueTierBadge
-                            tier={item.estimatedValueTier}
-                            itemKind={item.itemKind}
-                            variant="compact"
-                            interactive
-                            isGift={item.intent === 'offer_gift'}
-                          />
-                        </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[var(--text-primary)] truncate">
+                          {item.name}
+                        </p>
                         <p className="text-xs text-[var(--text-muted)]">
                           {item.intent.replace('_', ' ')} · {item.category} · Owner:{' '}
                           {item.ownerName}

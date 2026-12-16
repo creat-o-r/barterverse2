@@ -1,15 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  VALUE_TIERS,
-  formatValueTierCompact,
-  formatValueTierOption,
-  getTierParityInfo,
-  getValueTierAnchor,
-  getValueTierExamples,
-  getValueTierInfo,
-} from '../src/core/domain/types';
+import { validateAndNormalizeItemInput } from '../src/core/domain/guards';
+import { inferEstimatedValueTier } from '../src/core/domain/types';
 
 function collectClientSourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -24,84 +17,112 @@ function collectClientSourceFiles(dir: string): string[] {
   return out;
 }
 
-describe('Swap Tiers and itemKind-aware anchors', () => {
-  it('defines all 5 sequential pure-barter levels without currency or T1-T5 codes', () => {
-    expect(VALUE_TIERS).toHaveLength(5);
-    expect(VALUE_TIERS.map((t) => t.tier)).toEqual([1, 2, 3, 4, 5]);
-    expect(VALUE_TIERS.map((t) => t.label)).toEqual([
-      'Small',
-      'Everyday',
-      'Substantial',
-      'Major',
-      'Flagship',
-    ]);
-    for (const tier of VALUE_TIERS) {
-      expect(tier.label.length).toBeGreaterThan(0);
-      expect(tier.generalAnchor.length).toBeGreaterThan(0);
-      expect(tier.generalAnchor).not.toMatch(/\$|\bT[1-5]\b/);
-      for (const kind of ['physical', 'service', 'digital'] as const) {
-        expect(tier.anchorByKind[kind].length).toBeGreaterThan(0);
-        expect(tier.examplesByKind[kind].length).toBeGreaterThan(0);
-        expect(tier.anchorByKind[kind]).not.toMatch(/\$|\bT[1-5]\b/);
-        expect(tier.examplesByKind[kind]).not.toMatch(/\$|\bT[1-5]\b/);
-      }
-    }
+describe('Silent backend tier inference & no-currency guard', () => {
+  it('infers internal fairness bands across gifts, small items, everyday items, major gear, and flagships', () => {
+    expect(
+      inferEstimatedValueTier({
+        name: 'Spare HDMI Cable',
+        intent: 'offer_gift',
+      })
+    ).toBe(1);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'USB-C Braided Cable',
+        category: 'Electronics',
+        itemKind: 'physical',
+        condition: 'good',
+      })
+    ).toBe(1);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'Cork Yoga Mat',
+        category: 'Sports',
+        itemKind: 'physical',
+        condition: 'good',
+      })
+    ).toBe(2);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'Wooden Bookshelf',
+        category: 'Furniture',
+        itemKind: 'physical',
+        condition: 'good',
+      })
+    ).toBe(3);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'Fujifilm X-T4 Mirrorless Camera',
+        category: 'Photography',
+        itemKind: 'physical',
+        condition: 'like_new',
+      })
+    ).toBe(4);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'MacBook Pro Workstation',
+        category: 'Electronics',
+        itemKind: 'physical',
+        condition: 'like_new',
+      })
+    ).toBe(5);
   });
 
-  it('never shows service hour or favor anchors on physical items', () => {
-    const hourOrFavor = /\b\d+h\b|half-day|full-day|multi-day|favor/i;
-    for (const tier of VALUE_TIERS) {
-      expect(tier.anchorByKind.physical).not.toMatch(hourOrFavor);
-      expect(tier.examplesByKind.physical).not.toMatch(hourOrFavor);
-      expect(getValueTierAnchor(tier.tier, 'physical')).not.toMatch(hourOrFavor);
-      expect(getValueTierExamples(tier.tier, 'physical')).not.toMatch(hourOrFavor);
-      expect(formatValueTierOption(tier.tier, 'physical')).not.toMatch(hourOrFavor);
-    }
-    expect(getValueTierAnchor(2, 'service')).toBe('1–2h help');
-    expect(getValueTierAnchor(3, 'service')).toBe('Half-day skill');
-    expect(getValueTierAnchor(3, 'digital')).toBe('Full kit / audit');
+  it('steps down inferred tier for fair or for_parts physical items', () => {
+    expect(
+      inferEstimatedValueTier({
+        name: 'iPad Pro Tablet',
+        itemKind: 'physical',
+        condition: 'fair',
+      })
+    ).toBe(3);
+
+    expect(
+      inferEstimatedValueTier({
+        name: 'iPad Pro Tablet',
+        itemKind: 'physical',
+        condition: 'for_parts',
+      })
+    ).toBe(3);
   });
 
-  it('clamps out-of-range or non-finite inputs safely', () => {
-    expect(getValueTierInfo(0).tier).toBe(1);
-    expect(getValueTierInfo(-3).tier).toBe(1);
-    expect(getValueTierInfo(9).tier).toBe(5);
-    expect(getValueTierInfo(3.6).tier).toBe(4);
-    expect(getValueTierInfo(Number.NaN).tier).toBe(3);
-  });
+  it('preserves explicit estimatedValueTier and auto-infers when omitted in validateAndNormalizeItemInput', () => {
+    const explicit = validateAndNormalizeItemInput({
+      intent: 'offer_trade',
+      itemKind: 'physical',
+      flexibility: 'category',
+      condition: 'good',
+      category: 'Electronics',
+      name: 'Custom Studio Rig',
+      description: 'Complete studio audio rack.',
+      imageUrls: [],
+      specifications: {},
+      estimatedValueTier: 5,
+      deliveryMethods: ['public_meetup'],
+      desiredCategories: [],
+      returnWants: [],
+    });
+    expect(explicit.normalized.estimatedValueTier).toBe(5);
 
-  it('formats option and compact labels cleanly for neutral and itemKind-specific contexts', () => {
-    expect(formatValueTierOption(1)).toBe('Tier 1 · Small');
-    expect(formatValueTierOption(4, 'physical')).toBe('Tier 4 · Major (High-end gear)');
-    expect(formatValueTierCompact(3, 'service')).toBe('Tier 3 · Substantial (Half-day skill)');
-    expect(formatValueTierCompact(5, 'digital')).toBe('Tier 5 · Flagship (Full system)');
-    for (const n of [1, 2, 3, 4, 5]) {
-      expect(formatValueTierOption(n)).not.toMatch(/\$|\bT[1-5]\b/);
-      expect(formatValueTierCompact(n)).not.toMatch(/\$|\bT[1-5]\b/);
-    }
-  });
-
-  it('computes parity status for gift, even, close, gap, and lopsided swaps without $ or T-codes', () => {
-    const cases = [
-      getTierParityInfo(1, 5, true),
-      getTierParityInfo(3, 3),
-      getTierParityInfo(3, 4),
-      getTierParityInfo(2, 4),
-      getTierParityInfo(1, 4),
-      getTierParityInfo(1, 5),
-    ];
-    expect(cases.map((c) => c.status)).toEqual([
-      'gift',
-      'even',
-      'close',
-      'gap',
-      'lopsided',
-      'lopsided',
-    ]);
-    for (const c of cases) {
-      expect(c.shortLabel).not.toMatch(/\$|\bT[1-5]\b/);
-      expect(c.detail).not.toMatch(/\$|\bT[1-5]\b/);
-    }
+    const inferred = validateAndNormalizeItemInput({
+      intent: 'offer_trade',
+      itemKind: 'physical',
+      flexibility: 'category',
+      condition: 'like_new',
+      category: 'Photography',
+      name: 'Sony A7 Mirrorless Camera',
+      description: 'Clean full-frame body.',
+      imageUrls: [],
+      specifications: {},
+      deliveryMethods: ['public_meetup'],
+      desiredCategories: [],
+      returnWants: [],
+    });
+    expect(inferred.normalized.estimatedValueTier).toBe(4);
   });
 
   it('enforces no currency ($) symbols in any client source file', () => {
