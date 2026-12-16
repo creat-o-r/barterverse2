@@ -313,6 +313,12 @@ export function App() {
           void qc.invalidateQueries({ queryKey: ['trades'] });
           setActiveTab('trades');
         }}
+        onItemUpdated={(updated) => {
+          setSelectedItem(updated);
+          void qc.invalidateQueries({ queryKey: ['items'] });
+          void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
+          void qc.invalidateQueries({ queryKey: ['trades'] });
+        }}
         onItemDeleted={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
         }}

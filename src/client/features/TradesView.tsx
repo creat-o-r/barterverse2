@@ -721,9 +721,19 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                             )}
                           </span>
                         </div>
-                        <p className="text-sm font-bold text-[var(--text-primary)] truncate">
-                          {leg.itemName || leg.itemId}
-                        </p>
+                        <div className="flex items-center gap-2.5 pt-0.5">
+                          {leg.itemImageUrl ? (
+                            <img
+                              src={leg.itemImageUrl}
+                              alt={leg.itemName || leg.itemId}
+                              className="w-11 h-11 rounded-lg object-cover shrink-0 border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+                              loading="lazy"
+                            />
+                          ) : null}
+                          <p className="text-sm font-bold text-[var(--text-primary)] truncate min-w-0">
+                            {leg.itemName || leg.itemId}
+                          </p>
+                        </div>
                       </div>
                     );
                   })}

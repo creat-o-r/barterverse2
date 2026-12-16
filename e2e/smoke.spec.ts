@@ -393,4 +393,73 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('uploads, persists, and manages multiple listing images across Single Item, Quick-List, and Item Details', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // 1. Upload cover photo in Single Item form & publish
+    await openSingleItemForm(page);
+    await page.getByTestId('create-item-image-input').setInputFiles({
+      name: 'cover.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    const createPicker = page.getByTestId('create-item-image-picker');
+    await expect(createPicker.locator('img[src^="/api/uploads/"]')).toHaveCount(1);
+    await expect(createPicker.getByText('Cover')).toBeVisible();
+
+    const singleTitle = `Photo Camera ${Date.now()}`;
+    await page.locator('#item-name').fill(singleTitle);
+    await page.locator('#item-desc').fill('Mint camera with original strap.');
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
+
+    const singleCard = page.locator('article', { hasText: singleTitle }).first();
+    await expect(singleCard).toBeVisible();
+    await expect(singleCard.locator('img[src^="/api/uploads/"]')).toHaveCount(1);
+
+    // 2. Open Details, add a second photo, verify gallery & Discover multi-photo badge
+    await singleCard.getByRole('button', { name: 'Details' }).click();
+    const detailDialog = page.getByRole('dialog');
+    await expect(detailDialog.getByTestId('item-detail-gallery')).toBeVisible();
+
+    await detailDialog.getByTestId('item-detail-image-input').setInputFiles({
+      name: 'angle2.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    await expect(detailDialog.getByTestId('item-detail-photo-counter')).toHaveText('1 / 2');
+    await expect(
+      detailDialog.getByTestId('item-detail-image-picker').locator('img[src^="/api/uploads/"]')
+    ).toHaveCount(2);
+
+    await detailDialog.getByRole('button', { name: /Close/i }).first().click();
+    await expect(singleCard.getByText('2 photos')).toBeVisible();
+
+    // 3. Upload photo onto Quick-List extracted card and publish
+    const navQuickInput = page.getByTestId('nav-quick-list-input');
+    await navQuickInput.fill('Offering a Fuji X-T5 body for studio monitors');
+    await navQuickInput.press('Enter');
+    await expect(page.getByText(/Extracted Listing Cards \([1-9]/i)).toBeVisible();
+
+    await page.getByTestId('quick-list-card-0-image-input').setInputFiles({
+      name: 'fuji.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    await expect(
+      page.getByTestId('quick-list-card-0-image-picker').locator('img[src^="/api/uploads/"]')
+    ).toHaveCount(1);
+
+    await page.getByRole('button', { name: /Publish \d+ Item/i }).click();
+    const fujiCard = page.locator('article', { hasText: /Fuji X-T5/i }).first();
+    await expect(fujiCard).toBeVisible();
+    await expect(fujiCard.locator('img[src^="/api/uploads/"]')).toHaveCount(1);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

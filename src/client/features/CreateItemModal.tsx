@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -14,6 +14,7 @@ import {
   type ItemKind,
   type ReturnWantDraft,
 } from '../../core/domain/types';
+import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
 
@@ -64,7 +65,6 @@ export function CreateItemForm({
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
-  const [uploading, setUploading] = useState(false);
 
   // Specifications key/value list
   const [specs, setSpecs] = useState<Array<{ key: string; val: string }>>([]);
@@ -92,24 +92,6 @@ export function CreateItemForm({
     setDesiredCategories((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
     );
-  }
-
-  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    if (files.length === 0) return;
-    setUploading(true);
-    try {
-      const remaining = 5 - imageUrls.length;
-      for (const file of files.slice(0, remaining)) {
-        const res = await api.uploadImage(file);
-        setImageUrls((prev) => [...prev, res.url]);
-      }
-    } catch (err) {
-      onNotify('error', 'Image upload failed', err instanceof Error ? err.message : undefined);
-    } finally {
-      setUploading(false);
-      e.target.value = '';
-    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -324,6 +306,15 @@ export function CreateItemForm({
           </div>
 
           <div className="sm:col-span-2">
+            <ListingImagePicker
+              images={imageUrls}
+              onChange={setImageUrls}
+              onNotify={onNotify}
+              testIdPrefix="create-item"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
             <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
               Location / Saved Place
             </label>
@@ -375,48 +366,6 @@ export function CreateItemForm({
               </button>
             ))}
           </div>
-        </div>
-
-        {/* Photos upload */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[var(--text-secondary)]">
-              Photos (up to 5 via ObjectStore)
-            </span>
-            <label className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 cursor-pointer">
-              <ImagePlus className="w-3.5 h-3.5" />
-              <span>{uploading ? 'Uploading…' : 'Upload Image'}</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                disabled={uploading || imageUrls.length >= 5}
-                onChange={handleFileUpload}
-                className="sr-only"
-              />
-            </label>
-          </div>
-          {imageUrls.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {imageUrls.map((url, idx) => (
-                <div key={`${url}-${idx}`} className="relative">
-                  <img
-                    src={url}
-                    alt={`Upload ${idx + 1}`}
-                    className="w-20 h-20 object-cover rounded-lg border border-[var(--border-default)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setImageUrls((p) => p.filter((_, i) => i !== idx))}
-                    aria-label="Remove photo"
-                    className="absolute -top-1.5 -right-1.5 rounded-full bg-[var(--accent-rose)] text-white p-1 border-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
         </div>
 
         {/* Specifications */}
