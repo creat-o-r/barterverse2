@@ -9,21 +9,19 @@ async function signInAsDemo(page: Page, traderName: string): Promise<void> {
   await page.goto('/');
   await page.getByRole('button', { name: 'Sign In' }).first().click();
   await page.getByRole('button', { name: new RegExp(traderName, 'i') }).click();
-  await expect(page.getByTestId('list-menu-button')).toBeVisible();
+  await expect(page.getByTestId('list-button')).toBeVisible();
 }
 
-async function openListItemModal(page: Page): Promise<void> {
-  await page.getByTestId('list-menu-button').click();
-  const listPopover = page.getByTestId('list-menu-popover');
-  await expect(listPopover).toBeVisible();
-  await listPopover.getByRole('button', { name: /^List Item\b/i }).click();
+async function openSingleItemForm(page: Page): Promise<void> {
+  await page.getByTestId('list-button').click();
+  await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
+  await page.getByRole('tab', { name: /Single Item/i }).click();
 }
 
 async function openQuickList(page: Page): Promise<void> {
-  await page.getByTestId('list-menu-button').click();
-  const listPopover = page.getByTestId('list-menu-popover');
-  await expect(listPopover).toBeVisible();
-  await listPopover.getByRole('button', { name: /Quick-List with AI/i }).click();
+  await page.getByTestId('list-button').click();
+  await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
+  await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
 }
 
 test.describe('BarterVerse v2 E2E Smoke Suite', () => {
@@ -66,7 +64,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await signInAsDemo(page, 'Alice');
 
     const uniqueTitle = `Playwright Test Tripod ${Date.now()}`;
-    await openListItemModal(page);
+    await openSingleItemForm(page);
     await page.locator('#item-name').fill(uniqueTitle);
     await page.locator('#item-desc').fill('Sturdy carbon fiber tripod. No scratches.');
     await page.getByRole('button', { name: 'Publish Listing' }).click();
@@ -177,18 +175,17 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const bodyText = await page.locator('body').innerText();
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
 
-    // List Item modal has no tier picker; user just fills item details and publishes
+    // Single Item tab has no tier picker; user just fills item details and publishes
     await signInAsDemo(page, 'Alice');
-    await openListItemModal(page);
+    await openSingleItemForm(page);
 
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(/Swap Tier/i)).toHaveCount(0);
-    await expect(dialog.getByText(/Estimated Value Tier/i)).toHaveCount(0);
+    await expect(page.getByText(/Swap Tier/i)).toHaveCount(0);
+    await expect(page.getByText(/Estimated Value Tier/i)).toHaveCount(0);
 
     const uniqueTitle = `Mirrorless Camera ${Date.now()}`;
-    await dialog.locator('#item-name').fill(uniqueTitle);
-    await dialog.locator('#item-desc').fill('Clean mirrorless body, ready to swap.');
-    await dialog.getByRole('button', { name: 'Publish Listing' }).click();
+    await page.locator('#item-name').fill(uniqueTitle);
+    await page.locator('#item-desc').fill('Clean mirrorless body, ready to swap.');
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
 
     await expect(page.getByText(uniqueTitle).first()).toBeVisible();
     await expect(page.getByTestId('value-tier-badge')).toHaveCount(0);
@@ -281,9 +278,14 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(matchesBtn).toHaveAttribute('aria-current', 'page');
     await expect(discoverBtn).not.toHaveAttribute('aria-current', 'page');
 
-    // Sign in and verify + List popover, Matches Advanced drawer, and Account Menu popover
+    // AI status trigger is quiet & compact when idle, and opens popover on click
+    const aiBadgeBox = await page.getByTestId('ai-status-badge').boundingBox();
+    expect(aiBadgeBox?.width ?? 999).toBeLessThanOrEqual(44);
+
+    // Sign in and verify direct + List view, Matches Advanced drawer, and Account Menu popover
     await signInAsDemo(page, 'Alice');
     await expect(header).toHaveClass(/is-wide/);
+    await expect(page.getByTestId('list-menu-popover')).toHaveCount(0);
 
     await matchesBtn.click();
     await expect(page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })).toBeVisible();
@@ -293,11 +295,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(advBtn).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByLabel('Matcher Strategy')).toBeVisible();
 
-    // + List popover shows both Quick-List with AI and List Item, plus cross-link inside modal
-    await openListItemModal(page);
-    const listDialog = page.getByRole('dialog');
-    await expect(listDialog).toBeVisible();
-    await listDialog.getByRole('button', { name: /Try Quick-List \(AI\)/i }).click();
+    // Direct + List opens unified ListView with Quick-List (AI) and Single Item tabs
+    await page.getByTestId('list-button').click();
+    await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
+    await page.getByRole('tab', { name: /Single Item/i }).click();
+    await expect(page.locator('#item-name')).toBeVisible();
+    await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
     await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
 
     const accountBtn = page.getByTestId('account-menu-button');

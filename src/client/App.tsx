@@ -6,9 +6,9 @@ import { ToastContainer, type ToastMessage } from './components/ToastContainer';
 import { AdminView } from './features/AdminView';
 import { AuthModal } from './features/AuthModal';
 import { ConnectAIModal } from './features/ConnectAIModal';
-import { CreateItemModal } from './features/CreateItemModal';
 import { DiscoverView } from './features/DiscoverView';
 import { ItemDetailModal } from './features/ItemDetailModal';
+import { ListView, type ListMode } from './features/ListView';
 import { MatchesView } from './features/MatchesView';
 import {
   OpenCollabModal,
@@ -17,7 +17,6 @@ import {
 } from './features/OpenCollabModal';
 import { ProfileModal } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
-import { QuickListView } from './features/QuickListView';
 import { TradesView } from './features/TradesView';
 import { api, type ItemDTO } from './lib/api';
 import { clearAiLastError } from './lib/ai-activity';
@@ -30,6 +29,7 @@ import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 export function App() {
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState<AppTab>('discover');
+  const [listMode, setListMode] = useState<ListMode>('quick');
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme());
   const [byoConnection, setByoConnection] = useState<ByoAiConnection | null>(() =>
     getStoredByoConnection()
@@ -37,7 +37,6 @@ export function App() {
 
   const [authOpen, setAuthOpen] = useState(false);
   const [connectAiOpen, setConnectAiOpen] = useState(false);
-  const [createItemOpen, setCreateItemOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
@@ -167,6 +166,15 @@ export function App() {
     await qc.invalidateQueries({ queryKey: ['projects'] });
   }
 
+  function openList(mode: ListMode = 'quick') {
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    setListMode(mode);
+    setActiveTab('list');
+  }
+
   return (
     <div className="min-h-dvh flex flex-col">
       <NavShell
@@ -183,7 +191,7 @@ export function App() {
         onSetTheme={handleSetTheme}
         onOpenAuth={() => setAuthOpen(true)}
         onSignOut={() => void handleSignOut()}
-        onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
+        onOpenCreateItem={() => openList('quick')}
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
         pendingTradesCount={pendingTradesCount}
@@ -198,18 +206,20 @@ export function App() {
               setMatchesItemId(item.id);
               setActiveTab('matches');
             }}
-            onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
+            onOpenCreateItem={() => openList('single')}
           />
         ) : null}
 
-        {activeTab === 'quick-list' ? (
-          <QuickListView
+        {activeTab === 'list' ? (
+          <ListView
+            mode={listMode}
+            onChangeMode={setListMode}
             user={user}
             byoConnection={byoConnection}
             onRequireAuth={() => setAuthOpen(true)}
-            onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
-            onCommitted={() => {
+            onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
+              void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
               void qc.invalidateQueries({ queryKey: ['projects'] });
               setActiveTab('discover');
             }}
@@ -230,8 +240,8 @@ export function App() {
             }}
             onOpenConnectAi={() => setConnectAiOpen(true)}
             onRequireAuth={() => setAuthOpen(true)}
-            onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
-            onOpenQuickList={() => setActiveTab('quick-list')}
+            onOpenCreateItem={() => openList('single')}
+            onOpenQuickList={() => openList('quick')}
             onTradeCreated={() => {
               void qc.invalidateQueries({ queryKey: ['trades'] });
               setActiveTab('trades');
@@ -277,21 +287,6 @@ export function App() {
         onClose={() => setConnectAiOpen(false)}
         connection={byoConnection}
         onSaveConnection={handleSaveByo}
-        onNotify={notify}
-      />
-
-      <CreateItemModal
-        open={createItemOpen}
-        onClose={() => setCreateItemOpen(false)}
-        user={user}
-        onCreated={() => {
-          void qc.invalidateQueries({ queryKey: ['items'] });
-          void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
-        }}
-        onSwitchToQuickList={() => {
-          setCreateItemOpen(false);
-          setActiveTab('quick-list');
-        }}
         onNotify={notify}
       />
 

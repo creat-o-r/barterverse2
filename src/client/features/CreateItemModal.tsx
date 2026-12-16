@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ImagePlus, Plus, Trash2, Zap } from 'lucide-react';
+import { ImagePlus, Plus, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -17,12 +17,18 @@ import {
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
 
+export interface CreateItemFormProps {
+  user: UserProfileDTO | null;
+  onCreated: () => void;
+  onCancel?: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+}
+
 interface CreateItemModalProps {
   open: boolean;
   onClose: () => void;
   user: UserProfileDTO | null;
   onCreated: () => void;
-  onSwitchToQuickList?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -38,14 +44,12 @@ const CATEGORIES = [
   'General',
 ];
 
-export function CreateItemModal({
-  open,
-  onClose,
+export function CreateItemForm({
   user,
   onCreated,
-  onSwitchToQuickList,
+  onCancel,
   onNotify,
-}: CreateItemModalProps) {
+}: CreateItemFormProps) {
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');
   const [itemKind, setItemKind] = useState<ItemKind>('physical');
   const [flexibility, setFlexibility] = useState<Flexibility>('category');
@@ -166,7 +170,6 @@ export function CreateItemModal({
       setImageUrls([]);
       setSpecs([]);
       onCreated();
-      onClose();
     } catch (err) {
       onNotify('error', 'Failed to create item', err instanceof Error ? err.message : undefined);
     } finally {
@@ -175,30 +178,7 @@ export function CreateItemModal({
   }
 
   return (
-    <ModalDialog
-      open={open}
-      onClose={onClose}
-      title="Create Listing"
-      subtitle="Discriminated intent & inline linked return-wants keep the 3-way barter graph dense"
-      size="lg"
-    >
       <form onSubmit={handleSubmit} className="space-y-5">
-        {onSwitchToQuickList ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-xs">
-            <span className="text-[var(--text-secondary)]">
-              Listing a few things or prefer typing naturally?
-            </span>
-            <button
-              type="button"
-              onClick={onSwitchToQuickList}
-              className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
-            >
-              <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-              <span>Try Quick-List (AI)</span>
-            </button>
-          </div>
-        ) : null}
-
         {/* Intent Selector */}
         <div>
           <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -649,14 +629,43 @@ export function CreateItemModal({
         ) : null}
 
         <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
-          <button type="button" onClick={onClose} className="bv-btn bv-btn-secondary">
-            Cancel
-          </button>
+          {onCancel ? (
+            <button type="button" onClick={onCancel} className="bv-btn bv-btn-secondary">
+              Cancel
+            </button>
+          ) : null}
           <button type="submit" disabled={submitting} className="bv-btn bv-btn-primary">
             {submitting ? 'Publishing…' : 'Publish Listing'}
           </button>
         </div>
       </form>
+  );
+}
+
+export function CreateItemModal({
+  open,
+  onClose,
+  user,
+  onCreated,
+  onNotify,
+}: CreateItemModalProps) {
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="Create Listing"
+      subtitle="Post an offer, gift, or want with photos and meetup preferences"
+      size="lg"
+    >
+      <CreateItemForm
+        user={user}
+        onCreated={() => {
+          onCreated();
+          onClose();
+        }}
+        onCancel={onClose}
+        onNotify={onNotify}
+      />
     </ModalDialog>
   );
 }
