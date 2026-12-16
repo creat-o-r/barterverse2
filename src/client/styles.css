@@ -432,16 +432,10 @@ dialog::backdrop {
   white-space: nowrap;
 }
 
-.bv-header:not(.is-wide) .bv-header-brand {
-  margin-inline-end: auto;
-}
-
 .bv-header:not(.is-wide) .bv-header-actions {
-  order: 2;
-}
-
-.bv-header:not(.is-wide) .bv-nav {
-  order: 3;
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
 }
 
 .bv-nav-menu-btn {
@@ -458,7 +452,8 @@ dialog::backdrop {
 .bv-nav-list[popover] {
   position: fixed;
   inset: auto;
-  inset-inline-end: 1rem;
+  inset-inline-start: 1rem;
+  inset-inline-start: anchor(--bv-nav-menu-btn left);
   inset-block-start: 4.5rem;
   inset-block-start: anchor(--bv-nav-menu-btn bottom);
   inline-size: min(88dvw, 22rem);
