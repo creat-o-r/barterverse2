@@ -81,6 +81,13 @@ import {
 } from './matchers/registry';
 import { injectItemOgTags } from './og';
 import {
+  QUICK_LIST_JSON_SCHEMA,
+  QUICK_LIST_SYSTEM_PROMPT,
+  normalizeQuickListResponse,
+  parseQuickListHeuristic,
+  type RawQuickListAiResponse,
+} from './quick-list';
+import {
   BARTERVERSE_PROTOCOL_VERSION,
   buildNodeId,
   buildNodeManifest,
@@ -233,169 +240,6 @@ function computeOutcomeReward(eventType: OutcomeEventType, reasonCode?: DismissR
     case 'frontier_judge':
       return 0;
   }
-}
-
-interface QuickListDraft {
-  clientId?: string;
-  intent: ItemIntent;
-  itemKind: ItemKind;
-  flexibility: Flexibility;
-  condition: ItemCondition;
-  category: string;
-  name: string;
-  description: string;
-  estimatedValueTier: number;
-  deliveryMethods: DeliveryMethod[];
-  specifications: Record<string, string>;
-  desiredCategories: string[];
-  desiredSummary?: string;
-  returnWants: Array<{
-    name: string;
-    category: string;
-    description?: string;
-    flexibility?: Flexibility;
-    estimatedValueTier?: number;
-  }>;
-}
-
-function inferCategoryFromText(text: string): string {
-  const t = text.toLowerCase();
-  if (/\b(camera|lens|sony|canon|nikon|fuji|tripod|dslr|mirrorless)\b/.test(t)) return 'Photography';
-  if (/\b(guitar|amp|synth|turntable|vinyl|keyboard|piano|microphone|studio|acoustic)\b/.test(t))
-    return 'Music & Audio';
-  if (/\b(laptop|macbook|ipad|tablet|monitor|keyboard|mouse|gpu|ram|ddr|router|phone)\b/.test(t))
-    return 'Electronics';
-  if (/\b(couch|sofa|chair|desk|table|lamp|espresso|coffee|blender|kitchen|shelf)\b/.test(t))
-    return 'Home & Furniture';
-  if (/\b(drill|saw|wrench|makita|dewalt|milwaukee|tool|ladder)\b/.test(t)) return 'Tools & DIY';
-  if (/\b(bike|bicycle|tent|camping|backpack|kayak|ski|snowboard|fitness)\b/.test(t))
-    return 'Sports & Outdoors';
-  if (/\b(tutor|lesson|electrician|wiring|carpentry|repair|design|cleaning|moving)\b/.test(t))
-    return 'Services';
-  if (/\b(figma|ebook|pdf|course|template|software|plugin|sample pack|preset)\b/.test(t))
-    return 'Digital';
-  return 'General';
-}
-
-function parseQuickListHeuristic(text: string): {
-  assistantReply: string;
-  extractedItems: QuickListDraft[];
-  suggestedProjectName?: string;
-} {
-  const segments = text
-    .split(/\n|;|(?:\s+and also\s+)/i)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 3);
-
-  const rawChunks = segments.length > 0 ? segments : [text.trim()];
-  const extractedItems: QuickListDraft[] = [];
-
-  for (const chunk of rawChunks.slice(0, 6)) {
-    const lower = chunk.toLowerCase();
-    let intent: ItemIntent = 'offer_trade';
-    if (/\b(giving away|gift|free to good home|donating|offer_gift)\b/i.test(lower)) {
-      intent = 'offer_gift';
-    } else if (/^\s*(want|looking for|seeking|need|wtb|iso)\b/i.test(lower)) {
-      intent = 'want';
-    }
-
-    let itemKind: ItemKind = 'physical';
-    if (/\b(figma|ebook|pdf|template|software|license|sample pack|digital|preset)\b/i.test(lower)) {
-      itemKind = 'digital';
-    } else if (
-      /\b(tutoring|lessons|wiring|electrician|carpentry|repair|photography session|hours of|service)\b/i.test(
-        lower
-      )
-    ) {
-      itemKind = 'service';
-    }
-
-    let condition: ItemCondition =
-      itemKind === 'physical' ? 'good' : 'not_applicable';
-    if (itemKind === 'physical') {
-      if (/\b(brand new|sealed|unused)\b/i.test(lower)) condition = 'new';
-      else if (/\b(like new|mint|barely used)\b/i.test(lower)) condition = 'like_new';
-      else if (/\b(fair|worn|scuffed)\b/i.test(lower)) condition = 'fair';
-      else if (/\b(for parts|broken|non-working)\b/i.test(lower)) condition = 'for_parts';
-    }
-
-    let mainPart = chunk;
-    let returnPart = '';
-    const returnSplit = chunk.match(
-      /^(.*?)\s+(?:in return for|looking for|wanting|open to|for a|for an)\s+(.+)$/i
-    );
-    if (returnSplit && intent === 'offer_trade') {
-      mainPart = returnSplit[1].trim();
-      returnPart = returnSplit[2].trim();
-    }
-
-    const cleanedName = mainPart
-      .replace(/^(?:i have|offering|trading|giving away|looking for|seeking|need|want|a|an|the)\s+/i, '')
-      .trim()
-      .slice(0, 120);
-
-    const category = inferCategoryFromText(mainPart);
-    const returnWants: QuickListDraft['returnWants'] = [];
-    const desiredCategories: string[] = [];
-
-    if (returnPart && intent === 'offer_trade') {
-      const wantPieces = returnPart
-        .split(/\s*(?:,|or|\/)\s*/i)
-        .map((p) => p.replace(/^(?:a|an|some)\s+/i, '').trim())
-        .filter((p) => p.length >= 2)
-        .slice(0, 3);
-      for (const wp of wantPieces) {
-        const wCat = inferCategoryFromText(wp);
-        if (!desiredCategories.includes(wCat)) desiredCategories.push(wCat);
-        returnWants.push({
-          name: wp.charAt(0).toUpperCase() + wp.slice(1),
-          category: wCat,
-          description: `Desired in trade for ${cleanedName || mainPart}`,
-          flexibility: 'category',
-          estimatedValueTier: 3,
-        });
-      }
-    }
-
-    const deliveryMethods: DeliveryMethod[] =
-      itemKind === 'digital'
-        ? ['digital']
-        : itemKind === 'service'
-          ? ['public_meetup', 'pickup']
-          : ['public_meetup', 'pickup'];
-
-    extractedItems.push({
-      clientId: crypto.randomUUID(),
-      intent,
-      itemKind,
-      flexibility: intent === 'offer_gift' ? 'any' : 'category',
-      condition,
-      category,
-      name: cleanedName ? cleanedName.charAt(0).toUpperCase() + cleanedName.slice(1) : 'Barter Item',
-      description: chunk,
-      estimatedValueTier: /\b(pro|studio|macbook|sony|espresso|guitar|4k)\b/i.test(lower) ? 4 : 3,
-      deliveryMethods,
-      specifications: {},
-      desiredCategories,
-      desiredSummary: returnPart || undefined,
-      returnWants,
-    });
-  }
-
-  const categories = Array.from(new Set(extractedItems.map((i) => i.category)));
-  const suggestedProjectName =
-    extractedItems.length > 1
-      ? `${categories[0] ?? 'Community'} Swap Bundle`
-      : undefined;
-
-  return {
-    assistantReply:
-      extractedItems.length > 1
-        ? `I extracted ${extractedItems.length} structured listings from your note. Review the details or linked return-wants below before publishing.`
-        : `I drafted "${extractedItems[0]?.name}" (${extractedItems[0]?.category}). You can tweak its specs, category, or linked return-wants below.`,
-    extractedItems,
-    suggestedProjectName,
-  };
 }
 
 function validateAllowedByoUrl(rawUrl: string): URL | null {
@@ -1421,45 +1265,16 @@ export function createApp(ports: AppPorts) {
       const body = c.req.valid('json');
 
       if (ports.ai.isAvailable()) {
-        const aiRes = await ports.ai.completeJSON<{
-          assistantReply?: string;
-          extractedItems?: QuickListDraft[];
-          suggestedProjectName?: string;
-        }>({
+        const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
           tier: 'fast',
-          system:
-            'Extract structured BarterVerse listings from the user text. Include intent (offer_trade, offer_gift, want), itemKind (physical, service, digital), flexibility (strict, category, any), condition (new, like_new, good, fair, for_parts, not_applicable), category, name, description, estimatedValueTier (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts), deliveryMethods, desiredCategories, and returnWants.',
-          prompt: JSON.stringify({ text: body.text, history: body.history ?? [] }),
-          jsonSchema: {
-            type: 'object',
-            properties: {
-              assistantReply: { type: 'string' },
-              suggestedProjectName: { type: 'string' },
-              extractedItems: { type: 'array' },
-            },
-            required: ['assistantReply', 'extractedItems'],
-          },
+          system: QUICK_LIST_SYSTEM_PROMPT,
+          prompt: JSON.stringify({ text: body.text, history: (body.history ?? []).slice(-10) }),
+          jsonSchema: QUICK_LIST_JSON_SCHEMA,
           maxOutputTokens: 1200,
         });
-        if (aiRes && Array.isArray(aiRes.extractedItems) && aiRes.extractedItems.length > 0) {
-          return c.json({
-            assistantReply: aiRes.assistantReply ?? 'Drafted items from your prompt.',
-            extractedItems: aiRes.extractedItems.map((it) => ({
-              ...it,
-              clientId: it.clientId ?? crypto.randomUUID(),
-              flexibility: it.flexibility ?? 'category',
-              itemKind: it.itemKind ?? 'physical',
-              condition: it.condition ?? 'good',
-              deliveryMethods:
-                Array.isArray(it.deliveryMethods) && it.deliveryMethods.length > 0
-                  ? it.deliveryMethods
-                  : ['public_meetup'],
-              specifications: it.specifications ?? {},
-              desiredCategories: it.desiredCategories ?? [],
-              returnWants: it.returnWants ?? [],
-            })),
-            suggestedProjectName: aiRes.suggestedProjectName,
-          });
+        const normalized = normalizeQuickListResponse(aiRes, body.text);
+        if (normalized) {
+          return c.json(normalized);
         }
       }
 
