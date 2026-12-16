@@ -292,6 +292,10 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
     await expect(page.getByTestId('nav-quick-list-submit')).toBeVisible();
 
+    const accountBtnBox = await page.getByTestId('account-menu-button').boundingBox();
+    expect(accountBtnBox?.width ?? 999).toBeLessThanOrEqual(40);
+    expect(accountBtnBox?.height ?? 999).toBeLessThanOrEqual(40);
+
     const signedInDesktopMetrics = await page.evaluate(() => {
       const inner = document.querySelector('.bv-header-inner');
       return {
