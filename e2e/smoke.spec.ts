@@ -250,6 +250,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.locator('nav')).toHaveCount(1);
     const header = page.locator('header.bv-header');
     await expect(header).toHaveClass(/is-wide/);
+    await expect(header.locator('.bv-header-brand')).toHaveCount(0);
+    await expect(header.getByText(/BarterVerse|Zero-Vault Multi-Party Barter/i)).toHaveCount(0);
     await expect(page.getByTestId('nav-menu-button')).toBeHidden();
 
     // Top nav contains only Discover, Matches, Trades (no Projects or Quick-List)
@@ -373,7 +375,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       'page'
     );
 
-    // Also verify zero horizontal overflow on 375px when signed in + inline mobile nav controls
+    // Also verify zero horizontal overflow on 375px when signed in + inline top-bar compose pill
     await page.getByRole('button', { name: 'Sign In' }).first().click();
     await page.getByRole('button', { name: /Alice/i }).click();
     await expect(page.getByTestId('account-menu-button')).toBeVisible();
@@ -381,14 +383,9 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })
     ).toBeVisible();
     await expect(page.getByTestId('list-single-button')).toBeVisible();
-    await expect(page.getByTestId('nav-quick-list-input')).toBeHidden();
+    await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
     const signedInMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(signedInMobileOverflow).toBeLessThanOrEqual(375);
-
-    await navMenuBtn.click();
-    await expect(navList).toBeVisible();
-    await expect(navList.getByTestId('mobile-nav-quick-list-input')).toBeVisible();
-    await navMenuBtn.click();
 
     expect(pageErrors).toEqual([]);
   });
