@@ -62,29 +62,17 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: Compass,
   },
   {
-    id: 'quick-list',
-    shortLabel: 'Quick-List',
-    description: 'Extract listings from notes with AI',
-    icon: Zap,
-  },
-  {
     id: 'matches',
     shortLabel: 'Matches',
     srSuffix: ' & Cycles',
-    description: 'AI matches & 3-way barter cycles',
+    description: 'Swaps & 3-way barter loops',
     icon: Sparkles,
-  },
-  {
-    id: 'projects',
-    shortLabel: 'Projects',
-    description: 'Bundle items into multi-part goals',
-    icon: FolderKanban,
   },
   {
     id: 'trades',
     shortLabel: 'Trades',
     srSuffix: ' & Chat',
-    description: 'Swap proposals & live chat',
+    description: 'Active offers & live chat',
     icon: ArrowLeftRight,
   },
   {
@@ -146,16 +134,19 @@ export function NavShell({
   pendingTradesCount,
 }: NavShellProps) {
   const navMenuId = useId();
+  const listMenuId = useId();
   const accountMenuId = useId();
 
   const headerRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const navListRef = useRef<HTMLUListElement>(null);
+  const listPopoverRef = useRef<HTMLDivElement>(null);
   const accountPopoverRef = useRef<HTMLDivElement>(null);
   const lastWidthRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
 
   const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [listMenuOpen, setListMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -275,6 +266,26 @@ export function NavShell({
     };
   }, []);
 
+  // Sync aria-expanded for native list popover
+  useEffect(() => {
+    const pop = listPopoverRef.current;
+    if (!pop) return;
+
+    const handleToggle = (event: Event) => {
+      const toggleEvent = event as Event & { newState?: string };
+      if (typeof toggleEvent.newState === 'string') {
+        setListMenuOpen(toggleEvent.newState === 'open');
+      } else {
+        setListMenuOpen(pop.matches(':popover-open'));
+      }
+    };
+
+    pop.addEventListener('toggle', handleToggle);
+    return () => {
+      pop.removeEventListener('toggle', handleToggle);
+    };
+  }, [user?.id]);
+
   // Sync aria-expanded for native account popover
   useEffect(() => {
     const pop = accountPopoverRef.current;
@@ -315,6 +326,11 @@ export function NavShell({
   function handleMobileCreateItem() {
     hidePopoverSafe(navListRef.current as PopoverEl | null);
     onOpenCreateItem();
+  }
+
+  function handleMobileQuickList() {
+    hidePopoverSafe(navListRef.current as PopoverEl | null);
+    onSelectTab('quick-list');
   }
 
   return (
@@ -433,14 +449,24 @@ export function NavShell({
                   className="bv-nav-mobile-only mt-1.5 border-t border-[var(--border-default)] pt-2.5 px-1 space-y-2.5"
                 >
                   {user ? (
-                    <button
-                      type="button"
-                      onClick={handleMobileCreateItem}
-                      className="bv-btn bv-btn-primary w-full text-xs py-2"
-                    >
-                      <Plus className="w-4 h-4" aria-hidden="true" />
-                      <span>List New Item</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleMobileQuickList}
+                        className="bv-btn bv-btn-primary text-xs py-2 px-2.5"
+                      >
+                        <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Quick-List</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleMobileCreateItem}
+                        className="bv-btn bv-btn-secondary text-xs py-2 px-2.5"
+                      >
+                        <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>List Item</span>
+                      </button>
+                    </div>
                   ) : null}
 
                   <div className="space-y-1">
@@ -487,14 +513,97 @@ export function NavShell({
 
               {user ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={onOpenCreateItem}
-                    className="bv-btn bv-btn-primary text-xs px-2.5 sm:px-3 py-1.5"
-                  >
-                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span className="visually-hidden sm:not-sr-only">List Item</span>
-                  </button>
+                  <div className="relative inline-flex items-center">
+                    <button
+                      type="button"
+                      popoverTarget={listMenuId}
+                      popoverTargetAction="toggle"
+                      aria-controls={listMenuId}
+                      aria-expanded={listMenuOpen}
+                      data-testid="list-menu-button"
+                      className="bv-btn bv-btn-primary bv-list-trigger text-xs px-2.5 sm:px-3 py-1.5"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="visually-hidden sm:not-sr-only">List</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                          listMenuOpen ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <div
+                      id={listMenuId}
+                      ref={listPopoverRef}
+                      popover="auto"
+                      data-testid="list-menu-popover"
+                      className="bv-list-popover bv-card w-[min(90vw,19.5rem)] p-2 text-[var(--text-primary)] shadow-xl"
+                    >
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            hidePopoverSafe(listPopoverRef.current as PopoverEl | null);
+                            onSelectTab('quick-list');
+                          }}
+                          className="bv-btn bv-btn-ghost w-full justify-start text-left px-2.5 py-2.5 rounded-xl"
+                        >
+                          <span
+                            className="flex h-8 w-8 items-center justify-center rounded-lg shrink-0"
+                            style={{
+                              backgroundColor: 'var(--brand-soft)',
+                              color: 'var(--brand-soft-fg)',
+                            }}
+                            aria-hidden="true"
+                          >
+                            <Zap className="w-4 h-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                              <span>Quick-List with AI</span>
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                style={{
+                                  backgroundColor: 'var(--brand-soft)',
+                                  color: 'var(--brand-soft-fg)',
+                                }}
+                              >
+                                Fast
+                              </span>
+                            </span>
+                            <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5 leading-snug whitespace-normal">
+                              Describe what you have &amp; want — AI drafts cards
+                            </span>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            hidePopoverSafe(listPopoverRef.current as PopoverEl | null);
+                            onOpenCreateItem();
+                          }}
+                          className="bv-btn bv-btn-ghost w-full justify-start text-left px-2.5 py-2.5 rounded-xl"
+                        >
+                          <span
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] shrink-0"
+                            aria-hidden="true"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-bold text-[var(--text-primary)]">
+                              List Item
+                            </span>
+                            <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5 leading-snug whitespace-normal">
+                              Single listing form with photos &amp; meetup details
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
 
                   <div className="relative inline-flex items-center">
                     <button
@@ -632,6 +741,18 @@ export function NavShell({
                           >
                             <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                             <span>Profile &amp; Locations</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                              onSelectTab('projects');
+                            }}
+                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                          >
+                            <FolderKanban className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>My Projects</span>
                           </button>
 
                           <button

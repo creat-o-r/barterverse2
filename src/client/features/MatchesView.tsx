@@ -11,8 +11,10 @@ import {
   Gift,
   Lightbulb,
   MessageSquareText,
+  Plus,
   RefreshCw,
   Repeat,
+  SlidersHorizontal,
   Sparkles,
   X,
   Zap,
@@ -20,6 +22,7 @@ import {
 import type {
   CycleProposal,
   DismissReason,
+  ItemIntent,
   MatcherExecutionMode,
   MatchResultCard,
 } from '../../core/domain/types';
@@ -38,14 +41,16 @@ interface MatchesViewProps {
   onSuggestTestCase?: (draft: TestCaseDraft) => void;
   onOpenConnectAi: () => void;
   onRequireAuth: () => void;
+  onOpenCreateItem?: () => void;
+  onOpenQuickList?: () => void;
   onTradeCreated: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
 const DISMISS_OPTIONS: Array<{ code: DismissReason; label: string }> = [
   { code: 'wrong_specs', label: 'Wrong specs' },
-  { code: 'unfair_value', label: 'Unfair value' },
-  { code: 'bad_logistics', label: 'Bad logistics' },
+  { code: 'unfair_value', label: 'Feels uneven' },
+  { code: 'bad_logistics', label: 'Too far / logistics' },
   { code: 'not_interested', label: 'Not interested' },
 ];
 
@@ -58,6 +63,75 @@ const FALLBACK_STRATEGIES = [
   { id: 'learned_ltr@v1', label: 'Learned LTR Combiner' },
 ];
 
+function intentTag(intent: ItemIntent): string {
+  if (intent === 'offer_gift') return 'Gifting';
+  if (intent === 'want') return 'Wanted';
+  return 'Offering';
+}
+
+function getMatchQualityBadge(pct: number): { label: string; bg: string; fg: string } {
+  if (pct >= 80) {
+    return {
+      label: `Great match · ${pct}%`,
+      bg: 'var(--accent-emerald-soft)',
+      fg: 'var(--accent-emerald)',
+    };
+  }
+  if (pct >= 65) {
+    return {
+      label: `Good match · ${pct}%`,
+      bg: 'var(--brand-soft)',
+      fg: 'var(--brand-soft-fg)',
+    };
+  }
+  return {
+    label: `Possible match · ${pct}%`,
+    bg: 'var(--bg-subtle)',
+    fg: 'var(--text-secondary)',
+  };
+}
+
+function getSwapSummary(
+  queryItem: ItemDTO | undefined,
+  card: MatchResultCard
+): { isGift: boolean; giveLabel: string; getLabel: string } {
+  const cand = card.candidateItem;
+  if (card.isGiftOverride || cand.intent === 'offer_gift') {
+    return {
+      isGift: true,
+      giveLabel: 'No swap needed',
+      getLabel: cand.name,
+    };
+  }
+
+  if (!queryItem) {
+    return {
+      isGift: false,
+      giveLabel: 'Your listing',
+      getLabel: cand.name,
+    };
+  }
+
+  if (queryItem.intent === 'want') {
+    return {
+      isGift: false,
+      giveLabel: card.reciprocalItem ? card.reciprocalItem.name : `Your offer for ${queryItem.name}`,
+      getLabel: cand.name,
+    };
+  }
+
+  return {
+    isGift: false,
+    giveLabel: queryItem.name,
+    getLabel:
+      cand.intent === 'want'
+        ? card.reciprocalItem
+          ? card.reciprocalItem.name
+          : `Swap for their want: ${cand.name}`
+        : cand.name,
+  };
+}
+
 export function MatchesView({
   user,
   initialItemId,
@@ -66,6 +140,8 @@ export function MatchesView({
   onSuggestTestCase,
   onOpenConnectAi,
   onRequireAuth,
+  onOpenCreateItem,
+  onOpenQuickList,
   onTradeCreated,
   onNotify,
 }: MatchesViewProps) {
@@ -76,6 +152,7 @@ export function MatchesView({
   const [compareStrategyId, setCompareStrategyId] = useState<string>('det_fts_rules@v1');
   const [mode, setMode] = useState<MatcherExecutionMode>('single');
   const [activeSubTab, setActiveSubTab] = useState<'direct' | 'cycles'>('direct');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [overrideCards, setOverrideCards] = useState<MatchResultCard[] | null>(null);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
@@ -132,16 +209,16 @@ export function MatchesView({
   if (!user) {
     return (
       <section className="bv-card p-8 text-center space-y-3">
-        <Sparkles className="w-8 h-8 text-[var(--brand-primary)] mx-auto" />
+        <Sparkles className="w-8 h-8 text-[var(--brand-primary)] mx-auto" aria-hidden="true" />
         <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
-          Sign in to explore AI Matches &amp; 3-Way Cycles
+          Sign in to see your matches
         </h1>
         <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-          Select one of your available offers or wants to run instant hybrid scoring, BYO-AI deep
-          audits, strategy comparisons, and zero-drift 3-way trade cycles.
+          Pick any of your listings to discover direct swaps, free gifts, and 3-person trade loops
+          near you.
         </p>
         <button type="button" onClick={onRequireAuth} className="bv-btn bv-btn-primary">
-          Sign In / Quick-Login
+          Sign In
         </button>
       </section>
     );
@@ -167,16 +244,16 @@ export function MatchesView({
         setOverrideCards(reranked);
         onNotify(
           'success',
-          `BYO-AI Deep Match complete (${byoConnection.label})`,
-          'Saved personal overrides to user_match_overrides.'
+          `AI Deep Match complete (${byoConnection.label})`,
+          'Matches re-ranked with your personal AI.'
         );
       } else {
         const res = await api.rerankMatches(queryItem.id, 'frontier_bundle@v1');
         setOverrideCards(res.matches);
         onNotify(
           'success',
-          'Server Frontier Deep Match complete',
-          `Re-scored top candidates with frontier_bundle@v1`
+          'AI Deep Match complete',
+          'Top matches audited for fit and fairness.'
         );
       }
     } catch (err) {
@@ -189,7 +266,7 @@ export function MatchesView({
   async function handleExplain(card: MatchResultCard) {
     if (!queryItem) return;
     const cid = card.candidateItem.id;
-    if (expandedCardId === cid && rationales[cid]) {
+    if (expandedCardId === cid) {
       setExpandedCardId(null);
       return;
     }
@@ -239,7 +316,7 @@ export function MatchesView({
         // Non-blocking telemetry
       }
     }
-    onNotify('info', 'Feedback recorded', `Dismissed (${reasonCode.replace('_', ' ')})`);
+    onNotify('info', 'Match hidden', 'Thanks — future matches will adapt.');
   }
 
   async function handleProposeSwap(card: MatchResultCard) {
@@ -268,7 +345,6 @@ export function MatchesView({
           itemId: cand.id,
         });
       } else if (queryItem.intent === 'want') {
-        // User A wants Candidate (offered by B). If reciprocalItem exists, A gives reciprocalItem -> B
         legs.push({
           fromUserId: cand.ownerId,
           toUserId: user.id,
@@ -283,7 +359,6 @@ export function MatchesView({
           });
         }
       } else {
-        // User A offers queryItem -> B; B gives cand (if offer) or reciprocalItem -> A
         legs.push({
           fromUserId: user.id,
           toUserId: cand.ownerId,
@@ -310,7 +385,7 @@ export function MatchesView({
         legs,
       });
 
-      onNotify('success', 'Swap proposed!', 'Opening Trades & Chat room.');
+      onNotify('success', 'Swap proposed!', 'Opening live trade room.');
       onTradeCreated();
     } catch (err) {
       onNotify('error', 'Could not propose swap', err instanceof Error ? err.message : undefined);
@@ -323,7 +398,7 @@ export function MatchesView({
     setProposingKey(cycle.cycleId);
     try {
       await api.createTrade({
-        title: `3-Way Cycle: ${cycle.hops.map((h) => h.item.name).join(' → ')}`,
+        title: `3-Way Swap: ${cycle.hops.map((h) => h.item.name).join(' → ')}`,
         notes: `Combined cycle probability ${(cycle.combinedProbability * 100).toFixed(0)}%`,
         cycleDepth: cycle.depth,
         legs: cycle.hops.map((hop) => ({
@@ -335,8 +410,8 @@ export function MatchesView({
       });
       onNotify(
         'success',
-        '3-Way Cycle proposed!',
-        'Items remain available until all 3 participants accept.'
+        '3-Way Swap proposed!',
+        'Items stay available until all 3 people accept.'
       );
       onTradeCreated();
     } catch (err) {
@@ -346,177 +421,249 @@ export function MatchesView({
     }
   }
 
+  const advancedVisible = showAdvanced || qaMode;
+
   return (
     <section className="space-y-5">
-      {/* Control Bar */}
+      {/* Header & Simple Controls */}
       <div className="bv-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
-              Match Explorer &amp; 3-Way Cycles
+              Matches &amp; 3-Way Swaps
             </h1>
             <p className="text-xs text-[var(--text-secondary)]">
-              Instant &lt;20ms calibrated matches with progressive AI Deep Match, interleaving, and
-              multi-party cycles.
+              Pick one of your listings to see direct swaps and 3-person trade loops.
             </p>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenConnectAi}
-              className="bv-btn bv-btn-secondary text-xs"
-            >
-              <Brain className="w-3.5 h-3.5" />
-              <span>{byoConnection ? `BYO-AI: ${byoConnection.label}` : 'Use Your AI'}</span>
-            </button>
             <button
               type="button"
               disabled={deepMatching || !queryItem || visibleMatches.length === 0}
               onClick={handleDeepMatch}
               className="bv-btn bv-btn-primary text-xs"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
                 {deepMatching
                   ? 'Auditing…'
                   : byoConnection
-                    ? '✨ AI Deep Match (BYO-AI)'
-                    : '✨ AI Deep Match'}
+                    ? 'AI Deep Match (BYO-AI)'
+                    : 'AI Deep Match'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void matchesQuery.refetch()}
+              disabled={!effectiveItemId || matchesQuery.isFetching}
+              className="bv-btn bv-btn-secondary text-xs"
+              aria-label="Refresh matches"
+              title="Refresh matches"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${matchesQuery.isFetching ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={advancedVisible}
+              onClick={() => setShowAdvanced((s) => !s)}
+              className={`bv-btn text-xs ${
+                advancedVisible ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]' : 'bv-btn-ghost'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Advanced</span>
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div>
-            <label htmlFor="match-item-select" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-              Your Listing
+        {/* Primary listing selector */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="flex-1 max-w-xl">
+            <label
+              htmlFor="match-item-select"
+              className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+            >
+              Find matches for
             </label>
             <select
               id="match-item-select"
               value={effectiveItemId}
               onChange={(e) => setSelectedItemId(e.target.value)}
-              className="bv-select text-xs"
+              className="bv-select text-xs font-medium"
             >
               {myItems.length === 0 ? (
-                <option value="">Create an available listing first</option>
+                <option value="">No active listings yet</option>
               ) : (
                 myItems.map((item) => (
                   <option key={item.id} value={item.id}>
-                    [{item.intent.replace('_', ' ')}] {item.name}
+                    {intentTag(item.intent)} · {item.name}
                   </option>
                 ))
               )}
             </select>
           </div>
 
-          <div>
-            <label htmlFor="match-strategy-select" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-              Matcher Strategy
-            </label>
-            <select
-              id="match-strategy-select"
-              value={strategyId}
-              onChange={(e) => setStrategyId(e.target.value)}
-              className="bv-select text-xs"
+          {/* Clean segmented sub-tabs */}
+          <div className="inline-flex items-center rounded-xl bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)] self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('direct')}
+              className={`bv-btn text-xs py-1.5 px-3 ${
+                activeSubTab === 'direct'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'bv-btn-ghost'
+              }`}
             >
-              {strategies.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label} ({s.id})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="match-mode-select" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-              Execution Mode
-            </label>
-            <select
-              id="match-mode-select"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as MatcherExecutionMode)}
-              className="bv-select text-xs"
+              <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Direct Swaps ({visibleMatches.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('cycles')}
+              className={`bv-btn text-xs py-1.5 px-3 ${
+                activeSubTab === 'cycles'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'bv-btn-ghost'
+              }`}
             >
-              <option value="single">Single Strategy</option>
-              <option value="interleave">Team-Draft Interleaved</option>
-              <option value="compare">Side-by-Side Compare</option>
-            </select>
+              <Repeat className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>3-Way Loops ({cycles.length})</span>
+            </button>
           </div>
+        </div>
 
-          {mode === 'compare' ? (
-            <div>
-              <label htmlFor="compare-strategy-select" className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-                Compare Against
-              </label>
-              <select
-                id="compare-strategy-select"
-                value={compareStrategyId}
-                onChange={(e) => setCompareStrategyId(e.target.value)}
-                className="bv-select text-xs"
-              >
-                {strategies
-                  .filter((s) => s.id !== 'auto')
-                  .map((s) => (
+        {/* Collapsible Advanced Matcher Options */}
+        {advancedVisible ? (
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label
+                  htmlFor="match-strategy-select"
+                  className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+                >
+                  Matcher Strategy
+                </label>
+                <select
+                  id="match-strategy-select"
+                  value={strategyId}
+                  onChange={(e) => setStrategyId(e.target.value)}
+                  className="bv-select text-xs"
+                >
+                  {strategies.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.label}
+                      {s.label} ({s.id})
                     </option>
                   ))}
-              </select>
-            </div>
-          ) : (
-            <div className="flex items-end">
-              <button
-                type="button"
-                onClick={() => void matchesQuery.refetch()}
-                disabled={!effectiveItemId || matchesQuery.isFetching}
-                className="bv-btn bv-btn-secondary w-full text-xs"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${matchesQuery.isFetching ? 'animate-spin' : ''}`} />
-                <span>Refresh Matches</span>
-              </button>
-            </div>
-          )}
-        </div>
+                </select>
+              </div>
 
-        {/* Sub-tabs: Direct & Reciprocal vs 3-Way Cycles */}
-        <div className="flex items-center gap-2 border-t border-[var(--border-default)] pt-3">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('direct')}
-            className={`bv-btn text-xs py-1.5 px-3 ${
-              activeSubTab === 'direct'
-                ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
-                : 'bv-btn-secondary'
-            }`}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>Direct &amp; 2-Way Matches ({visibleMatches.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('cycles')}
-            className={`bv-btn text-xs py-1.5 px-3 ${
-              activeSubTab === 'cycles'
-                ? 'bg-[var(--accent-indigo)] text-white'
-                : 'bv-btn-secondary'
-            }`}
-          >
-            <Repeat className="w-3.5 h-3.5" />
-            <span>3-Way Cycles ({cycles.length})</span>
-          </button>
-          {typeof matchesQuery.data?.latencyMs === 'number' ? (
-            <span className="ml-auto text-[11px] font-mono text-[var(--text-muted)]">
-              {matchesQuery.data.latencyMs} ms · {matchesQuery.data.strategyId}
-            </span>
-          ) : null}
-        </div>
+              <div>
+                <label
+                  htmlFor="match-mode-select"
+                  className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+                >
+                  Execution Mode
+                </label>
+                <select
+                  id="match-mode-select"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as MatcherExecutionMode)}
+                  className="bv-select text-xs"
+                >
+                  <option value="single">Single Strategy</option>
+                  <option value="interleave">Team-Draft Interleaved</option>
+                  <option value="compare">Side-by-Side Compare</option>
+                </select>
+              </div>
+
+              {mode === 'compare' ? (
+                <div>
+                  <label
+                    htmlFor="compare-strategy-select"
+                    className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+                  >
+                    Compare Against
+                  </label>
+                  <select
+                    id="compare-strategy-select"
+                    value={compareStrategyId}
+                    onChange={(e) => setCompareStrategyId(e.target.value)}
+                    className="bv-select text-xs"
+                  >
+                    {strategies
+                      .filter((s) => s.id !== 'auto')
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              ) : null}
+
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={onOpenConnectAi}
+                  className="bv-btn bv-btn-secondary w-full text-xs"
+                >
+                  <Brain className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{byoConnection ? `BYO-AI: ${byoConnection.label}` : 'Use Your AI'}</span>
+                </button>
+              </div>
+            </div>
+
+            {typeof matchesQuery.data?.latencyMs === 'number' ? (
+              <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                Scored in {matchesQuery.data.latencyMs} ms · {matchesQuery.data.strategyId}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {/* Results */}
       {!effectiveItemId ? (
-        <div className="bv-card p-8 text-center text-xs text-[var(--text-muted)]">
-          Publish an available offer, gift, or want listing first to run the MatcherRegistry.
+        <div className="bv-card p-8 text-center space-y-3">
+          <Sparkles className="w-7 h-7 text-[var(--brand-primary)] mx-auto" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[var(--text-primary)]">
+              Create a listing to see your matches
+            </p>
+            <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+              Post what you have to offer or what you&apos;re looking for, and we&apos;ll find
+              direct swaps and 3-way trade loops automatically.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onOpenQuickList ? (
+              <button
+                type="button"
+                onClick={onOpenQuickList}
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Quick-List with AI</span>
+              </button>
+            ) : null}
+            {onOpenCreateItem ? (
+              <button
+                type="button"
+                onClick={onOpenCreateItem}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>List an Item</span>
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : matchesQuery.isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -526,8 +673,14 @@ export function MatchesView({
         </div>
       ) : activeSubTab === 'direct' ? (
         visibleMatches.length === 0 ? (
-          <div className="bv-card p-8 text-center text-xs text-[var(--text-muted)]">
-            No eligible matches cleared Stage 1/2/3 filters for your minimum score threshold.
+          <div className="bv-card p-8 text-center space-y-2">
+            <p className="text-sm font-bold text-[var(--text-primary)]">
+              No direct swaps found for this listing yet
+            </p>
+            <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+              Check the 3-Way Loops tab, try another listing above, or add more detail to what
+              you&apos;d take in return.
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -536,13 +689,32 @@ export function MatchesView({
               const isExpanded = expandedCardId === cand.id;
               const explainData = rationales[cand.id];
               const pct = Math.round(card.finalScore * 100);
+              const quality = getMatchQualityBadge(pct);
+              const swap = getSwapSummary(queryItem, card);
 
               return (
-                <article key={cand.id} className="bv-card p-4 space-y-3.5 flex flex-col justify-between">
+                <article
+                  key={cand.id}
+                  className="bv-card p-4 sm:p-5 space-y-3.5 flex flex-col justify-between"
+                >
                   <div className="space-y-3">
-                    {/* Badges & Score */}
+                    {/* Top Row: Match quality + status pills + dismiss */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+                          style={{ backgroundColor: quality.bg, color: quality.fg }}
+                        >
+                          {quality.label}
+                        </span>
+
+                        {card.isTwoWayReciprocal ? (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold bg-[var(--bg-subtle)] text-[var(--brand-primary)]">
+                            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                            <span>Mutual Match</span>
+                          </span>
+                        ) : null}
+
                         {card.badge === 'byo_ai' ? (
                           <span
                             className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
@@ -551,7 +723,8 @@ export function MatchesView({
                               color: 'var(--accent-indigo)',
                             }}
                           >
-                            <Brain className="w-3 h-3" /> 🧠 BYO-AI
+                            <Brain className="w-3 h-3" aria-hidden="true" />
+                            <span>BYO-AI</span>
                           </span>
                         ) : card.badge === 'ai_verified' ? (
                           <span
@@ -561,56 +734,30 @@ export function MatchesView({
                               color: 'var(--brand-soft-fg)',
                             }}
                           >
-                            <Sparkles className="w-3 h-3" /> ✨ AI-Verified
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-                            <Zap className="w-3 h-3 text-[var(--accent-amber)]" /> ⚡ Instant
-                          </span>
-                        )}
-
-                        {card.isGiftOverride ? (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
-                            style={{
-                              backgroundColor: 'var(--accent-emerald-soft)',
-                              color: 'var(--accent-emerald)',
-                            }}
-                          >
-                            <Gift className="w-3 h-3" /> Gift Boost
-                          </span>
-                        ) : null}
-
-                        {card.isTwoWayReciprocal ? (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold bg-[var(--bg-subtle)] text-[var(--brand-primary)]">
-                            <ArrowLeftRight className="w-3 h-3" /> 2-Way Reciprocal
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>AI-Verified</span>
                           </span>
                         ) : null}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-lg font-extrabold tabular-nums text-[var(--brand-primary)]">
-                          {pct}%
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDismissMenuFor((cur) => (cur === cand.id ? null : cand.id))
-                          }
-                          aria-label={`Dismiss ${cand.name}`}
-                          className="bv-btn bv-btn-ghost p-1 rounded-lg"
-                          title="Dismiss with feedback"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDismissMenuFor((cur) => (cur === cand.id ? null : cand.id))
+                        }
+                        aria-label={`Hide ${cand.name}`}
+                        className="bv-btn bv-btn-ghost p-1 rounded-lg shrink-0"
+                        title="Hide this match"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
                     </div>
 
-                    {/* 1-tap Diagnostic Dismiss pills */}
+                    {/* Friendly Dismiss Prompt */}
                     {dismissMenuFor === cand.id ? (
                       <div className="rounded-xl p-2.5 bg-[var(--bg-subtle)] space-y-1.5">
                         <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                          Why dismiss? (trains Loop B/C fitter)
+                          Hide this match — why isn&apos;t it a fit?
                         </p>
                         <div className="flex flex-wrap gap-1.5">
                           {DISMISS_OPTIONS.map((opt) => (
@@ -627,13 +774,51 @@ export function MatchesView({
                       </div>
                     ) : null}
 
-                    {/* Item summary */}
+                    {/* Visual Swap Summary Box */}
+                    {swap.isGift ? (
+                      <div
+                        className="rounded-xl p-3 flex items-center gap-2.5 text-xs"
+                        style={{
+                          backgroundColor: 'var(--accent-emerald-soft)',
+                          color: 'var(--accent-emerald)',
+                        }}
+                      >
+                        <Gift className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <span className="font-bold">Free Gift</span>
+                          <span className="text-[var(--text-primary)] ml-1.5">
+                            — Claim from {cand.ownerName} with no swap needed
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="min-w-0">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                            You give
+                          </span>
+                          <span className="block text-xs font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                            {swap.giveLabel}
+                          </span>
+                        </div>
+                        <div className="min-w-0 sm:border-l sm:border-[var(--border-default)] sm:pl-3">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--brand-primary)]">
+                            You get
+                          </span>
+                          <span className="block text-xs font-bold text-[var(--text-primary)] truncate mt-0.5">
+                            {swap.getLabel}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Candidate Item Details */}
                     <div>
                       <h2 className="text-base font-bold text-[var(--text-primary)]">{cand.name}</h2>
                       <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">
                         {cand.description}
                       </p>
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] text-[var(--text-muted)]">
+                      <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
                         <span className="font-semibold text-[var(--text-primary)]">
                           {cand.ownerName}
                         </span>
@@ -643,86 +828,80 @@ export function MatchesView({
                           compact
                         />
                         {typeof cand.distanceKm === 'number' ? (
-                          <span>· {cand.distanceKm.toFixed(1)} km</span>
+                          <span>· {cand.distanceKm.toFixed(1)} km away</span>
                         ) : null}
                       </div>
                     </div>
 
-                    {/* Decomposed Signals */}
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1">
-                      <ScoreBar label="Fulfillment" value={card.signals.p_fulfill} tone="brand" />
-                      <ScoreBar label="Fairness" value={card.signals.p_fairness} tone="emerald" />
-                      <ScoreBar label="Logistics" value={card.signals.p_logistics} tone="indigo" />
-                      <ScoreBar label="Synergy" value={card.signals.p_synergy} tone="amber" />
-                    </div>
-
-                    {/* Compare mode side-by-side */}
-                    {card.compareSignals ? (
-                      <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-2.5 text-xs flex items-center justify-between">
-                        <span className="text-[var(--text-secondary)]">
-                          Compare ({card.compareSignals.strategyId}):
-                        </span>
-                        <span className="font-bold tabular-nums text-[var(--text-primary)]">
-                          {Math.round(card.compareSignals.finalScore * 100)}% (Fulfill{' '}
-                          {Math.round(card.compareSignals.signals.p_fulfill * 100)}%, Fair{' '}
-                          {Math.round(card.compareSignals.signals.p_fairness * 100)}%)
-                        </span>
-                      </div>
-                    ) : null}
-
-                    {/* Reciprocal item */}
-                    {card.reciprocalItem ? (
-                      <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-xs">
-                        <span className="text-[var(--text-muted)]">Reciprocal match: </span>
-                        <strong className="text-[var(--text-primary)]">
-                          {card.reciprocalItem.name}
-                        </strong>
-                      </div>
-                    ) : null}
-
                     {/* Dealbreakers */}
                     {card.signals.dealbreakers.length > 0 ? (
                       <div
-                        className="rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+                        className="rounded-xl px-3 py-2 text-xs flex items-start gap-2"
                         style={{
                           backgroundColor: 'var(--accent-amber-soft)',
                           color: 'var(--accent-amber)',
                         }}
                       >
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                         <div>
-                          <span className="font-bold">⚠️ Dealbreaker: </span>
+                          <span className="font-bold">Heads up: </span>
                           <span>{card.signals.dealbreakers.join('; ')}</span>
                         </div>
                       </div>
                     ) : null}
 
-                    {/* Bundle Adjustment */}
+                    {/* Bundle Suggestion */}
                     {card.signals.bundleAdjustment ? (
                       <div
-                        className="rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+                        className="rounded-xl px-3 py-2 text-xs flex items-start gap-2"
                         style={{
                           backgroundColor: 'var(--accent-indigo-soft)',
                           color: 'var(--accent-indigo)',
                         }}
                       >
-                        <Lightbulb className="w-4 h-4 shrink-0 mt-0.5" />
+                        <Lightbulb className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                         <div>
-                          <span className="font-bold">💡 Bundle Adjustment: </span>
+                          <span className="font-bold">Suggestion: </span>
                           <span>{card.signals.bundleAdjustment.note}</span>
                         </div>
                       </div>
                     ) : null}
 
-                    {/* Explain Drawer */}
+                    {/* Expandable "Why this match?" Drawer */}
                     {isExpanded ? (
-                      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 text-xs space-y-1.5">
+                      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3.5 text-xs space-y-3">
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                          <ScoreBar label="Match fit" value={card.signals.p_fulfill} tone="brand" />
+                          <ScoreBar label="Fairness" value={card.signals.p_fairness} tone="emerald" />
+                          <ScoreBar
+                            label="Meetup & logistics"
+                            value={card.signals.p_logistics}
+                            tone="indigo"
+                          />
+                          <ScoreBar label="Bonus synergy" value={card.signals.p_synergy} tone="amber" />
+                        </div>
+
+                        {card.compareSignals ? (
+                          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] flex items-center justify-between">
+                            <span className="text-[var(--text-secondary)]">
+                              Compare ({card.compareSignals.strategyId}):
+                            </span>
+                            <span className="font-bold tabular-nums text-[var(--text-primary)]">
+                              {Math.round(card.compareSignals.finalScore * 100)}% (Fit{' '}
+                              {Math.round(card.compareSignals.signals.p_fulfill * 100)}%, Fair{' '}
+                              {Math.round(card.compareSignals.signals.p_fairness * 100)}%)
+                            </span>
+                          </div>
+                        ) : null}
+
                         {loadingExplainId === cand.id ? (
-                          <p className="text-[var(--text-muted)]">Generating match rationale…</p>
+                          <p className="text-[var(--text-muted)]">Generating match explanation…</p>
                         ) : (
-                          <>
+                          <div className="space-y-1.5 border-t border-[var(--border-default)] pt-2">
                             <p className="text-[var(--text-primary)] leading-relaxed">
-                              {explainData?.text || card.signals.rationale || 'Score reflects spec, swap fairness, and logistics compatibility.'}
+                              {explainData?.text ||
+                                card.signals.rationale ||
+                                'Score reflects item fit, swap fairness, and meetup compatibility.'}
                             </p>
                             {explainData?.tips.length ? (
                               <ul className="list-disc pl-4 text-[var(--text-secondary)] space-y-0.5">
@@ -731,7 +910,7 @@ export function MatchesView({
                                 ))}
                               </ul>
                             ) : null}
-                          </>
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -739,7 +918,7 @@ export function MatchesView({
                     {qaMode ? (
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] pt-1">
                         <span className="font-mono truncate">
-                          {card.strategyId} · {Math.round(card.finalScore * 100)}%
+                          {card.strategyId} · {pct}%
                           {typeof matchesQuery.data?.latencyMs === 'number'
                             ? ` · ${matchesQuery.data.latencyMs}ms`
                             : ''}
@@ -757,12 +936,12 @@ export function MatchesView({
                                     : 'should_match',
                                 strategyId: card.strategyId,
                                 observedScore: card.finalScore,
-                                notes: `Observed ${Math.round(card.finalScore * 100)}% via ${card.strategyId}`,
+                                notes: `Observed ${pct}% via ${card.strategyId}`,
                               })
                             }
                             className="bv-btn bv-btn-ghost px-2 py-0.5 text-[11px] text-[var(--brand-primary)]"
                           >
-                            <FlaskConical className="w-3 h-3" />
+                            <FlaskConical className="w-3 h-3" aria-hidden="true" />
                             <span>Suggest test</span>
                           </button>
                         ) : null}
@@ -771,18 +950,19 @@ export function MatchesView({
                   </div>
 
                   {/* Card Footer */}
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)]">
+                  <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-default)]">
                     <button
                       type="button"
+                      aria-expanded={isExpanded}
                       onClick={() => void handleExplain(card)}
-                      className="bv-btn bv-btn-secondary text-xs py-1.5"
+                      className="bv-btn bv-btn-ghost text-xs py-1.5 px-2.5"
                     >
-                      <MessageSquareText className="w-3.5 h-3.5" />
-                      <span>Explain Rationale</span>
+                      <MessageSquareText className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Why this match?</span>
                       {isExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
+                        <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
+                        <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
                     </button>
 
@@ -790,9 +970,9 @@ export function MatchesView({
                       type="button"
                       disabled={proposingKey === cand.id}
                       onClick={() => void handleProposeSwap(card)}
-                      className="bv-btn bv-btn-primary text-xs py-1.5"
+                      className="bv-btn bv-btn-primary text-xs py-1.5 px-3.5"
                     >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>
                         {proposingKey === cand.id
                           ? 'Sending…'
@@ -808,83 +988,122 @@ export function MatchesView({
           </div>
         )
       ) : cycles.length === 0 ? (
-        <div className="bv-card p-8 text-center text-xs text-[var(--text-muted)] space-y-1">
-          <p className="font-bold text-sm text-[var(--text-primary)]">No 3-Way Cycles found yet</p>
-          <p>
-            Ensure <code>openToThirdParty</code> is enabled in your Profile and add linked
-            return-wants on your offers to close A → B → C → A loops.
+        <div className="bv-card p-8 text-center text-xs text-[var(--text-muted)] space-y-1.5">
+          <p className="font-bold text-sm text-[var(--text-primary)]">No 3-way loops found yet</p>
+          <p className="max-w-md mx-auto">
+            Make sure &ldquo;Open to 3-way swaps&rdquo; is enabled in your Profile and add what
+            you want in return on your listings so we can connect 3-person chains.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {cycles.map((cycle) => (
-            <article key={cycle.cycleId} className="bv-card p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold"
-                    style={{
-                      backgroundColor: 'var(--accent-indigo-soft)',
-                      color: 'var(--accent-indigo)',
-                    }}
+          {cycles.map((cycle) => {
+            const myOutHop = cycle.hops.find((h) => h.fromUserId === user.id);
+            const myInHop = cycle.hops.find((h) => h.toUserId === user.id);
+            const matchPct = Math.round(cycle.combinedProbability * 100);
+            const fairPct = Math.round(cycle.minHopFairness * 100);
+
+            return (
+              <article key={cycle.cycleId} className="bv-card p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold"
+                      style={{
+                        backgroundColor: 'var(--accent-indigo-soft)',
+                        color: 'var(--accent-indigo)',
+                      }}
+                    >
+                      <Repeat className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{cycle.depth}-Person Loop</span>
+                    </span>
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      <strong className="text-[var(--text-primary)]">{matchPct}% match</strong> ·{' '}
+                      <strong className="text-[var(--accent-emerald)]">{fairPct}% fair</strong> for
+                      all {cycle.depth}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={proposingKey === cycle.cycleId}
+                    onClick={() => void handleProposeCycle(cycle)}
+                    className="bv-btn bv-btn-primary text-xs"
                   >
-                    <Repeat className="w-3.5 h-3.5" />
-                    {cycle.depth}-Way Cycle
-                  </span>
-                  <span className="text-xs text-[var(--text-secondary)]">
-                    Combined Prob:{' '}
-                    <strong className="text-[var(--text-primary)]">
-                      {Math.round(cycle.combinedProbability * 100)}%
-                    </strong>{' '}
-                    · Min Hop Fairness:{' '}
-                    <strong className="text-[var(--accent-emerald)]">
-                      {Math.round(cycle.minHopFairness * 100)}%
-                    </strong>
-                  </span>
+                    <Repeat className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {proposingKey === cycle.cycleId ? 'Proposing…' : 'Propose 3-Way Swap'}
+                    </span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={proposingKey === cycle.cycleId}
-                  onClick={() => void handleProposeCycle(cycle)}
-                  className="bv-btn bv-btn-primary text-xs"
-                >
-                  <Repeat className="w-3.5 h-3.5" />
-                  <span>
-                    {proposingKey === cycle.cycleId ? 'Proposing…' : 'Propose 3-Way Cycle'}
-                  </span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {cycle.hops.map((hop, idx) => (
-                  <div
-                    key={`${cycle.cycleId}-${idx}`}
-                    className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
-                      <span className="truncate">{hop.fromUserName}</span>
-                      <ArrowRight className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                      <span className="truncate">{hop.toUserName}</span>
-                    </div>
-                    <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
-                      Gives: {hop.item.name}
-                    </p>
-                    {hop.wantItem ? (
-                      <p className="text-[11px] text-[var(--text-muted)] truncate">
-                        Satisfies: {hop.wantItem.name}
-                      </p>
+                {myOutHop || myInHop ? (
+                  <div className="rounded-xl border border-[var(--brand-primary)]/30 bg-[var(--brand-soft)]/35 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {myOutHop ? (
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                          You give → {myOutHop.toUserName}
+                        </span>
+                        <span className="block font-bold text-[var(--text-primary)] truncate mt-0.5">
+                          {myOutHop.item.name}
+                        </span>
+                      </div>
                     ) : null}
-                    <div className="grid grid-cols-3 gap-1 text-[10px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-default)]">
-                      <span>Fulfill {Math.round(hop.pFulfill * 100)}%</span>
-                      <span>Fair {Math.round(hop.pFairness * 100)}%</span>
-                      <span>Log {Math.round(hop.pLogistics * 100)}%</span>
-                    </div>
+                    {myInHop ? (
+                      <div className="min-w-0 sm:border-l sm:border-[var(--border-default)] sm:pl-3">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--brand-primary)]">
+                          You get ← {myInHop.fromUserName}
+                        </span>
+                        <span className="block font-bold text-[var(--text-primary)] truncate mt-0.5">
+                          {myInHop.item.name}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
-                ))}
-              </div>
-            </article>
-          ))}
+                ) : null}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {cycle.hops.map((hop, idx) => {
+                    const isFromMe = hop.fromUserId === user.id;
+                    const isToMe = hop.toUserId === user.id;
+                    return (
+                      <div
+                        key={`${cycle.cycleId}-${idx}`}
+                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-bold text-[var(--text-muted)]">
+                          <span>Step {idx + 1}</span>
+                          <span>{Math.round(hop.pFairness * 100)}% fair</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                          <span className={`truncate ${isFromMe ? 'text-[var(--brand-primary)]' : ''}`}>
+                            {hop.fromUserName}
+                            {isFromMe ? ' (You)' : ''}
+                          </span>
+                          <ArrowRight
+                            className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className={`truncate ${isToMe ? 'text-[var(--brand-primary)]' : ''}`}>
+                            {hop.toUserName}
+                            {isToMe ? ' (You)' : ''}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
+                          {hop.item.name}
+                        </p>
+                        {hop.wantItem ? (
+                          <p className="text-[11px] text-[var(--text-muted)] truncate">
+                            Matches want: {hop.wantItem.name}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </section>

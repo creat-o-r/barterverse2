@@ -207,6 +207,7 @@ export function App() {
             user={user}
             byoConnection={byoConnection}
             onRequireAuth={() => setAuthOpen(true)}
+            onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
             onCommitted={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
               void qc.invalidateQueries({ queryKey: ['projects'] });
@@ -229,6 +230,8 @@ export function App() {
             }}
             onOpenConnectAi={() => setConnectAiOpen(true)}
             onRequireAuth={() => setAuthOpen(true)}
+            onOpenCreateItem={() => (user ? setCreateItemOpen(true) : setAuthOpen(true))}
+            onOpenQuickList={() => setActiveTab('quick-list')}
             onTradeCreated={() => {
               void qc.invalidateQueries({ queryKey: ['trades'] });
               setActiveTab('trades');
@@ -284,6 +287,10 @@ export function App() {
         onCreated={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
           void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
+        }}
+        onSwitchToQuickList={() => {
+          setCreateItemOpen(false);
+          setActiveTab('quick-list');
         }}
         onNotify={notify}
       />
