@@ -162,6 +162,54 @@ async function tryGitShortSha(ref) {
   }
 }
 
+async function enrichWorktree(wt, currentCwdResolved) {
+  const wtResolved = path.resolve(wt.path);
+  const isCurrent =
+    process.platform === 'win32'
+      ? wtResolved.toLowerCase() === currentCwdResolved.toLowerCase()
+      : wtResolved === currentCwdResolved;
+
+  if (wt.bare || !existsSync(wt.path)) {
+    return {
+      ...wt,
+      isCurrent,
+      uncommittedCount: 0,
+      uncommittedFiles: [],
+      aheadOfMain: null,
+      behindMain: null,
+      statusError: wt.bare ? null : 'Path not found',
+    };
+  }
+
+  const [statusRes, revRes] = await Promise.all([
+    runCmd('git', ['-C', wt.path, 'status', '--porcelain'])
+      .then((out) => ({ ok: true, files: parseUncommittedFiles(out), error: null }))
+      .catch((err) => ({
+        ok: false,
+        files: [],
+        error: err instanceof Error ? err.message : String(err),
+      })),
+    runCmd('git', ['-C', wt.path, 'rev-list', '--left-right', '--count', 'origin/main...HEAD'])
+      .then((out) => {
+        const parts = out.trim().split(/\s+/);
+        const behind = Number(parts[0]);
+        const ahead = Number(parts[1]);
+        return Number.isFinite(behind) && Number.isFinite(ahead) ? { behind, ahead } : null;
+      })
+      .catch(() => null),
+  ]);
+
+  return {
+    ...wt,
+    isCurrent,
+    uncommittedCount: statusRes.files.length,
+    uncommittedFiles: statusRes.files,
+    aheadOfMain: revRes?.ahead ?? null,
+    behindMain: revRes?.behind ?? null,
+    statusError: statusRes.error,
+  };
+}
+
 async function fetchLocalGitInfo() {
   try {
     const [headBranchRaw, statusRaw, branchesRaw, worktreesRaw, originMainSha, localMainSha] =
@@ -179,17 +227,52 @@ async function fetchLocalGitInfo() {
       currentBranch = `(detached ${(await runCmd('git', ['rev-parse', '--short', 'HEAD'])).trim()})`;
     }
 
+    const cwdResolved = path.resolve(process.cwd());
     const uncommittedFiles = parseUncommittedFiles(statusRaw);
+    const parsedWorktrees = parseWorktrees(worktreesRaw);
+    const worktrees = await Promise.all(
+      parsedWorktrees.map((wt) => enrichWorktree(wt, cwdResolved))
+    );
+
+    const allUncommittedFiles =
+      worktrees.length > 0
+        ? worktrees.flatMap((wt) => {
+            const label = wt.branch ?? (wt.detached ? 'detached' : 'unknown');
+            return wt.uncommittedFiles.map((f) => ({
+              worktree: label,
+              worktreePath: wt.path,
+              status: f.status,
+              path: f.path,
+            }));
+          })
+        : uncommittedFiles.map((f) => ({
+            worktree: currentBranch,
+            worktreePath: cwdResolved,
+            status: f.status,
+            path: f.path,
+          }));
+
+    const totalUncommittedCount =
+      worktrees.length > 0
+        ? worktrees.reduce((sum, wt) => sum + wt.uncommittedCount, 0)
+        : uncommittedFiles.length;
+
+    const unpushedWorktreesCount = worktrees.filter(
+      (wt) => typeof wt.aheadOfMain === 'number' && wt.aheadOfMain > 0
+    ).length;
 
     return {
       available: true,
       currentBranch,
       uncommittedCount: uncommittedFiles.length,
       uncommittedFiles,
+      totalUncommittedCount,
+      allUncommittedFiles,
+      unpushedWorktreesCount,
       originMainSha,
       localMainSha,
       branches: parseBranches(branchesRaw),
-      worktrees: parseWorktrees(worktreesRaw),
+      worktrees,
       error: null,
     };
   } catch (err) {
@@ -198,6 +281,9 @@ async function fetchLocalGitInfo() {
       currentBranch: null,
       uncommittedCount: null,
       uncommittedFiles: [],
+      totalUncommittedCount: 0,
+      allUncommittedFiles: [],
+      unpushedWorktreesCount: 0,
       originMainSha: null,
       localMainSha: null,
       branches: [],
@@ -313,7 +399,7 @@ function renderDashboard(report) {
     lines.push(`  git unavailable: ${report.git.error}`);
   } else {
     lines.push(
-      `  Current: ${report.git.currentBranch} (uncommitted changes: ${report.git.uncommittedCount})`
+      `  Current: ${report.git.currentBranch} (here: ${report.git.uncommittedCount} uncommitted | all worktrees: ${report.git.totalUncommittedCount} uncommitted, ${report.git.unpushedWorktreesCount} ahead of origin/main)`
     );
     for (const b of report.git.branches) {
       const marker = b.current ? '*' : b.worktreeCheckedOut ? '+' : ' ';
@@ -323,7 +409,32 @@ function renderDashboard(report) {
       lines.push('  Worktrees:');
       for (const wt of report.git.worktrees) {
         const refLabel = wt.branch ?? (wt.detached ? 'detached' : 'unknown');
-        lines.push(`    - [${refLabel}] ${shortSha(wt.head)} ${wt.path}`);
+        const dirtyLabel = wt.statusError
+          ? `err: ${wt.statusError}`
+          : wt.uncommittedCount > 0
+            ? `${wt.uncommittedCount} dirty`
+            : 'clean';
+        let syncLabel = 'origin/main ?';
+        if (typeof wt.aheadOfMain === 'number' && typeof wt.behindMain === 'number') {
+          if (wt.aheadOfMain === 0 && wt.behindMain === 0) {
+            syncLabel = 'synced';
+          } else {
+            const parts = [];
+            if (wt.aheadOfMain > 0) parts.push(`+${wt.aheadOfMain} ahead`);
+            if (wt.behindMain > 0) parts.push(`-${wt.behindMain} behind`);
+            syncLabel = parts.join('/');
+          }
+        }
+        lines.push(`    - [${refLabel}] ${shortSha(wt.head)} | ${dirtyLabel} | ${syncLabel} | ${wt.path}`);
+      }
+    }
+    if (report.git.allUncommittedFiles.length > 0) {
+      lines.push('  Uncommitted files (all worktrees):');
+      for (const f of report.git.allUncommittedFiles.slice(0, 30)) {
+        lines.push(`    [${f.worktree}] ${f.status.padEnd(2)} ${f.path}`);
+      }
+      if (report.git.allUncommittedFiles.length > 30) {
+        lines.push(`    ... and ${report.git.allUncommittedFiles.length - 30} more`);
       }
     }
   }

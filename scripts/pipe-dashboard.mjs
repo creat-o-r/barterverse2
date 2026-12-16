@@ -466,11 +466,11 @@ function renderHtml() {
     <div class="two-col">
       <section class="card">
         <div class="card-header">
-          <div class="card-title">Uncommitted Local Files</div>
+          <div class="card-title">Uncommitted Files (All Worktrees)</div>
           <span class="badge badge-neutral" id="files-count-badge">0</span>
         </div>
         <div class="toolbar">
-          <input type="search" id="file-search" placeholder="Filter uncommitted files by path or status..." aria-label="Filter uncommitted files" />
+          <input type="search" id="file-search" placeholder="Filter by worktree, path, or status..." aria-label="Filter uncommitted files" />
           <select id="file-status-filter" aria-label="Filter by git status">
             <option value="">All statuses</option>
             <option value="M">Modified (M)</option>
@@ -639,11 +639,15 @@ function renderHtml() {
       });
 
       const git = data.git || {};
+      const totalDirty = git.totalUncommittedCount ?? git.uncommittedCount ?? 0;
+      const unpushedWt = git.unpushedWorktreesCount ?? 0;
       const wsBadge = !git.available
         ? '<span class="badge badge-bad">UNAVAILABLE</span>'
-        : git.uncommittedCount > 0
-          ? '<span class="badge badge-warn">' + escapeHtml(git.uncommittedCount) + ' DIRTY</span>'
-          : '<span class="badge badge-ok">CLEAN</span>';
+        : totalDirty > 0
+          ? '<span class="badge badge-warn">' + escapeHtml(totalDirty) + ' DIRTY</span>'
+          : unpushedWt > 0
+            ? '<span class="badge badge-accent">' + escapeHtml(unpushedWt) + ' UNPUSHED</span>'
+            : '<span class="badge badge-ok">CLEAN</span>';
 
       const localCard =
         '<article class="card">' +
@@ -653,11 +657,11 @@ function renderHtml() {
           '</div>' +
           '<div class="kv-grid">' +
             '<div><span class="kv-label">Current Branch</span><span class="kv-val">' + escapeHtml(git.currentBranch ?? '—') + '</span></div>' +
-            '<div><span class="kv-label">Uncommitted</span><span class="kv-val">' + escapeHtml(git.uncommittedCount ?? '—') + ' files</span></div>' +
+            '<div><span class="kv-label">Uncommitted (All WT)</span><span class="kv-val">' + escapeHtml(totalDirty) + ' files (' + escapeHtml(git.uncommittedCount ?? 0) + ' here)</span></div>' +
+            '<div><span class="kv-label">Unpushed Worktrees</span><span class="kv-val">' + escapeHtml(unpushedWt) + '</span></div>' +
             '<div><span class="kv-label">origin/main SHA</span><span class="kv-val">' + escapeHtml(shortSha(git.originMainSha)) + '</span></div>' +
             '<div><span class="kv-label">local main SHA</span><span class="kv-val">' + escapeHtml(shortSha(git.localMainSha)) + '</span></div>' +
-            '<div><span class="kv-label">Branches</span><span class="kv-val">' + escapeHtml((git.branches || []).length) + '</span></div>' +
-            '<div><span class="kv-label">Worktrees</span><span class="kv-val">' + escapeHtml((git.worktrees || []).length) + '</span></div>' +
+            '<div><span class="kv-label">Branches / Worktrees</span><span class="kv-val">' + escapeHtml((git.branches || []).length) + ' / ' + escapeHtml((git.worktrees || []).length) + '</span></div>' +
           '</div>' +
           (git.error ? '<div class="mono" style="margin-top:8px;color:var(--bad);">' + escapeHtml(git.error) + '</div>' : '') +
         '</article>';
@@ -764,7 +768,7 @@ function renderHtml() {
     }
 
     function renderUncommittedFiles() {
-      const files = latestData?.git?.uncommittedFiles || [];
+      const files = latestData?.git?.allUncommittedFiles || latestData?.git?.uncommittedFiles || [];
       const query = el.fileSearch.value.trim().toLowerCase();
       const statusFilter = el.fileStatusFilter.value;
 
@@ -772,6 +776,7 @@ function renderHtml() {
         if (statusFilter && !file.status.includes(statusFilter)) return false;
         if (!query) return true;
         return (
+          (file.worktree || '').toLowerCase().includes(query) ||
           file.path.toLowerCase().includes(query) ||
           file.status.toLowerCase().includes(query)
         );
@@ -783,7 +788,7 @@ function renderHtml() {
           : filtered.length + ' / ' + files.length;
 
       if (files.length === 0) {
-        el.uncommittedTable.innerHTML = '<div class="empty-state">Working tree is clean.</div>';
+        el.uncommittedTable.innerHTML = '<div class="empty-state">All worktrees are clean.</div>';
         return;
       }
 
@@ -793,14 +798,18 @@ function renderHtml() {
       }
 
       el.uncommittedTable.innerHTML =
-        '<table><thead><tr><th style="width:88px;">Status</th><th>Path</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>Worktree</th><th style="width:88px;">Status</th><th>Path</th></tr></thead><tbody>' +
         filtered
-          .map((f) => (
-            '<tr>' +
-              '<td><span class="badge ' + statusBadgeClass(f.status) + '">' + escapeHtml(f.status) + '</span></td>' +
-              '<td class="mono">' + escapeHtml(f.path) + '</td>' +
-            '</tr>'
-          ))
+          .map((f) => {
+            const wtName = f.worktree || latestData?.git?.currentBranch || 'main';
+            return (
+              '<tr>' +
+                '<td class="mono"><span class="badge badge-neutral">' + escapeHtml(wtName) + '</span></td>' +
+                '<td><span class="badge ' + statusBadgeClass(f.status) + '">' + escapeHtml(f.status) + '</span></td>' +
+                '<td class="mono">' + escapeHtml(f.path) + '</td>' +
+              '</tr>'
+            );
+          })
           .join('') +
         '</tbody></table>';
     }
@@ -838,14 +847,39 @@ function renderHtml() {
         el.worktreesTable.innerHTML = '<div class="empty-state">No worktrees reported.</div>';
       } else {
         el.worktreesTable.innerHTML =
-          '<table><thead><tr><th>Ref</th><th>HEAD</th><th>Path</th></tr></thead><tbody>' +
+          '<table><thead><tr><th>Ref</th><th>HEAD</th><th>Working Tree</th><th>vs origin/main</th><th>Path</th></tr></thead><tbody>' +
           worktrees
             .map((wt) => {
               const ref = wt.branch || (wt.detached ? 'detached' : 'unknown');
+              const wtDirtyCount = typeof wt.uncommittedCount === 'number' ? wt.uncommittedCount : 0;
+              const treeBadge = wt.statusError
+                ? '<span class="badge badge-bad" title="' + escapeHtml(wt.statusError) + '">ERROR</span>'
+                : wtDirtyCount > 0
+                  ? '<span class="badge badge-warn">' + escapeHtml(wtDirtyCount) + ' DIRTY</span>'
+                  : '<span class="badge badge-ok">CLEAN</span>';
+
+              let syncBadge = '<span class="badge badge-neutral">?</span>';
+              if (typeof wt.aheadOfMain === 'number' && typeof wt.behindMain === 'number') {
+                if (wt.aheadOfMain === 0 && wt.behindMain === 0) {
+                  syncBadge = '<span class="badge badge-ok">synced</span>';
+                } else {
+                  const badges = [];
+                  if (wt.aheadOfMain > 0) {
+                    badges.push('<span class="badge badge-accent">+' + escapeHtml(wt.aheadOfMain) + ' ahead</span>');
+                  }
+                  if (wt.behindMain > 0) {
+                    badges.push('<span class="badge badge-neutral">-' + escapeHtml(wt.behindMain) + ' behind</span>');
+                  }
+                  syncBadge = badges.join(' ');
+                }
+              }
+
               return (
                 '<tr>' +
                   '<td class="mono">' + escapeHtml(ref) + '</td>' +
                   '<td class="mono">' + escapeHtml(shortSha(wt.head)) + '</td>' +
+                  '<td>' + treeBadge + '</td>' +
+                  '<td>' + syncBadge + '</td>' +
                   '<td class="mono">' + escapeHtml(wt.path) + '</td>' +
                 '</tr>'
               );
