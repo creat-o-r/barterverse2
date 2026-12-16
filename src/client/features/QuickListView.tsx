@@ -1,9 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, FolderPlus, Send, Sparkles, Trash2, Zap } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  CheckCircle2,
+  FolderPlus,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  Undo2,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  DELIVERY_METHODS,
+  FLEXIBILITIES,
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  type DeliveryMethod,
+  type Flexibility,
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
@@ -11,11 +26,20 @@ import {
 import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
-  normalizeQuickListResponse,
-  parseQuickListHeuristic,
+  buildQuickListUserPrompt,
+  normalizeQuickListDraft,
+  parseOrRefineQuickListHeuristic,
+  reconcileQuickListResult,
+  type QuickListDraft,
   type RawQuickListAiResponse,
 } from '../../core/quick-list';
-import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
+import {
+  api,
+  type ItemDTO,
+  type QuickListChangeDTO,
+  type QuickListDraftItem,
+  type UserProfileDTO,
+} from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 
@@ -28,11 +52,20 @@ const CONDITION_LABELS: Record<ItemCondition, string> = {
   not_applicable: 'N/A',
 };
 
+const REFINE_SUGGESTION_CHIPS = [
+  'Add shipping to all',
+  'Make #1 like new',
+  'Switch #1 to gift',
+  'Remove last card',
+] as const;
+
 interface QuickListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
   initialPrompt?: { id: number; text: string } | null;
   onConsumeInitialPrompt?: () => void;
+  initialRefineItem?: ItemDTO | null;
+  onConsumeInitialRefineItem?: () => void;
   onCommitted: () => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -41,6 +74,37 @@ interface QuickListViewProps {
 interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  changes?: QuickListChangeDTO[];
+}
+
+function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
+  return {
+    clientId: crypto.randomUUID(),
+    existingItemId: item.id,
+    intent: item.intent,
+    itemKind: item.itemKind,
+    flexibility: item.flexibility,
+    condition: item.condition,
+    category: item.category,
+    name: item.name,
+    description: item.description,
+    estimatedValueTier: item.estimatedValueTier,
+    deliveryMethods: item.deliveryMethods?.length ? [...item.deliveryMethods] : ['public_meetup'],
+    specifications: { ...(item.specifications ?? {}) },
+    desiredCategories: [...(item.desiredCategories ?? [])],
+    desiredSummary: item.desiredSummary ?? undefined,
+    returnWants: (item.linkedReturnWants ?? []).map((w) => ({
+      name: w.name,
+      category: w.category,
+      description: w.description,
+      flexibility: w.flexibility,
+      estimatedValueTier: w.estimatedValueTier,
+    })),
+  };
+}
+
+function toCoreDraft(draft: QuickListDraftItem): QuickListDraft {
+  return normalizeQuickListDraft(draft as unknown as Record<string, unknown>, '');
 }
 
 export function QuickListView({
@@ -48,72 +112,216 @@ export function QuickListView({
   byoConnection,
   initialPrompt,
   onConsumeInitialPrompt,
+  initialRefineItem,
+  onConsumeInitialRefineItem,
   onCommitted,
   onRequireAuth,
   onNotify,
 }: QuickListViewProps) {
+  const qc = useQueryClient();
   const [prompt, setPrompt] = useState('');
   const [messages, setMessages] = useState<ChatTurn[]>([
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—all in one sentence! Example: "I have a Fujifilm X-T4 camera and want a gravel bike or studio monitors; also gifting away an extra tripod."',
+        'Describe what you have to offer, gift, or want—then keep chatting to refine titles, condition, delivery methods, specs, or return-wants!',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
+  const [undoStack, setUndoStack] = useState<QuickListDraftItem[][]>([]);
+  const [cardChangeBadges, setCardChangeBadges] = useState<Record<string, 'added' | 'updated'>>({});
   const [saveAsProject, setSaveAsProject] = useState(true);
   const [projectName, setProjectName] = useState('');
   const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>('private');
   const [useByoAi, setUseByoAi] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [selectedExistingId, setSelectedExistingId] = useState('');
+  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [newWantInputs, setNewWantInputs] = useState<Record<number, string>>({});
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
   const projectNameRef = useRef(projectName);
   projectNameRef.current = projectName;
+  const projectVisibilityRef = useRef(projectVisibility);
+  projectVisibilityRef.current = projectVisibility;
   const lastConsumedPromptIdRef = useRef<number | null>(null);
+  const lastLoadedRefineItemIdRef = useRef<string | null>(null);
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const chatLogRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const myItemsQuery = useQuery({
+    queryKey: ['my-quick-list-items', user?.id],
+    queryFn: () =>
+      api.listItems({
+        ownerId: user?.id,
+        limit: 50,
+      }),
+    enabled: Boolean(user),
+  });
+
+  useEffect(() => {
+    const el = chatLogRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages]);
+
+  const pushUndoSnapshot = useCallback((prevDrafts: QuickListDraftItem[]) => {
+    setUndoStack((stack) => [...stack.slice(-9), prevDrafts]);
+  }, []);
+
+  const applyParseResult = useCallback(
+    (res: {
+      assistantReply: string;
+      extractedItems: QuickListDraftItem[];
+      mode?: 'replace' | 'append';
+      changes?: QuickListChangeDTO[];
+      suggestedProjectName?: string;
+      suggestedProjectVisibility?: 'private' | 'shared';
+    }) => {
+      const currentDrafts = draftsRef.current;
+      const nextItems = res.extractedItems ?? [];
+      const shouldReplace = res.mode === 'replace' || currentDrafts.length > 0;
+      const nextList = shouldReplace ? nextItems : [...currentDrafts, ...nextItems];
+
+      const listChanged =
+        (res.changes && res.changes.length > 0) ||
+        JSON.stringify(currentDrafts) !== JSON.stringify(nextList);
+
+      if (listChanged && currentDrafts.length > 0) {
+        pushUndoSnapshot(currentDrafts);
+      }
+
+      draftsRef.current = nextList;
+      setDrafts(nextList);
+
+      const nextBadges: Record<string, 'added' | 'updated'> = {};
+      for (const ch of res.changes ?? []) {
+        if (ch.clientId && (ch.kind === 'added' || ch.kind === 'updated')) {
+          nextBadges[ch.clientId] = ch.kind;
+        }
+      }
+      setCardChangeBadges(nextBadges);
+
+      const nextAssistantTurn: ChatTurn = {
+        role: 'assistant',
+        content: res.assistantReply,
+        changes: res.changes,
+      };
+      messagesRef.current = [...messagesRef.current, nextAssistantTurn];
+      setMessages(messagesRef.current);
+
+      if (
+        res.suggestedProjectName &&
+        (!projectNameRef.current || res.suggestedProjectName !== projectNameRef.current)
+      ) {
+        projectNameRef.current = res.suggestedProjectName;
+        setProjectName(res.suggestedProjectName);
+      }
+      if (res.suggestedProjectVisibility) {
+        projectVisibilityRef.current = res.suggestedProjectVisibility;
+        setProjectVisibility(res.suggestedProjectVisibility);
+        setSaveAsProject(true);
+      }
+    },
+    [pushUndoSnapshot]
+  );
+
+  const loadItemIntoDrafts = useCallback(
+    async (seed: ItemDTO) => {
+      setLoadingExisting(true);
+      try {
+        let fullItem = seed;
+        try {
+          const res = await api.getItem(seed.id);
+          if (res.item) fullItem = res.item;
+        } catch {
+          // Fallback to list item DTO if detail fetch fails
+        }
+
+        if (draftsRef.current.some((d) => d.existingItemId === fullItem.id)) {
+          onNotify('info', 'Listing already loaded', fullItem.name);
+          return;
+        }
+
+        const nextDraft = itemDtoToDraft(fullItem);
+        if (draftsRef.current.length === 0 && !projectNameRef.current) {
+          setSaveAsProject(false);
+        }
+        const nextList = [...draftsRef.current, nextDraft];
+        draftsRef.current = nextList;
+        setDrafts(nextList);
+
+        setCardChangeBadges((prev) => ({
+          ...prev,
+          ...(nextDraft.clientId ? { [nextDraft.clientId]: 'added' as const } : {}),
+        }));
+        const infoTurn: ChatTurn = {
+          role: 'assistant',
+          content: `Loaded your live listing "${fullItem.name}" for refinement. Tell me what to adjust in chat, or edit its fields on the right.`,
+        };
+        messagesRef.current = [...messagesRef.current, infoTurn];
+        setMessages(messagesRef.current);
+      } finally {
+        setLoadingExisting(false);
+      }
+    },
+    [onNotify]
+  );
 
   const runParse = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) return;
 
-      const currentMessages = messagesRef.current;
-      const nextHistory: ChatTurn[] = [...currentMessages, { role: 'user', content: text }];
+      const currentMessages = messagesRef.current.map(({ role, content }) => ({ role, content }));
+      const nextHistory: ChatTurn[] = [...messagesRef.current, { role: 'user', content: text }];
       messagesRef.current = nextHistory;
       setMessages(nextHistory);
       setParsing(true);
 
       try {
+        const currentDrafts = draftsRef.current;
+        const currentCoreDrafts = currentDrafts.map(toCoreDraft);
+
         if (useByoAi && byoConnection) {
           const rawParsed = await completeByoJson<RawQuickListAiResponse>(byoConnection, {
             system: QUICK_LIST_SYSTEM_PROMPT,
-            prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
+            prompt: buildQuickListUserPrompt({
+              text,
+              history: nextHistory.map(({ role, content }) => ({ role, content })),
+              currentDrafts: currentCoreDrafts,
+              projectName: projectNameRef.current.trim() || undefined,
+              projectVisibility: projectVisibilityRef.current,
+            }),
             jsonSchema: QUICK_LIST_JSON_SCHEMA,
+            maxTokens: 1600,
             activity: {
               kind: 'quick_list',
-              label: 'Quick-List Extract',
+              label: currentCoreDrafts.length > 0 ? 'Quick-List Refine' : 'Quick-List Extract',
               detail: text.slice(0, 48),
             },
           });
-          const parsed = normalizeQuickListResponse(rawParsed, text) ?? parseQuickListHeuristic(text);
-          setMessages((p) => [...p, { role: 'assistant', content: parsed.assistantReply }]);
-          if (parsed.extractedItems?.length) {
-            setDrafts((p) => [...p, ...parsed.extractedItems]);
-          }
-          if (parsed.suggestedProjectName && !projectNameRef.current) {
-            setProjectName(parsed.suggestedProjectName);
-          }
+          const parsed =
+            reconcileQuickListResult(currentCoreDrafts, rawParsed, text) ??
+            parseOrRefineQuickListHeuristic(text, currentCoreDrafts, {
+              projectName: projectNameRef.current.trim() || undefined,
+              projectVisibility: projectVisibilityRef.current,
+            });
+          applyParseResult(parsed);
         } else {
-          const res = await api.parseQuickList(text, currentMessages);
-          setMessages((p) => [...p, { role: 'assistant', content: res.assistantReply }]);
-          if (res.extractedItems.length > 0) {
-            setDrafts((p) => [...p, ...res.extractedItems]);
-          }
-          if (res.suggestedProjectName && !projectNameRef.current) {
-            setProjectName(res.suggestedProjectName);
-          }
+          const res = await api.parseQuickList(text, currentMessages, {
+            currentDrafts,
+            projectName: projectNameRef.current.trim() || undefined,
+            projectVisibility: projectVisibilityRef.current,
+          });
+          applyParseResult(res);
         }
       } catch (err) {
         onNotify('error', 'Quick-List parse error', err instanceof Error ? err.message : undefined);
@@ -121,7 +329,7 @@ export function QuickListView({
         setParsing(false);
       }
     },
-    [byoConnection, onNotify, useByoAi]
+    [applyParseResult, byoConnection, onNotify, useByoAi]
   );
 
   useEffect(() => {
@@ -134,12 +342,91 @@ export function QuickListView({
     void runParse(trimmed);
   }, [initialPrompt, onConsumeInitialPrompt, runParse]);
 
+  useEffect(() => {
+    if (!initialRefineItem) {
+      lastLoadedRefineItemIdRef.current = null;
+      return;
+    }
+    if (lastLoadedRefineItemIdRef.current === initialRefineItem.id) return;
+    lastLoadedRefineItemIdRef.current = initialRefineItem.id;
+    onConsumeInitialRefineItem?.();
+    void loadItemIntoDrafts(initialRefineItem);
+  }, [initialRefineItem, loadItemIntoDrafts, onConsumeInitialRefineItem]);
+
+  function handleUndo() {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((stack) => stack.slice(0, -1));
+    draftsRef.current = previous;
+    setDrafts(previous);
+    setCardChangeBadges({});
+    const undoTurn: ChatTurn = {
+      role: 'assistant',
+      content: 'Reverted your cards to the previous state.',
+    };
+    messagesRef.current = [...messagesRef.current, undoTurn];
+    setMessages(messagesRef.current);
+  }
+
   function handleParse(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
     if (!text || parsing) return;
     setPrompt('');
     void runParse(text);
+  }
+
+  function handleTextareaKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (e.nativeEvent.isComposing || e.keyCode === 229) {
+        return;
+      }
+      formRef.current?.requestSubmit();
+    }
+  }
+
+  function toggleDeliveryMethod(cardIndex: number, method: DeliveryMethod) {
+    setDrafts((prev) =>
+      prev.map((card, i) => {
+        if (i !== cardIndex) return card;
+        const exists = card.deliveryMethods.includes(method);
+        if (exists && card.deliveryMethods.length <= 1) {
+          return card;
+        }
+        const nextMethods = exists
+          ? card.deliveryMethods.filter((m) => m !== method)
+          : [...card.deliveryMethods, method];
+        return { ...card, deliveryMethods: nextMethods };
+      })
+    );
+  }
+
+  function handleAddReturnWant(cardIndex: number) {
+    const raw = (newWantInputs[cardIndex] ?? '').trim();
+    if (raw.length < 2) return;
+    setDrafts((prev) =>
+      prev.map((card, i) => {
+        if (i !== cardIndex || card.intent === 'offer_gift') return card;
+        if (card.returnWants.some((w) => w.name.toLowerCase() === raw.toLowerCase())) {
+          return card;
+        }
+        return {
+          ...card,
+          returnWants: [
+            ...card.returnWants,
+            {
+              name: raw,
+              category: card.category || 'General',
+              description: `Desired in trade for ${card.name}`,
+              flexibility: 'category' as const,
+              estimatedValueTier: card.estimatedValueTier,
+            },
+          ].slice(0, 5),
+        };
+      })
+    );
+    setNewWantInputs((prev) => ({ ...prev, [cardIndex]: '' }));
   }
 
   async function handleCommit() {
@@ -157,12 +444,26 @@ export function QuickListView({
         projectName: projectName.trim() || `Quick-List Bundle (${new Date().toLocaleDateString()})`,
         projectVisibility,
       });
+      const createdCount = res.createdItems?.length ?? 0;
+      const updatedCount = res.updatedItems?.length ?? 0;
+      const summaryParts: string[] = [];
+      if (createdCount > 0) {
+        summaryParts.push(`Created ${createdCount} listing${createdCount > 1 ? 's' : ''}`);
+      }
+      if (updatedCount > 0) {
+        summaryParts.push(`Updated ${updatedCount} listing${updatedCount > 1 ? 's' : ''}`);
+      }
+
       onNotify(
         'success',
-        `Created ${res.createdItems.length} listing(s)`,
+        summaryParts.join(' & ') || 'Saved Quick-List',
         res.project ? `Grouped into project "${res.project.name}"` : undefined
       );
+      draftsRef.current = [];
       setDrafts([]);
+      setUndoStack([]);
+      setCardChangeBadges({});
+      void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
       onCommitted();
     } catch (err) {
       onNotify('error', 'Failed to commit Quick-List', err instanceof Error ? err.message : undefined);
@@ -170,6 +471,26 @@ export function QuickListView({
       setCommitting(false);
     }
   }
+
+  const loadedExistingIds = new Set(
+    drafts.map((d) => d.existingItemId).filter((id): id is string => Boolean(id))
+  );
+  const availableExistingItems = (myItemsQuery.data?.items ?? []).filter(
+    (it) => !loadedExistingIds.has(it.id)
+  );
+  const activeExistingId =
+    selectedExistingId && availableExistingItems.some((it) => it.id === selectedExistingId)
+      ? selectedExistingId
+      : availableExistingItems[0]?.id ?? '';
+
+  const newDraftCount = drafts.filter((d) => !d.existingItemId).length;
+  const existingDraftCount = drafts.filter((d) => Boolean(d.existingItemId)).length;
+  const commitLabel =
+    existingDraftCount > 0 && newDraftCount === 0
+      ? `Save Updates to ${existingDraftCount} Listing${existingDraftCount > 1 ? 's' : ''}`
+      : existingDraftCount > 0 && newDraftCount > 0
+        ? `Publish ${newDraftCount} & Update ${existingDraftCount}`
+        : `Publish ${newDraftCount} Item${newDraftCount > 1 ? 's' : ''}`;
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -183,7 +504,7 @@ export function QuickListView({
                 Conversational Quick-List
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Turn natural language into structured offers, gifts, and linked return-wants.
+                Turn natural language into structured offers, gifts, and wants—then chat to refine any detail.
               </p>
             </div>
           </div>
@@ -201,7 +522,13 @@ export function QuickListView({
             </label>
           ) : null}
 
-          <div className="space-y-2.5 max-h-[24rem] overflow-y-auto pr-1">
+          <div
+            ref={chatLogRef}
+            role="log"
+            aria-live="polite"
+            aria-label="Quick-List conversation"
+            className="space-y-2.5 max-h-[24rem] overflow-y-auto pr-1"
+          >
             {messages.map((m, idx) => (
               <div
                 key={idx}
@@ -211,36 +538,103 @@ export function QuickListView({
                     : 'mr-6 bg-[var(--bg-subtle)] text-[var(--text-primary)]'
                 }`}
               >
-                {m.content}
+                <p className="m-0">{m.content}</p>
+                {m.role === 'assistant' && m.changes && m.changes.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {m.changes.map((ch, cIdx) => (
+                      <span
+                        key={cIdx}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          ch.kind === 'removed'
+                            ? 'bg-[var(--accent-rose-soft)] text-[var(--accent-rose)]'
+                            : ch.kind === 'added'
+                              ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
+                              : 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
+                        }`}
+                      >
+                        {ch.kind === 'removed'
+                          ? `Removed: ${ch.itemName}`
+                          : ch.kind === 'added'
+                            ? `Added: ${ch.itemName}`
+                            : `${ch.itemName}${ch.detail ? ` · ${ch.detail}` : ''}`}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>
         </div>
 
-        <form onSubmit={handleParse} className="space-y-2 border-t border-[var(--border-default)] pt-3">
+        <form
+          ref={formRef}
+          onSubmit={handleParse}
+          className="space-y-2 border-t border-[var(--border-default)] pt-3"
+        >
+          {drafts.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5" aria-label="Quick refinement suggestions">
+              {REFINE_SUGGESTION_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => {
+                    setPrompt(chip);
+                    textareaRef.current?.focus();
+                  }}
+                  className="bv-btn bv-btn-secondary text-[11px] py-1 px-2 rounded-full"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <label htmlFor="quick-list-chat-input" className="visually-hidden">
+            Quick-List chat prompt
+          </label>
           <textarea
+            id="quick-list-chat-input"
+            ref={textareaRef}
             rows={3}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Tell me what you're offering, gifting, or looking for…"
+            onKeyDown={handleTextareaKeyDown}
+            placeholder={
+              drafts.length > 0
+                ? 'Refine cards in chat (e.g. "Rename #1 to Keychron Q1 Pro, add shipping, remove #2")…'
+                : "Tell me what you're offering, gifting, or looking for…"
+            }
             className="bv-textarea text-xs"
           />
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
                 setPrompt(
                   'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
-                )
-              }
+                );
+                textareaRef.current?.focus();
+              }}
               className="bv-btn bv-btn-ghost text-xs py-1 px-2"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Fill Example
             </button>
-            <button type="submit" disabled={parsing || !prompt.trim()} className="bv-btn bv-btn-primary text-xs">
+            <button
+              type="submit"
+              disabled={parsing || !prompt.trim()}
+              className="bv-btn bv-btn-primary text-xs"
+            >
               <Send className="w-3.5 h-3.5" />
-              <span>{parsing ? 'Extracting…' : 'Extract Cards'}</span>
+              <span>
+                {parsing
+                  ? drafts.length > 0
+                    ? 'Refining…'
+                    : 'Extracting…'
+                  : drafts.length > 0
+                    ? 'Refine Cards'
+                    : 'Extract Cards'}
+              </span>
             </button>
           </div>
         </form>
@@ -254,194 +648,418 @@ export function QuickListView({
               Extracted Listing Cards ({drafts.length})
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Review &amp; edit intents, categories, and details before committing to Postgres.
+              Refine via chat or edit intents, categories, delivery, and condition before saving.
             </p>
           </div>
-          {drafts.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {undoStack.length > 0 ? (
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>Undo</span>
+              </button>
+            ) : null}
+            {drafts.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  pushUndoSnapshot(drafts);
+                  draftsRef.current = [];
+                  setDrafts([]);
+                  setCardChangeBadges({});
+                }}
+                className="bv-btn bv-btn-ghost text-xs"
+              >
+                Clear All
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Load existing listing into Quick-List */}
+        {user && availableExistingItems.length > 0 ? (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-[var(--bg-subtle)] p-2.5">
+            <label
+              htmlFor="quick-list-load-existing"
+              className="text-[11px] font-semibold text-[var(--text-secondary)] shrink-0"
+            >
+              Load Existing Listing:
+            </label>
+            <select
+              id="quick-list-load-existing"
+              value={activeExistingId}
+              onChange={(e) => setSelectedExistingId(e.target.value)}
+              className="bv-select text-xs flex-1"
+            >
+              {availableExistingItems.map((it) => (
+                <option key={it.id} value={it.id}>
+                  {it.name} ({it.intent.replace('_', ' ')} · {CONDITION_LABELS[it.condition]})
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              onClick={() => setDrafts([])}
-              className="bv-btn bv-btn-ghost text-xs"
+              disabled={!activeExistingId || loadingExisting}
+              onClick={() => {
+                const target = availableExistingItems.find((it) => it.id === activeExistingId);
+                if (target) void loadItemIntoDrafts(target);
+              }}
+              className="bv-btn bv-btn-secondary text-xs py-1.5 px-3 shrink-0"
             >
-              Clear All
+              <Plus className="w-3.5 h-3.5" />
+              <span>{loadingExisting ? 'Loading…' : 'Load Listing'}</span>
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {drafts.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
-            Send a message on the left to extract editable offer, gift, and want cards here.
+            Send a message on the left to extract editable offer, gift, and want cards—or load an
+            existing listing above to refine it with chat.
           </div>
         ) : (
           <div className="space-y-3">
-            {drafts.map((card, idx) => (
-              <div key={idx} className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[var(--brand-primary)]">
-                    Card #{idx + 1}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setDrafts((p) => p.filter((_, i) => i !== idx))}
-                    className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
-                    aria-label="Remove extracted card"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={card.name}
-                    onChange={(e) =>
-                      setDrafts((p) =>
-                        p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
-                      )
-                    }
-                    className="bv-input sm:col-span-2 text-xs font-semibold"
-                    placeholder="Item name"
-                  />
-                  <select
-                    value={card.intent}
-                    onChange={(e) =>
-                      setDrafts((p) =>
-                        p.map((x, i) =>
-                          i === idx ? { ...x, intent: e.target.value as ItemIntent } : x
-                        )
-                      )
-                    }
-                    className="bv-select text-xs"
-                  >
-                    {ITEM_INTENTS.map((it) => (
-                      <option key={it} value={it}>
-                        {it}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label
-                      htmlFor={`draft-category-${idx}`}
-                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
-                    >
-                      Category
-                    </label>
-                    <input
-                      id={`draft-category-${idx}`}
-                      type="text"
-                      value={card.category}
-                      onChange={(e) =>
-                        setDrafts((p) =>
-                          p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
-                        )
-                      }
-                      className="bv-input text-xs"
-                      placeholder="Category"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor={`draft-kind-${idx}`}
-                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
-                    >
-                      Kind
-                    </label>
-                    <select
-                      id={`draft-kind-${idx}`}
-                      value={card.itemKind}
-                      onChange={(e) =>
-                        setDrafts((p) =>
-                          p.map((x, i) =>
-                            i === idx ? { ...x, itemKind: e.target.value as ItemKind } : x
-                          )
-                        )
-                      }
-                      className="bv-select text-xs"
-                    >
-                      {ITEM_KINDS.map((k) => (
-                        <option key={k} value={k}>
-                          {k}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor={`draft-condition-${idx}`}
-                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
-                    >
-                      Condition
-                    </label>
-                    <select
-                      id={`draft-condition-${idx}`}
-                      value={card.condition}
-                      onChange={(e) =>
-                        setDrafts((p) =>
-                          p.map((x, i) =>
-                            i === idx ? { ...x, condition: e.target.value as ItemCondition } : x
-                          )
-                        )
-                      }
-                      className="bv-select text-xs"
-                    >
-                      {ITEM_CONDITIONS.map((cond) => (
-                        <option key={cond} value={cond}>
-                          {CONDITION_LABELS[cond]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <textarea
-                  rows={2}
-                  value={card.description}
-                  onChange={(e) =>
-                    setDrafts((p) =>
-                      p.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
-                    )
-                  }
-                  className="bv-textarea text-xs"
-                />
-                {Object.keys(card.specifications ?? {}).length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {Object.entries(card.specifications).map(([specKey, specVal]) => (
+            {drafts.map((card, idx) => {
+              const changeBadge = card.clientId ? cardChangeBadges[card.clientId] : undefined;
+              return (
+                <div
+                  key={card.clientId || idx}
+                  className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-[var(--brand-primary)]">
+                        Card #{idx + 1}
+                      </span>
                       <span
-                        key={specKey}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          card.existingItemId
+                            ? 'bg-[var(--accent-indigo-soft)] text-[var(--accent-indigo)]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
                       >
-                        <span>
-                          <strong className="font-semibold text-[var(--text-primary)]">{specKey}:</strong>{' '}
-                          {specVal}
+                        {card.existingItemId ? 'Live Listing' : 'New Draft'}
+                      </span>
+                      {changeBadge ? (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            changeBadge === 'added'
+                              ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
+                              : 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
+                          }`}
+                        >
+                          {changeBadge === 'added' ? 'New' : 'Updated'}
                         </span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pushUndoSnapshot(drafts);
+                        setDrafts((p) => p.filter((_, i) => i !== idx));
+                      }}
+                      className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
+                      aria-label={`Remove Card #${idx + 1}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      aria-label={`Card #${idx + 1} name`}
+                      value={card.name}
+                      onChange={(e) =>
+                        setDrafts((p) =>
+                          p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                        )
+                      }
+                      className="bv-input sm:col-span-2 text-xs font-semibold"
+                      placeholder="Item name"
+                    />
+                    <select
+                      aria-label={`Card #${idx + 1} intent`}
+                      value={card.intent}
+                      onChange={(e) => {
+                        const nextIntent = e.target.value as ItemIntent;
+                        setDrafts((p) =>
+                          p.map((x, i) =>
+                            i === idx
+                              ? {
+                                  ...x,
+                                  intent: nextIntent,
+                                  ...(nextIntent === 'offer_gift'
+                                    ? {
+                                        flexibility: 'any',
+                                        desiredCategories: [],
+                                        desiredSummary: undefined,
+                                        returnWants: [],
+                                      }
+                                    : {}),
+                                }
+                              : x
+                          )
+                        );
+                      }}
+                      className="bv-select text-xs"
+                    >
+                      {ITEM_INTENTS.map((it) => (
+                        <option key={it} value={it}>
+                          {it}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div>
+                      <label
+                        htmlFor={`draft-category-${idx}`}
+                        className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                      >
+                        Category
+                      </label>
+                      <input
+                        id={`draft-category-${idx}`}
+                        type="text"
+                        value={card.category}
+                        onChange={(e) =>
+                          setDrafts((p) =>
+                            p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
+                          )
+                        }
+                        className="bv-input text-xs"
+                        placeholder="Category"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`draft-kind-${idx}`}
+                        className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                      >
+                        Kind
+                      </label>
+                      <select
+                        id={`draft-kind-${idx}`}
+                        value={card.itemKind}
+                        onChange={(e) =>
+                          setDrafts((p) =>
+                            p.map((x, i) =>
+                              i === idx ? { ...x, itemKind: e.target.value as ItemKind } : x
+                            )
+                          )
+                        }
+                        className="bv-select text-xs"
+                      >
+                        {ITEM_KINDS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`draft-condition-${idx}`}
+                        className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                      >
+                        Condition
+                      </label>
+                      <select
+                        id={`draft-condition-${idx}`}
+                        value={card.condition}
+                        onChange={(e) =>
+                          setDrafts((p) =>
+                            p.map((x, i) =>
+                              i === idx ? { ...x, condition: e.target.value as ItemCondition } : x
+                            )
+                          )
+                        }
+                        className="bv-select text-xs"
+                      >
+                        {ITEM_CONDITIONS.map((cond) => (
+                          <option key={cond} value={cond}>
+                            {CONDITION_LABELS[cond]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`draft-flexibility-${idx}`}
+                        className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                      >
+                        Match Flexibility
+                      </label>
+                      <select
+                        id={`draft-flexibility-${idx}`}
+                        value={card.flexibility}
+                        onChange={(e) =>
+                          setDrafts((p) =>
+                            p.map((x, i) =>
+                              i === idx ? { ...x, flexibility: e.target.value as Flexibility } : x
+                            )
+                          )
+                        }
+                        className="bv-select text-xs"
+                      >
+                        {FLEXIBILITIES.map((flex) => (
+                          <option key={flex} value={flex}>
+                            {flex}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-[10px] font-semibold text-[var(--text-muted)] mb-1">
+                      Delivery Methods
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {DELIVERY_METHODS.map((method) => {
+                        const active = card.deliveryMethods.includes(method);
+                        return (
+                          <button
+                            key={method}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleDeliveryMethod(idx, method)}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition cursor-pointer ${
+                              active
+                                ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                                : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-default)]'
+                            }`}
+                          >
+                            {method.replace('_', ' ')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    aria-label={`Card #${idx + 1} description`}
+                    value={card.description}
+                    onChange={(e) =>
+                      setDrafts((p) =>
+                        p.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
+                      )
+                    }
+                    className="bv-textarea text-xs"
+                  />
+
+                  {Object.keys(card.specifications ?? {}).length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {Object.entries(card.specifications).map(([specKey, specVal]) => (
+                        <span
+                          key={specKey}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                        >
+                          <span>
+                            <strong className="font-semibold text-[var(--text-primary)]">
+                              {specKey}:
+                            </strong>{' '}
+                            {specVal}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${specKey} specification`}
+                            onClick={() =>
+                              setDrafts((p) =>
+                                p.map((x, i) => {
+                                  if (i !== idx) return x;
+                                  const nextSpecs = { ...(x.specifications ?? {}) };
+                                  delete nextSpecs[specKey];
+                                  return { ...x, specifications: nextSpecs };
+                                })
+                              )
+                            }
+                            className="text-[var(--text-muted)] hover:text-[var(--accent-rose)] leading-none"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {card.intent === 'offer_trade' ? (
+                    <div className="space-y-1.5 pt-1 border-t border-[var(--border-default)]">
+                      <span className="block text-[10px] font-semibold text-[var(--text-muted)]">
+                        Linked Return-Wants
+                      </span>
+                      {card.returnWants.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {card.returnWants.map((w, wIdx) => (
+                            <span
+                              key={`${w.name}-${wIdx}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]"
+                            >
+                              <span>{w.name}</span>
+                              <button
+                                type="button"
+                                aria-label={`Remove return-want ${w.name}`}
+                                onClick={() =>
+                                  setDrafts((p) =>
+                                    p.map((x, i) =>
+                                      i === idx
+                                        ? {
+                                            ...x,
+                                            returnWants: x.returnWants.filter(
+                                              (_, wi) => wi !== wIdx
+                                            ),
+                                          }
+                                        : x
+                                    )
+                                  )
+                                }
+                                className="bg-transparent border-0 p-0 text-[var(--text-muted)] hover:text-[var(--accent-rose)] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label={`Add return-want for Card #${idx + 1}`}
+                          value={newWantInputs[idx] ?? ''}
+                          onChange={(e) =>
+                            setNewWantInputs((prev) => ({ ...prev, [idx]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (!e.nativeEvent.isComposing && e.keyCode !== 229) {
+                                handleAddReturnWant(idx);
+                              }
+                            }
+                          }}
+                          placeholder="Add return-want (e.g. Studio headphones)"
+                          className="bv-input text-xs py-1"
+                        />
                         <button
                           type="button"
-                          aria-label={`Remove ${specKey} specification`}
-                          onClick={() =>
-                            setDrafts((p) =>
-                              p.map((x, i) => {
-                                if (i !== idx) return x;
-                                const nextSpecs = { ...(x.specifications ?? {}) };
-                                delete nextSpecs[specKey];
-                                return { ...x, specifications: nextSpecs };
-                              })
-                            )
-                          }
-                          className="text-[var(--text-muted)] hover:text-[var(--accent-rose)] leading-none"
+                          onClick={() => handleAddReturnWant(idx)}
+                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
                         >
-                          ×
+                          <Plus className="w-3 h-3" />
+                          Add
                         </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {card.returnWants?.length ? (
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    Linked return-wants: {card.returnWants.map((w) => w.name).join(', ')}
-                  </p>
-                ) : null}
-              </div>
-            ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
 
             {/* Save Chat as Project */}
             <div className="rounded-xl bg-[var(--bg-subtle)] p-3.5 space-y-2.5">
@@ -459,12 +1077,14 @@ export function QuickListView({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
+                    aria-label="Project title"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
                     placeholder="Project title (e.g. Studio Desk Refresh)"
                     className="bv-input sm:col-span-2 text-xs"
                   />
                   <select
+                    aria-label="Project visibility"
                     value={projectVisibility}
                     onChange={(e) =>
                       setProjectVisibility(e.target.value as 'private' | 'shared')
@@ -486,11 +1106,7 @@ export function QuickListView({
                 className="bv-btn bv-btn-primary"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  {committing
-                    ? 'Publishing…'
-                    : `Publish ${drafts.length} Item${drafts.length > 1 ? 's' : ''}`}
-                </span>
+                <span>{committing ? 'Saving…' : commitLabel}</span>
               </button>
             </div>
           </div>

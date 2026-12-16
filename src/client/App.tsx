@@ -41,6 +41,7 @@ export function App() {
   const [connectAiOpen, setConnectAiOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
+  const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabTab, setCollabTab] = useState<CollabTab>('design');
@@ -227,6 +228,8 @@ export function App() {
             byoConnection={byoConnection}
             initialQuickPrompt={quickPromptReq}
             onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
+            initialRefineItem={quickListRefineItem}
+            onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
             onRequireAuth={() => setAuthOpen(true)}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
@@ -308,6 +311,11 @@ export function App() {
         onFindMatches={(item) => {
           setMatchesItemId(item.id);
           setActiveTab('matches');
+        }}
+        onRefineInQuickList={(item) => {
+          setQuickListRefineItem(item);
+          setListMode('quick');
+          setActiveTab('list');
         }}
         onProposeTradeSuccess={() => {
           void qc.invalidateQueries({ queryKey: ['trades'] });

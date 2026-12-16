@@ -34,6 +34,7 @@ import {
   canViewProject,
   createItemWithReturnWants,
   deleteProjectWithGuard,
+  validateAndNormalizeItemInput,
 } from './domain/guards';
 import {
   acceptTrade,
@@ -83,8 +84,10 @@ import { injectItemOgTags } from './og';
 import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
-  normalizeQuickListResponse,
-  parseQuickListHeuristic,
+  buildQuickListUserPrompt,
+  normalizeQuickListDraft,
+  parseOrRefineQuickListHeuristic,
+  reconcileQuickListResult,
   type RawQuickListAiResponse,
 } from './quick-list';
 import {
@@ -505,20 +508,9 @@ export function createApp(ports: AppPorts) {
     status: z.enum(ITEM_STATUSES).optional(),
   });
 
-  const quickListParseSchema = z.object({
-    text: z.string().min(1).max(4000),
-    history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'assistant']),
-          content: z.string().max(4000),
-        })
-      )
-      .optional(),
-  });
-
   const quickListDraftSchema = z.object({
     clientId: z.string().optional(),
+    existingItemId: z.string().optional().nullable(),
     intent: z.enum(ITEM_INTENTS),
     itemKind: z.enum(ITEM_KINDS).default('physical'),
     flexibility: z.enum(FLEXIBILITIES).default('category'),
@@ -542,6 +534,21 @@ export function createApp(ports: AppPorts) {
         })
       )
       .default([]),
+  });
+
+  const quickListParseSchema = z.object({
+    text: z.string().min(1).max(4000),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant']),
+          content: z.string().max(4000),
+        })
+      )
+      .optional(),
+    currentDrafts: z.array(quickListDraftSchema).max(10).optional(),
+    projectName: z.string().max(120).optional(),
+    projectVisibility: z.enum(['private', 'shared']).optional(),
   });
 
   const quickListCommitSchema = z.object({
@@ -1263,27 +1270,63 @@ export function createApp(ports: AppPorts) {
       const me = await getSessionUser(c);
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
+      const currentDrafts = (body.currentDrafts ?? []).map((d) =>
+        normalizeQuickListDraft(d as unknown as Record<string, unknown>, '')
+      );
 
       if (ports.ai.isAvailable()) {
         const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
           tier: 'fast',
           system: QUICK_LIST_SYSTEM_PROMPT,
-          prompt: JSON.stringify({ text: body.text, history: (body.history ?? []).slice(-10) }),
+          prompt: buildQuickListUserPrompt({
+            text: body.text,
+            history: (body.history ?? []).slice(-10),
+            currentDrafts,
+            projectName: body.projectName,
+            projectVisibility: body.projectVisibility,
+          }),
           jsonSchema: QUICK_LIST_JSON_SCHEMA,
-          maxOutputTokens: 1200,
+          maxOutputTokens: 1600,
         });
-        const normalized = normalizeQuickListResponse(aiRes, body.text);
-        if (normalized) {
-          return c.json(normalized);
+        const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text);
+        if (reconciled) {
+          return c.json(reconciled);
         }
       }
 
-      return c.json(parseQuickListHeuristic(body.text));
+      return c.json(
+        parseOrRefineQuickListHeuristic(body.text, currentDrafts, {
+          projectName: body.projectName,
+          projectVisibility: body.projectVisibility,
+        })
+      );
     })
     .post('/api/quick-list/commit', zValidator('json', quickListCommitSchema), async (c) => {
       const me = await getSessionUser(c);
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
+
+      const existingIds = Array.from(
+        new Set(
+          body.items
+            .map((d) => d.existingItemId?.trim())
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const existingRowsMap = new Map<string, typeof items.$inferSelect>();
+      if (existingIds.length > 0) {
+        const rows = await db.select().from(items).where(inArray(items.id, existingIds));
+        for (const r of rows) existingRowsMap.set(r.id, r);
+        for (const id of existingIds) {
+          const found = existingRowsMap.get(id);
+          if (!found) {
+            return c.json({ error: `Existing item ${id} not found` }, 404);
+          }
+          if (found.ownerId !== me.id && me.role !== 'admin') {
+            return c.json({ error: 'Forbidden: cannot edit another user listing' }, 403);
+          }
+        }
+      }
 
       const [defaultLoc] = await db
         .select()
@@ -1291,6 +1334,48 @@ export function createApp(ports: AppPorts) {
         .where(eq(userLocations.userId, me.id))
         .orderBy(desc(userLocations.isDefault))
         .limit(1);
+
+      const prepared = [];
+      for (const rawDraft of body.items) {
+        const draft = normalizeQuickListDraft(rawDraft as unknown as Record<string, unknown>, '');
+        const existing = draft.existingItemId ? existingRowsMap.get(draft.existingItemId) : undefined;
+        const input: CreateItemInput = {
+          intent: draft.intent,
+          itemKind: draft.itemKind,
+          flexibility: draft.flexibility,
+          condition: draft.condition,
+          category: draft.category,
+          name: draft.name,
+          description: draft.description,
+          imageUrls: existing?.imageUrls ?? [],
+          specifications: draft.specifications,
+          estimatedValueTier: draft.estimatedValueTier,
+          locationId: existing ? existing.locationId : (defaultLoc?.id ?? null),
+          lat: existing ? existing.lat : (defaultLoc?.lat ?? null),
+          lng: existing ? existing.lng : (defaultLoc?.lng ?? null),
+          displayArea: existing ? existing.displayArea : (defaultLoc?.displayArea ?? null),
+          deliveryMethods: draft.deliveryMethods,
+          desiredCategories: draft.desiredCategories,
+          desiredSummary: draft.desiredSummary ?? null,
+          returnWants: draft.returnWants.map((w) => ({
+            name: w.name,
+            category: w.category,
+            description: w.description,
+            flexibility: w.flexibility ?? 'category',
+            estimatedValueTier: w.estimatedValueTier,
+          })),
+          projectId: null,
+        };
+        try {
+          const { normalized } = validateAndNormalizeItemInput(input);
+          prepared.push({ existing, input: normalized });
+        } catch (err) {
+          return c.json(
+            { error: err instanceof Error ? err.message : 'Invalid Quick-List item payload' },
+            400
+          );
+        }
+      }
 
       let createdProject: (typeof projects.$inferSelect) | null = null;
       if (body.saveAsProject) {
@@ -1317,54 +1402,167 @@ export function createApp(ports: AppPorts) {
         tradesCompleted: me.tradesCompleted,
       };
       const createdItems = [];
+      const updatedItems = [];
 
-      for (const draft of body.items) {
-        const input: CreateItemInput = {
-          intent: draft.intent,
-          itemKind: draft.itemKind,
-          flexibility: draft.flexibility,
-          condition: draft.condition,
-          category: draft.category,
-          name: draft.name,
-          description: draft.description,
-          imageUrls: [],
-          specifications: draft.specifications,
-          estimatedValueTier: draft.estimatedValueTier,
-          locationId: defaultLoc?.id ?? null,
-          lat: defaultLoc?.lat ?? null,
-          lng: defaultLoc?.lng ?? null,
-          displayArea: defaultLoc?.displayArea ?? null,
-          deliveryMethods: draft.deliveryMethods,
-          desiredCategories: draft.desiredCategories,
-          desiredSummary: draft.desiredSummary ?? null,
-          returnWants: draft.returnWants.map((w) => ({
-            name: w.name,
-            category: w.category,
-            description: w.description,
-            flexibility: w.flexibility ?? 'category',
-            estimatedValueTier: w.estimatedValueTier,
-          })),
-          projectId: createdProject?.id ?? null,
-        };
-        const { item } = await createItemWithReturnWants(ports, me.id, input);
-        createdItems.push(serializeItemRow(item, ownerInfo));
+      for (const entry of prepared) {
+        if (!entry.existing) {
+          const { item } = await createItemWithReturnWants(ports, me.id, {
+            ...entry.input,
+            projectId: createdProject?.id ?? null,
+          });
+          createdItems.push(serializeItemRow(item, ownerInfo));
+          continue;
+        }
+
+        const existing = entry.existing;
+        const normalized = entry.input;
+        const embText = buildItemEmbeddingText({
+          name: normalized.name,
+          category: normalized.category,
+          description: normalized.description,
+          specifications: normalized.specifications,
+          condition: normalized.condition,
+        });
+        const vecs = await ports.ai.embed([embText]).catch(() => []);
+        const nextEmbedding =
+          Array.isArray(vecs[0]) && vecs[0].length === 384
+            ? vecs[0]
+            : embedTextDeterministic(embText);
+
+        let nextDesiredEmbedding: number[] | null = null;
+        if (
+          normalized.intent === 'offer_trade' &&
+          (normalized.desiredSummary ||
+            normalized.desiredCategories.length > 0 ||
+            normalized.returnWants.length > 0)
+        ) {
+          const desiredParts = [
+            normalized.desiredSummary ?? '',
+            normalized.desiredCategories.join(' '),
+            ...normalized.returnWants.map((w) => `${w.name} ${w.category} ${w.description ?? ''}`),
+          ]
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (desiredParts.length > 0) {
+            const dVecs = await ports.ai.embed([desiredParts.join(' | ')]).catch(() => []);
+            nextDesiredEmbedding =
+              Array.isArray(dVecs[0]) && dVecs[0].length === 384
+                ? dVecs[0]
+                : embedTextDeterministic(desiredParts.join(' | '));
+          }
+        }
+
+        const [updated] = await db
+          .update(items)
+          .set({
+            intent: normalized.intent,
+            itemKind: normalized.itemKind,
+            flexibility: normalized.flexibility,
+            condition: normalized.condition,
+            category: normalized.category,
+            name: normalized.name,
+            description: normalized.description,
+            specifications: normalized.specifications,
+            estimatedValueTier: normalized.estimatedValueTier,
+            deliveryMethods: normalized.deliveryMethods,
+            desiredCategories: normalized.desiredCategories,
+            desiredSummary: normalized.desiredSummary ?? null,
+            embedding: nextEmbedding,
+            desiredEmbedding: nextDesiredEmbedding,
+            updatedAt: new Date(),
+          })
+          .where(eq(items.id, existing.id))
+          .returning();
+
+        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+
+        if (normalized.intent === 'offer_trade' && normalized.returnWants.length > 0) {
+          const existingWants = await db
+            .select({ name: items.name })
+            .from(items)
+            .where(eq(items.linkedOfferId, existing.id));
+          const existingWantNames = new Set(
+            existingWants.map((w) => w.name.trim().toLowerCase())
+          );
+
+          for (const wantDraft of normalized.returnWants) {
+            const wantKey = wantDraft.name.trim().toLowerCase();
+            if (existingWantNames.has(wantKey)) continue;
+            existingWantNames.add(wantKey);
+            const wantText = buildItemEmbeddingText({
+              name: wantDraft.name,
+              category: wantDraft.category,
+              description: wantDraft.description ?? wantDraft.name,
+            });
+            const wVecs = await ports.ai.embed([wantText]).catch(() => []);
+            const wantEmbedding =
+              Array.isArray(wVecs[0]) && wVecs[0].length === 384
+                ? wVecs[0]
+                : embedTextDeterministic(wantText);
+            const [spawned] = await db
+              .insert(items)
+              .values({
+                ownerId: me.id,
+                intent: 'want',
+                itemKind: normalized.itemKind,
+                flexibility: wantDraft.flexibility,
+                condition: 'not_applicable',
+                status: 'available',
+                category: wantDraft.category,
+                name: wantDraft.name.trim(),
+                description: (wantDraft.description ?? `Looking for ${wantDraft.name}`).trim(),
+                imageUrls: [],
+                specifications: {},
+                estimatedValueTier: wantDraft.estimatedValueTier ?? normalized.estimatedValueTier,
+                locationId: existing.locationId,
+                lat: existing.lat,
+                lng: existing.lng,
+                displayArea: existing.displayArea,
+                deliveryMethods: normalized.deliveryMethods,
+                desiredCategories: [],
+                desiredSummary: null,
+                linkedOfferId: existing.id,
+                embedding: wantEmbedding,
+                desiredEmbedding: null,
+              })
+              .returning();
+            await ports.jobs.enqueue('materialize_edges', { itemId: spawned.id });
+          }
+        }
+
+        ports.jobs.kick();
+
+        if (createdProject) {
+          await db
+            .insert(projectItems)
+            .values({
+              projectId: createdProject.id,
+              itemId: updated.id,
+              addedByUserId: me.id,
+            })
+            .onConflictDoNothing();
+        }
+
+        updatedItems.push(serializeItemRow(updated, ownerInfo));
       }
 
+      const totalCount = createdItems.length + updatedItems.length;
       return c.json(
         {
           createdItems,
+          updatedItems,
           project: createdProject
             ? {
                 ...createdProject,
                 ownerName: me.name,
-                itemCount: createdItems.length,
+                itemCount: totalCount,
                 uniqueOwnerCount: 1,
                 createdAt: toIsoString(createdProject.createdAt)!,
                 updatedAt: toIsoString(createdProject.updatedAt)!,
               }
             : null,
         },
-        201
+        createdItems.length > 0 ? 201 : 200
       );
     })
 

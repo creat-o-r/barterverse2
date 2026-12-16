@@ -135,6 +135,7 @@ export interface ItemsFilterParams {
 
 export interface QuickListDraftItem {
   clientId?: string;
+  existingItemId?: string | null;
   intent: ItemIntent;
   itemKind: ItemKind;
   flexibility: Flexibility;
@@ -156,14 +157,25 @@ export interface QuickListDraftItem {
   }>;
 }
 
+export interface QuickListChangeDTO {
+  kind: 'added' | 'updated' | 'removed';
+  clientId?: string;
+  itemName: string;
+  detail?: string;
+}
+
 export interface QuickListParseResponse {
   assistantReply: string;
   extractedItems: QuickListDraftItem[];
+  mode?: 'replace' | 'append';
+  changes?: QuickListChangeDTO[];
   suggestedProjectName?: string;
+  suggestedProjectVisibility?: 'private' | 'shared';
 }
 
 export interface QuickListCommitResponse {
   createdItems: ItemDTO[];
+  updatedItems?: ItemDTO[];
   project?: ProjectDTO | null;
 }
 
@@ -574,11 +586,20 @@ export const api = {
   },
 
   // Quick-List
-  parseQuickList(text: string, history?: Array<{ role: 'user' | 'assistant'; content: string }>) {
+  parseQuickList(
+    text: string,
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>,
+    opts?: {
+      currentDrafts?: QuickListDraftItem[];
+      projectName?: string;
+      projectVisibility?: 'private' | 'shared';
+    }
+  ) {
+    const isRefining = Boolean(opts?.currentDrafts && opts.currentDrafts.length > 0);
     return trackAiActivity(
       {
         kind: 'quick_list',
-        label: 'Quick-List Extract',
+        label: isRefining ? 'Quick-List Refine' : 'Quick-List Extract',
         detail: text.slice(0, 48),
         source: 'platform',
         provider: platformProviderLabel(),
@@ -586,7 +607,13 @@ export const api = {
       () =>
         request<QuickListParseResponse>('/api/quick-list/parse', {
           method: 'POST',
-          body: JSON.stringify({ text, history }),
+          body: JSON.stringify({
+            text,
+            history,
+            currentDrafts: opts?.currentDrafts,
+            projectName: opts?.projectName,
+            projectVisibility: opts?.projectVisibility,
+          }),
         })
     );
   },
