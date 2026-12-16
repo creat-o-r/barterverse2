@@ -14,13 +14,8 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import {
-  formatValueTierCompact,
-  formatValueTierOption,
-} from '../../core/domain/types';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
-import { ValueTierBadge, ValueTierParityPill } from '../components/ValueTier';
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import { intentBadge } from './DiscoverView';
 
@@ -212,14 +207,13 @@ export function ItemDetailModal({
   const specEntries = Object.entries(item.specifications ?? {});
   const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== item.id);
   const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
-  const selectedMine = myOfferables.find((mine) => mine.id === selectedMineId) ?? null;
 
   return (
     <ModalDialog
       open={Boolean(item)}
       onClose={onClose}
       title={item.name}
-      subtitle={`${item.category} · ${item.itemKind} · ${formatValueTierOption(item.estimatedValueTier, item.itemKind)}`}
+      subtitle={`${item.category} · ${item.itemKind}`}
       size="lg"
       headerActions={
         <button type="button" onClick={handleShare} className="bv-btn bv-btn-secondary text-xs py-1.5">
@@ -293,13 +287,6 @@ export function ItemDetailModal({
           >
             {badge.label}
           </span>
-          <ValueTierBadge
-            tier={item.estimatedValueTier}
-            itemKind={item.itemKind}
-            variant="full"
-            interactive
-            isGift={item.intent === 'offer_gift'}
-          />
           <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
             Flexibility: {item.flexibility}
           </span>
@@ -472,38 +459,29 @@ export function ItemDetailModal({
               {item.intent === 'offer_gift' ? 'Request This Gift' : 'Propose Direct Swap'}
             </h2>
             {item.intent !== 'offer_gift' ? (
-              <div className="space-y-2">
-                <div>
-                  <label
-                    htmlFor="propose-my-item"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                  >
-                    Offer one of your available items
-                  </label>
-                  <select
-                    id="propose-my-item"
-                    value={selectedMineId}
-                    onChange={(e) => setProposeMyItemId(e.target.value)}
-                    className="bv-select text-xs"
-                  >
-                    {myOfferables.length === 0 ? (
-                      <option value="">No available items yet — create one first</option>
-                    ) : (
-                      myOfferables.map((mine) => (
-                        <option key={mine.id} value={mine.id}>
-                          {mine.name} ({mine.category} · {formatValueTierCompact(mine.estimatedValueTier, mine.itemKind)})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-                {selectedMine ? (
-                  <ValueTierParityPill
-                    myTier={selectedMine.estimatedValueTier}
-                    otherTier={item.estimatedValueTier}
-                    showDetail
-                  />
-                ) : null}
+              <div>
+                <label
+                  htmlFor="propose-my-item"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Offer one of your available items
+                </label>
+                <select
+                  id="propose-my-item"
+                  value={selectedMineId}
+                  onChange={(e) => setProposeMyItemId(e.target.value)}
+                  className="bv-select text-xs"
+                >
+                  {myOfferables.length === 0 ? (
+                    <option value="">No available items yet — create one first</option>
+                  ) : (
+                    myOfferables.map((mine) => (
+                      <option key={mine.id} value={mine.id}>
+                        {mine.name} ({mine.category})
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
             ) : null}
             <div>

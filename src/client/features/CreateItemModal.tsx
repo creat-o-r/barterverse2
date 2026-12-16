@@ -6,8 +6,6 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
-  VALUE_TIERS,
-  formatValueTierCompact,
   type CreateItemInput,
   type DeliveryMethod,
   type Flexibility,
@@ -17,7 +15,6 @@ import {
   type ReturnWantDraft,
 } from '../../core/domain/types';
 import { ModalDialog } from '../components/ModalDialog';
-import { ValueTierSelector } from '../components/ValueTier';
 import { api, type UserProfileDTO } from '../lib/api';
 
 interface CreateItemModalProps {
@@ -54,7 +51,6 @@ export function CreateItemModal({
   const [category, setCategory] = useState('Electronics');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [estimatedValueTier, setEstimatedValueTier] = useState(3);
   const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
   const [locationId, setLocationId] = useState('');
   const [displayArea, setDisplayArea] = useState('Downtown');
@@ -71,7 +67,7 @@ export function CreateItemModal({
   const [desiredSummary, setDesiredSummary] = useState('');
   const [desiredCategories, setDesiredCategories] = useState<string[]>([]);
   const [returnWants, setReturnWants] = useState<ReturnWantDraft[]>([
-    { name: '', category: 'Electronics', flexibility: 'category', estimatedValueTier: 3 },
+    { name: '', category: 'Electronics', flexibility: 'category' },
   ]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -139,7 +135,6 @@ export function CreateItemModal({
         description: description.trim(),
         imageUrls,
         specifications: specMap,
-        estimatedValueTier,
         locationId: loc ? loc.id : null,
         lat: loc ? loc.lat : null,
         lng: loc ? loc.lng : null,
@@ -165,7 +160,7 @@ export function CreateItemModal({
       setName('');
       setDescription('');
       setDesiredSummary('');
-      setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category', estimatedValueTier: 3 }]);
+      setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category' }]);
       setImageUrls([]);
       setSpecs([]);
       onCreated();
@@ -275,15 +270,6 @@ export function CreateItemModal({
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="sm:col-span-2">
-            <ValueTierSelector
-              itemKind={itemKind}
-              value={estimatedValueTier}
-              onChange={setEstimatedValueTier}
-              isGift={intent === 'offer_gift'}
-            />
           </div>
 
           <div>
@@ -591,7 +577,6 @@ export function CreateItemModal({
                           name: '',
                           category: 'Electronics',
                           flexibility: 'category',
-                          estimatedValueTier: estimatedValueTier,
                         },
                       ])
                     }
@@ -613,7 +598,7 @@ export function CreateItemModal({
                         p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
                       )
                     }
-                    className="bv-input sm:col-span-5 text-xs"
+                    className="bv-input sm:col-span-6 text-xs"
                   />
                   <select
                     aria-label="Return want category"
@@ -623,7 +608,7 @@ export function CreateItemModal({
                         p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
                       )
                     }
-                    className="bv-select sm:col-span-3 text-xs"
+                    className="bv-select sm:col-span-4 text-xs"
                   >
                     {CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -631,31 +616,13 @@ export function CreateItemModal({
                       </option>
                     ))}
                   </select>
-                  <select
-                    aria-label="Return want value tier"
-                    value={rw.estimatedValueTier ?? estimatedValueTier}
-                    onChange={(e) =>
-                      setReturnWants((p) =>
-                        p.map((x, i) =>
-                          i === idx ? { ...x, estimatedValueTier: Number(e.target.value) } : x
-                        )
-                      )
-                    }
-                    className="bv-select sm:col-span-3 text-xs"
-                  >
-                    {VALUE_TIERS.map((t) => (
-                      <option key={t.tier} value={t.tier}>
-                        {formatValueTierCompact(t.tier)}
-                      </option>
-                    ))}
-                  </select>
                   <button
                     type="button"
                     onClick={() => setReturnWants((p) => p.filter((_, i) => i !== idx))}
                     aria-label="Remove return want"
-                    className="bv-btn bv-btn-ghost sm:col-span-1 text-xs py-1 px-2 text-[var(--accent-rose)]"
+                    className="bv-btn bv-btn-ghost sm:col-span-2 text-xs py-1"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
                   </button>
                 </div>
               ))}

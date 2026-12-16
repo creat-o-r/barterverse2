@@ -146,7 +146,7 @@ export const createItemSchema = z.object({
   description: z.string().min(3).max(4000),
   imageUrls: z.array(z.string().max(500)).max(5).default([]),
   specifications: z.record(z.string(), z.string()).default({}),
-  estimatedValueTier: z.number().int().min(1).max(5).default(3),
+  estimatedValueTier: z.number().int().min(1).max(5).optional(),
   locationId: z.string().optional().nullable(),
   lat: z.number().min(-90).max(90).optional().nullable(),
   lng: z.number().min(-180).max(180).optional().nullable(),
@@ -162,6 +162,9 @@ export const createItemSchema = z.object({
   projectId: z.string().optional().nullable(),
 });
 export type CreateItemInput = z.infer<typeof createItemSchema>;
+export type NormalizedCreateItemInput = Omit<CreateItemInput, 'estimatedValueTier'> & {
+  estimatedValueTier: number;
+};
 
 export interface RawEdgeFeatures {
   vecCos: number;
@@ -385,185 +388,55 @@ export type RealtimeEvent =
   | { type: 'typing'; userId: string; userName: string; isTyping: boolean }
   | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus };
 
-export const VALUE_TIER_NUMBERS = [1, 2, 3, 4, 5] as const;
-export type ValueTierNumber = (typeof VALUE_TIER_NUMBERS)[number];
-export type ValueTierTone = 'slate' | 'emerald' | 'teal' | 'indigo' | 'amber';
-
-export interface ValueTierInfo {
-  tier: ValueTierNumber;
-  label: string;
-  generalAnchor: string;
-  anchorByKind: Record<ItemKind, string>;
-  examplesByKind: Record<ItemKind, string>;
-  tone: ValueTierTone;
-}
-
-export const VALUE_TIERS: readonly ValueTierInfo[] = [
-  {
-    tier: 1,
-    label: 'Small',
-    generalAnchor: 'Pocket item or quick favor',
-    anchorByKind: {
-      physical: 'Pocket / accessory',
-      service: 'Quick favor',
-      digital: 'Small file / tip',
-    },
-    examplesByKind: {
-      physical: 'Books, cables, spare foam tiles, small parts',
-      service: '30-min favor, quick errand, brief advice',
-      digital: 'Short guide, preset, quick review',
-    },
-    tone: 'slate',
-  },
-  {
-    tier: 2,
-    label: 'Everyday',
-    generalAnchor: 'Common item or 1–2h help',
-    anchorByKind: {
-      physical: 'Common item',
-      service: '1–2h help',
-      digital: 'Template / asset',
-    },
-    examplesByKind: {
-      physical: 'Cookware, yoga gear, board games, desk lamp',
-      service: '1–2h tutoring, minor repair, short task',
-      digital: 'Icon pack, sheet template, starter asset',
-    },
-    tone: 'emerald',
-  },
-  {
-    tier: 3,
-    label: 'Substantial',
-    generalAnchor: 'Solid gear or half-day skill',
-    anchorByKind: {
-      physical: 'Solid gear',
-      service: 'Half-day skill',
-      digital: 'Full kit / audit',
-    },
-    examplesByKind: {
-      physical: 'Prime lenses, keyboards, studio panels, furniture',
-      service: '4h licensed trade work, photo shoot, coaching',
-      digital: 'Complete design kit, site or code audit',
-    },
-    tone: 'teal',
-  },
-  {
-    tier: 4,
-    label: 'Major',
-    generalAnchor: 'High-end gear or full-day skill',
-    anchorByKind: {
-      physical: 'High-end gear',
-      service: 'Full-day skill',
-      digital: 'Custom build',
-    },
-    examplesByKind: {
-      physical: 'Tablets, cameras, guitars, espresso machines',
-      service: 'Full-day craft work, event coverage, installation',
-      digital: 'Custom app feature, full brand package',
-    },
-    tone: 'indigo',
-  },
-  {
-    tier: 5,
-    label: 'Flagship',
-    generalAnchor: 'Centerpiece gear or multi-day project',
-    anchorByKind: {
-      physical: 'Centerpiece gear',
-      service: 'Multi-day project',
-      digital: 'Full system',
-    },
-    examplesByKind: {
-      physical: 'Pro laptops, studio rigs, bikes, major gear',
-      service: 'Multi-day renovation, ongoing consulting, major build',
-      digital: 'End-to-end platform, complete course suite',
-    },
-    tone: 'amber',
-  },
-] as const;
-
-export function getValueTierInfo(tier: number): ValueTierInfo {
-  const safeTier = Number.isFinite(tier) ? Math.min(5, Math.max(1, Math.round(tier))) : 3;
-  return VALUE_TIERS[safeTier - 1]!;
-}
-
-export function getValueTierAnchor(tier: number, itemKind?: ItemKind): string {
-  const info = getValueTierInfo(tier);
-  return itemKind ? info.anchorByKind[itemKind] : info.generalAnchor;
-}
-
-export function getValueTierExamples(tier: number, itemKind?: ItemKind): string {
-  const info = getValueTierInfo(tier);
-  if (itemKind) {
-    return info.examplesByKind[itemKind];
+/**
+ * Silently infers an internal 1-5 fairness band from listing metadata when the caller
+ * does not explicitly supply one. Never exposed in the UI.
+ */
+export function inferEstimatedValueTier(input: {
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  itemKind?: ItemKind;
+  condition?: ItemCondition;
+  intent?: ItemIntent;
+}): number {
+  if (input.intent === 'offer_gift') {
+    return 1;
   }
-  return `${info.examplesByKind.physical}; or ${info.examplesByKind.service.toLowerCase()}`;
-}
-
-export function formatValueTierOption(tier: number, itemKind?: ItemKind): string {
-  const info = getValueTierInfo(tier);
-  return itemKind
-    ? `Tier ${info.tier} · ${info.label} (${info.anchorByKind[itemKind]})`
-    : `Tier ${info.tier} · ${info.label}`;
-}
-
-export function formatValueTierCompact(tier: number, itemKind?: ItemKind): string {
-  const info = getValueTierInfo(tier);
-  return itemKind
-    ? `Tier ${info.tier} · ${info.label} (${info.anchorByKind[itemKind]})`
-    : `Tier ${info.tier} · ${info.label}`;
-}
-
-export interface TierParityInfo {
-  delta: number;
-  status: 'gift' | 'even' | 'close' | 'gap' | 'lopsided';
-  shortLabel: string;
-  detail: string;
-}
-
-export function getTierParityInfo(
-  tierA: number,
-  tierB: number,
-  isGift = false
-): TierParityInfo {
-  if (isGift) {
-    return {
-      delta: 0,
-      status: 'gift',
-      shortLabel: 'Free Gift',
-      detail: 'Gifts are freely shared — no equal swap expected.',
-    };
+  const text = `${input.name} ${input.description ?? ''} ${input.category ?? ''}`.toLowerCase();
+  let tier = 3;
+  if (
+    /\b(macbook pro|leica|hasselblad|cinema camera|e-?bike|gravel bike|carbon bike|server rack|full renovation|multi-day|grand piano|workstation)\b/i.test(
+      text
+    )
+  ) {
+    tier = 5;
+  } else if (
+    /\b(ipad|macbook|laptop|mirrorless|sony a7|fujifilm|guitar|stratocaster|espresso|breville|sofa|couch|synth|monitors|4k|full-day|bicycle|drone|projector)\b/i.test(
+      text
+    )
+  ) {
+    tier = 4;
+  } else if (
+    /\b(cable|cables|adapter|book|paperback|foam|tiles|mug|case|strap|cap|30[- ]?min|quick favor|stickers|patch)\b/i.test(
+      text
+    )
+  ) {
+    tier = 1;
+  } else if (
+    /\b(yoga|skillet|pan|lamp|board game|mouse|headphone|tripod|backpack|kettle|1h|2h|1–2h|tutoring|errand)\b/i.test(
+      text
+    )
+  ) {
+    tier = 2;
   }
-  const a = getValueTierInfo(tierA);
-  const b = getValueTierInfo(tierB);
-  const delta = Math.abs(a.tier - b.tier);
-  if (delta === 0) {
-    return {
-      delta,
-      status: 'even',
-      shortLabel: 'Even Tier',
-      detail: `Both are Tier ${a.tier} · ${a.label} — balanced trade.`,
-    };
+
+  if (input.itemKind === 'physical') {
+    if (input.condition === 'for_parts') {
+      tier = Math.max(1, tier - 1);
+    } else if (input.condition === 'fair' && tier >= 4) {
+      tier -= 1;
+    }
   }
-  if (delta === 1) {
-    return {
-      delta,
-      status: 'close',
-      shortLabel: 'Close Tier',
-      detail: `One tier apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — strong swap balance.`,
-    };
-  }
-  if (delta === 2) {
-    return {
-      delta,
-      status: 'gap',
-      shortLabel: 'Tier Gap',
-      detail: `Two tiers apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — consider bundling an extra item to balance.`,
-    };
-  }
-  return {
-    delta,
-    status: 'lopsided',
-    shortLabel: 'Large Tier Gap',
-    detail: `Three+ tiers apart (Tier ${a.tier} ${a.label} vs Tier ${b.tier} ${b.label}) — heavily unbalanced for a 1-for-1 trade.`,
-  };
+  return Math.min(5, Math.max(1, tier));
 }

@@ -147,74 +147,42 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('makes value tiers obvious in Discover, Tier Guide popover, and List Item selector', async ({
+  test('keeps value tiers hidden from the UI and enforces zero currency symbols', async ({
     page,
   }) => {
     const pageErrors: Error[] = [];
     page.on('pageerror', (err) => pageErrors.push(err));
 
     await page.goto('/');
+    await expect(page.getByText(/Breville Barista Express/i).first()).toBeVisible();
 
-    // Discover immediately renders the always-visible Swap Tiers bar & kind-aware cards with zero $ currency
-    const tierStrip = page.getByTestId('value-tier-strip');
-    await expect(tierStrip).toBeVisible();
-    await expect(tierStrip.getByText('Tier 1 · Small')).toBeVisible();
-    await expect(tierStrip.getByText('Tier 5 · Flagship')).toBeVisible();
-    await expect(page.getByText(/Tier 3 · Substantial \(Solid gear\)/i).first()).toBeVisible();
-    await expect(page.getByText(/Tier 3 · Substantial \(Half-day skill\)/i).first()).toBeVisible();
+    // No tier bars, badges, or currency symbols appear in Discover
+    await expect(page.getByTestId('value-tier-strip')).toHaveCount(0);
+    await expect(page.getByTestId('value-tier-guide-btn')).toHaveCount(0);
+    await expect(page.getByTestId('value-tier-badge')).toHaveCount(0);
     const bodyText = await page.locator('body').innerText();
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
 
-    // Clicking a Swap Tier pill filters Discover items via /api/items?valueTier=4
-    await tierStrip.getByRole('button', { name: /Tier 4 · Major/i }).click();
-    await expect(page.getByText(/Tier 4 · Major \(High-end gear\)/i).first()).toBeVisible();
-    await tierStrip.getByRole('button', { name: 'All Tiers' }).click();
-
-    // Swap Tier popover explains all 5 barter levels with zero $ currency
-    await page.getByTestId('value-tier-guide-btn').click();
-    const guidePopover = page.getByTestId('value-tier-guide-popover');
-    await expect(guidePopover).toBeVisible();
-    await expect(guidePopover.getByText(/Swap Tier Guide \(1–5\)/i)).toBeVisible();
-    await expect(guidePopover.getByText('Pocket item or quick favor')).toBeVisible();
-    await expect(guidePopover.getByText('Centerpiece gear or multi-day project')).toBeVisible();
-    expect(await guidePopover.innerText()).not.toContain('$');
-    await guidePopover.getByRole('button', { name: 'Close swap tier guide' }).click();
-
-    // List Item modal displays 5 visual radio Swap Tier cards tailored to Item Kind
+    // List Item modal has no tier picker; user just fills item details and publishes
     await signInAsDemo(page, 'Alice');
     await page.getByRole('button', { name: /List Item/i }).first().click();
 
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('Tier 1', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Solid gear', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('High-end gear', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Centerpiece gear', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Half-day skill', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText(/Swap Tier/i)).toHaveCount(0);
+    await expect(dialog.getByText(/Estimated Value Tier/i)).toHaveCount(0);
 
-    // Switching Item Kind to service switches anchors to time/skill effort
-    await dialog.locator('#item-kind').selectOption('service');
-    await expect(dialog.getByText('Half-day skill', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Full-day skill', { exact: true })).toBeVisible();
-
-    // Switching back to physical restores gear anchors
-    await dialog.locator('#item-kind').selectOption('physical');
-    await expect(dialog.getByText('High-end gear', { exact: true })).toBeVisible();
-
-    await dialog.locator('label', { hasText: 'Major' }).click();
-    await expect(dialog.getByText(/Tier 4 · Major \(High-end gear\):/i)).toBeVisible();
-
-    const uniqueTitle = `Major Tier Camera ${Date.now()}`;
+    const uniqueTitle = `Mirrorless Camera ${Date.now()}`;
     await dialog.locator('#item-name').fill(uniqueTitle);
     await dialog.locator('#item-desc').fill('Clean mirrorless body, ready to swap.');
     await dialog.getByRole('button', { name: 'Publish Listing' }).click();
 
     await expect(page.getByText(uniqueTitle).first()).toBeVisible();
-    await expect(page.getByText(/Tier 4 · Major \(High-end gear\)/i).first()).toBeVisible();
+    await expect(page.getByTestId('value-tier-badge')).toHaveCount(0);
 
-    // Quick-List also shows Swap Tiers strip immediately before extracting cards
+    // Quick-List also keeps tier UI hidden
     await page.getByRole('button', { name: /Quick-List/i }).first().click();
-    await expect(page.getByTestId('value-tier-strip')).toBeVisible();
-    await expect(page.getByTestId('value-tier-strip').getByText('Tier 1 · Small')).toBeVisible();
+    await expect(page.getByTestId('value-tier-strip')).toHaveCount(0);
+    await expect(page.getByTestId('value-tier-guide-btn')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 
