@@ -1,5 +1,5 @@
 import { Plus, Zap } from 'lucide-react';
-import type { UserProfileDTO } from '../lib/api';
+import type { ItemDTO, UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import { CreateItemForm } from './CreateItemModal';
 import { QuickListView } from './QuickListView';
@@ -18,6 +18,8 @@ interface ListViewProps {
   byoConnection: ByoAiConnection | null;
   initialQuickPrompt?: QuickListPromptRequest | null;
   onConsumeInitialQuickPrompt?: () => void;
+  initialRefineItem?: ItemDTO | null;
+  onConsumeInitialRefineItem?: () => void;
   onRequireAuth: () => void;
   onDone: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -30,6 +32,8 @@ export function ListView({
   byoConnection,
   initialQuickPrompt,
   onConsumeInitialQuickPrompt,
+  initialRefineItem,
+  onConsumeInitialRefineItem,
   onRequireAuth,
   onDone,
   onNotify,
@@ -102,6 +106,8 @@ export function ListView({
           byoConnection={byoConnection}
           initialPrompt={initialQuickPrompt}
           onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
+          initialRefineItem={initialRefineItem}
+          onConsumeInitialRefineItem={onConsumeInitialRefineItem}
           onRequireAuth={onRequireAuth}
           onCommitted={onDone}
           onNotify={onNotify}

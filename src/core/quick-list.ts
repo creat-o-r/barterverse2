@@ -22,6 +22,7 @@ export interface QuickListReturnWant {
 
 export interface QuickListDraft {
   clientId: string;
+  existingItemId?: string | null;
   intent: ItemIntent;
   itemKind: ItemKind;
   flexibility: Flexibility;
@@ -29,6 +30,7 @@ export interface QuickListDraft {
   category: string;
   name: string;
   description: string;
+  imageUrls?: string[];
   estimatedValueTier: number;
   deliveryMethods: DeliveryMethod[];
   specifications: Record<string, string>;
@@ -37,46 +39,67 @@ export interface QuickListDraft {
   returnWants: QuickListReturnWant[];
 }
 
+export interface QuickListChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface QuickListChange {
+  kind: 'added' | 'updated' | 'removed';
+  clientId?: string;
+  itemName: string;
+  detail?: string;
+}
+
 export interface QuickListParseResult {
   assistantReply: string;
   extractedItems: QuickListDraft[];
+  mode?: 'replace' | 'append';
+  changes?: QuickListChange[];
   suggestedProjectName?: string;
+  suggestedProjectVisibility?: 'private' | 'shared';
 }
 
 export interface RawQuickListAiResponse {
   assistantReply?: string;
+  action?: 'replace_all' | 'append' | 'no_change';
   extractedItems?: Array<Record<string, unknown>>;
   suggestedProjectName?: string;
+  suggestedProjectVisibility?: 'private' | 'shared';
 }
 
-export const QUICK_LIST_SYSTEM_PROMPT = `You are BarterVerse's Quick-List listing extractor.
-Extract 1 to 6 structured, ready-to-publish barter listings from messy, shorthand, or typo-filled user text.
+export const QUICK_LIST_SYSTEM_PROMPT = `You are BarterVerse's Conversational Quick-List assistant.
+You extract 1 to 6 structured, ready-to-publish barter listings from messy, shorthand, or typo-filled user text, AND iteratively refine existing draft cards or loaded live listings across multi-turn chat.
 
 Rules:
 1. Silently correct obvious typos and expand shorthand in "name" and "description" (for example, "xtra large" -> "XL" / "Extra Large", "brokenm" -> "broken").
-2. Output exact canonical enums:
+2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications, desiredCategories, desiredSummary, returnWants; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (if no card changed).
+3. Output exact canonical enums:
    - intent: "offer_trade" | "offer_gift" | "want" (default to "offer_trade" unless the user clearly states giving away / gifting or wanting / looking for)
    - itemKind: "physical" | "service" | "digital"
    - flexibility: "strict" | "category" | "any" (MUST be "any" when intent is "offer_gift")
    - condition: "new" | "like_new" | "good" | "fair" | "for_parts" | "not_applicable" (use "for_parts" for broken/damaged/non-working/needs-repair physical items; use "not_applicable" for service or digital items)
    - deliveryMethods: non-empty array from "pickup" | "ship" | "local_delivery" | "public_meetup" | "digital"
-3. Prefer canonical categories: "Sports & Outdoors", "Electronics", "Photography", "Music & Audio", "Home & Furniture", "Tools & DIY", "Services", "Digital", "Clothing & Gear", "General".
-4. Populate "specifications" as a flat key-value string map whenever details like brand, model, size, frameSize, mount, capacity, or color appear (for example, {"brand":"Trek","size":"XL"}).
-5. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
-6. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
-7. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).`;
+4. Prefer canonical categories: "Sports & Outdoors", "Electronics", "Photography", "Music & Audio", "Home & Furniture", "Tools & DIY", "Services", "Digital", "Clothing & Gear", "General".
+5. Populate "specifications" as a flat key-value string map whenever details like brand, model, size, frameSize, mount, capacity, or color appear (for example, {"brand":"Trek","size":"XL"}).
+6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
+7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
+8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
   type: 'object',
   properties: {
     assistantReply: { type: 'string' },
+    action: { type: 'string', enum: ['replace_all', 'append', 'no_change'] },
     suggestedProjectName: { type: 'string' },
+    suggestedProjectVisibility: { type: 'string', enum: ['private', 'shared'] },
     extractedItems: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
           clientId: { type: 'string' },
+          existingItemId: { type: ['string', 'null'] },
           intent: { type: 'string', enum: [...ITEM_INTENTS] },
           itemKind: { type: 'string', enum: [...ITEM_KINDS] },
           flexibility: { type: 'string', enum: [...FLEXIBILITIES] },
@@ -113,6 +136,27 @@ export const QUICK_LIST_JSON_SCHEMA = {
   },
   required: ['assistantReply', 'extractedItems'],
 } as const;
+
+export function buildQuickListUserPrompt(input: {
+  text: string;
+  history?: QuickListChatTurn[];
+  currentDrafts?: QuickListDraft[];
+  projectName?: string;
+  projectVisibility?: 'private' | 'shared';
+}): string {
+  return JSON.stringify({
+    userMessage: input.text,
+    currentDrafts: (input.currentDrafts ?? []).map((draft, index) => ({
+      cardNumber: index + 1,
+      ...draft,
+    })),
+    currentProject: {
+      name: input.projectName ?? '',
+      visibility: input.projectVisibility ?? 'private',
+    },
+    recentHistory: (input.history ?? []).slice(-10),
+  });
+}
 
 const KNOWN_BRANDS: Array<[RegExp, string]> = [
   [/\btrek\b/i, 'Trek'],
@@ -419,60 +463,80 @@ function cleanTypoPhrase(input: string): string {
  */
 export function normalizeQuickListDraft(
   raw: Record<string, unknown>,
-  sourceText = ''
+  sourceText = '',
+  fallbackDraft?: QuickListDraft
 ): QuickListDraft {
   const rawName = typeof raw.name === 'string' ? cleanTypoPhrase(raw.name) : '';
   const rawDesc = typeof raw.description === 'string' ? cleanTypoPhrase(raw.description) : '';
-  const combinedText = `${rawName} ${rawDesc} ${sourceText}`.trim();
+  const combinedText = fallbackDraft
+    ? `${rawName || fallbackDraft.name} ${rawDesc || fallbackDraft.description}`.trim()
+    : `${rawName} ${rawDesc} ${sourceText}`.trim();
 
-  const itemKind = normalizeItemKindValue(raw.itemKind) ?? 'physical';
-  const intent = normalizeIntentValue(raw.intent) ?? 'offer_trade';
+  const itemKind = normalizeItemKindValue(raw.itemKind) ?? fallbackDraft?.itemKind ?? 'physical';
+  const intent = normalizeIntentValue(raw.intent) ?? fallbackDraft?.intent ?? 'offer_trade';
 
   let condition = normalizeConditionValue(raw.condition);
   if (itemKind !== 'physical') {
     condition = 'not_applicable';
   } else if (!condition || condition === 'not_applicable') {
-    condition = inferConditionFromText(combinedText, itemKind);
+    condition =
+      fallbackDraft && fallbackDraft.condition !== 'not_applicable'
+        ? fallbackDraft.condition
+        : inferConditionFromText(combinedText, itemKind);
   }
 
   const flexibility: Flexibility =
     intent === 'offer_gift'
       ? 'any'
-      : normalizeFlexibilityValue(raw.flexibility) ?? 'category';
+      : normalizeFlexibilityValue(raw.flexibility) ?? fallbackDraft?.flexibility ?? 'category';
 
   const rawCategory = typeof raw.category === 'string' ? raw.category.trim() : '';
   const category =
     rawCategory && rawCategory.toLowerCase() !== 'general'
       ? rawCategory.slice(0, 80)
-      : inferCategoryFromText(combinedText);
+      : fallbackDraft?.category || inferCategoryFromText(combinedText);
 
-  const name = (rawName.length >= 2 ? rawName : cleanTypoPhrase(sourceText) || 'Barter Item').slice(
-    0,
-    180
-  );
+  const name = (
+    rawName.length >= 2
+      ? rawName
+      : fallbackDraft?.name || cleanTypoPhrase(sourceText) || 'Barter Item'
+  ).slice(0, 180);
 
   const specifications: Record<string, string> = {};
-  if (raw.specifications && typeof raw.specifications === 'object' && !Array.isArray(raw.specifications)) {
+  const hasExplicitSpecs =
+    raw.specifications !== undefined &&
+    raw.specifications !== null &&
+    typeof raw.specifications === 'object' &&
+    !Array.isArray(raw.specifications);
+
+  if (hasExplicitSpecs) {
     for (const [k, v] of Object.entries(raw.specifications as Record<string, unknown>)) {
       const key = k.trim();
       if (!key || v === null || v === undefined) continue;
       const val = String(v).trim();
       if (val) specifications[key] = val;
     }
+  } else if (fallbackDraft) {
+    Object.assign(specifications, fallbackDraft.specifications);
   }
-  const inferredSpecs = extractSpecificationsFromText(combinedText);
-  for (const [k, v] of Object.entries(inferredSpecs)) {
-    if (!specifications[k]) {
-      specifications[k] = v;
+
+  if (!fallbackDraft) {
+    const inferredSpecs = extractSpecificationsFromText(combinedText);
+    for (const [k, v] of Object.entries(inferredSpecs)) {
+      if (!specifications[k]) {
+        specifications[k] = v;
+      }
     }
   }
 
   const descriptionBase =
     rawDesc.length >= 3
       ? rawDesc
-      : condition === 'for_parts'
-        ? `${name} listed in broken / for parts condition.`
-        : `${name} available for barter.`;
+      : fallbackDraft?.description && fallbackDraft.description.length >= 3
+        ? fallbackDraft.description
+        : condition === 'for_parts'
+          ? `${name} listed in broken / for parts condition.`
+          : `${name} available for barter.`;
   const description = descriptionBase.slice(0, 4000);
 
   const inferredTier = inferEstimatedValueTier({
@@ -483,34 +547,51 @@ export function normalizeQuickListDraft(
     condition,
     intent,
   });
-  let estimatedValueTier = clampTier(raw.estimatedValueTier) ?? inferredTier;
+  let estimatedValueTier =
+    clampTier(raw.estimatedValueTier) ?? fallbackDraft?.estimatedValueTier ?? inferredTier;
   if (intent === 'offer_gift') {
     estimatedValueTier = 1;
   } else if (condition === 'for_parts' && estimatedValueTier >= 4) {
     estimatedValueTier = Math.max(1, estimatedValueTier - 1);
   }
 
-  const deliveryMethods = normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind);
+  const deliveryMethods =
+    Array.isArray(raw.deliveryMethods) && raw.deliveryMethods.length > 0
+      ? normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind)
+      : fallbackDraft?.deliveryMethods?.length
+        ? normalizeDeliveryMethodsValue(fallbackDraft.deliveryMethods, itemKind)
+        : normalizeDeliveryMethodsValue(undefined, itemKind);
 
   const desiredCategories =
-    intent === 'offer_gift' || !Array.isArray(raw.desiredCategories)
+    intent === 'offer_gift'
       ? []
-      : Array.from(
-          new Set(
-            raw.desiredCategories
-              .map((c) => (typeof c === 'string' ? c.trim() : ''))
-              .filter((c) => c.length > 0 && c.length <= 80)
+      : Array.isArray(raw.desiredCategories)
+        ? Array.from(
+            new Set(
+              raw.desiredCategories
+                .map((c) => (typeof c === 'string' ? c.trim() : ''))
+                .filter((c) => c.length > 0 && c.length <= 80)
+            )
           )
-        );
+        : fallbackDraft?.desiredCategories
+          ? [...fallbackDraft.desiredCategories]
+          : [];
 
   const desiredSummary =
-    intent === 'offer_gift' || typeof raw.desiredSummary !== 'string'
+    intent === 'offer_gift'
       ? undefined
-      : raw.desiredSummary.trim().slice(0, 1000) || undefined;
+      : typeof raw.desiredSummary === 'string'
+        ? raw.desiredSummary.trim().slice(0, 1000) || undefined
+        : raw.desiredSummary === null
+          ? undefined
+          : fallbackDraft?.desiredSummary;
 
   const returnWants: QuickListReturnWant[] = [];
-  if (intent === 'offer_trade' && Array.isArray(raw.returnWants)) {
-    for (const rw of raw.returnWants.slice(0, 5)) {
+  if (intent === 'offer_trade') {
+    const srcWants = Array.isArray(raw.returnWants)
+      ? raw.returnWants
+      : fallbackDraft?.returnWants ?? [];
+    for (const rw of srcWants.slice(0, 5)) {
       if (!rw || typeof rw !== 'object') continue;
       const rec = rw as Record<string, unknown>;
       const rwName = typeof rec.name === 'string' ? rec.name.trim() : '';
@@ -535,11 +616,28 @@ export function normalizeQuickListDraft(
     }
   }
 
+  const existingItemId =
+    raw.existingItemId === null
+      ? null
+      : typeof raw.existingItemId === 'string' && raw.existingItemId.trim()
+        ? raw.existingItemId.trim()
+        : fallbackDraft?.existingItemId ?? null;
+
+  const imageUrls = Array.isArray(raw.imageUrls)
+    ? raw.imageUrls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u.length > 0 && u.length <= 500)
+        .slice(0, 5)
+    : fallbackDraft?.imageUrls
+      ? [...fallbackDraft.imageUrls]
+      : undefined;
+
   return {
     clientId:
       typeof raw.clientId === 'string' && raw.clientId.trim()
         ? raw.clientId.trim()
-        : generateClientId(),
+        : fallbackDraft?.clientId || generateClientId(),
+    ...(existingItemId ? { existingItemId } : {}),
     intent,
     itemKind,
     flexibility,
@@ -547,6 +645,7 @@ export function normalizeQuickListDraft(
     category,
     name,
     description,
+    ...(imageUrls !== undefined ? { imageUrls } : {}),
     estimatedValueTier,
     deliveryMethods,
     specifications,
@@ -556,7 +655,7 @@ export function normalizeQuickListDraft(
   };
 }
 
-function stripForbiddenValueCopy(reply: string): string {
+export function stripForbiddenValueCopy(reply: string): string {
   return reply
     .replace(/\b(?:estimated\s*)?(?:value\s*)?tier\s*[1-5]\b/gi, 'swap band')
     .replace(/\$\s*\d+(?:[.,]\d+)?/g, '')
@@ -830,5 +929,687 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
     assistantReply: buildFollowUpReply(extractedItems),
     extractedItems,
     ...(suggestedProjectName ? { suggestedProjectName } : {}),
+  };
+}
+
+function describeDraftFieldDiff(prev: QuickListDraft, next: QuickListDraft): string[] {
+  const diffs: string[] = [];
+  if (prev.name !== next.name) diffs.push(`renamed to "${next.name}"`);
+  if (prev.intent !== next.intent) diffs.push(`intent ${prev.intent} -> ${next.intent}`);
+  if (prev.itemKind !== next.itemKind) diffs.push(`kind ${prev.itemKind} -> ${next.itemKind}`);
+  if (prev.category !== next.category) diffs.push(`category -> ${next.category}`);
+  if (prev.condition !== next.condition) {
+    diffs.push(`condition -> ${next.condition.replace('_', ' ')}`);
+  }
+  if (prev.flexibility !== next.flexibility) diffs.push(`flexibility -> ${next.flexibility}`);
+  if (prev.description !== next.description) diffs.push('description updated');
+
+  const addedDelivery = next.deliveryMethods.filter((d) => !prev.deliveryMethods.includes(d));
+  const removedDelivery = prev.deliveryMethods.filter((d) => !next.deliveryMethods.includes(d));
+  for (const d of addedDelivery) diffs.push(`+${d.replace('_', ' ')}`);
+  for (const d of removedDelivery) diffs.push(`-${d.replace('_', ' ')}`);
+
+  if (JSON.stringify(prev.specifications) !== JSON.stringify(next.specifications)) {
+    diffs.push('specs updated');
+  }
+  if (JSON.stringify(prev.returnWants) !== JSON.stringify(next.returnWants)) {
+    diffs.push(`return-wants (${next.returnWants.length})`);
+  } else if ((prev.desiredSummary ?? '') !== (next.desiredSummary ?? '')) {
+    diffs.push('desired return updated');
+  }
+  return diffs;
+}
+
+/**
+ * Computes human-readable card diffs between two Quick-List draft lists without
+ * exposing internal value tier numbers or currency.
+ */
+export function diffQuickListDrafts(
+  prev: QuickListDraft[],
+  next: QuickListDraft[]
+): QuickListChange[] {
+  const changes: QuickListChange[] = [];
+  const prevByClient = new Map(prev.map((d) => [d.clientId, d]));
+  const prevByExisting = new Map(
+    prev.filter((d) => Boolean(d.existingItemId)).map((d) => [d.existingItemId!, d])
+  );
+  const matchedPrevClientIds = new Set<string>();
+
+  for (const item of next) {
+    const match =
+      prevByClient.get(item.clientId) ??
+      (item.existingItemId ? prevByExisting.get(item.existingItemId) : undefined);
+    if (!match) {
+      changes.push({
+        kind: 'added',
+        clientId: item.clientId,
+        itemName: item.name,
+        detail: `${item.intent.replace('_', ' ')} · ${item.category}`,
+      });
+      continue;
+    }
+
+    matchedPrevClientIds.add(match.clientId);
+    const diffs = describeDraftFieldDiff(match, item);
+    if (diffs.length > 0) {
+      changes.push({
+        kind: 'updated',
+        clientId: item.clientId,
+        itemName: item.name,
+        detail: diffs.join(', '),
+      });
+    }
+  }
+
+  for (const oldItem of prev) {
+    if (!matchedPrevClientIds.has(oldItem.clientId)) {
+      changes.push({
+        kind: 'removed',
+        clientId: oldItem.clientId,
+        itemName: oldItem.name,
+      });
+    }
+  }
+
+  return changes;
+}
+
+const REMOVAL_INTENT_RE = /\b(remove|delete|drop|clear|reset|discard|scrap)\b/i;
+const PURE_ADDITIVE_RE = /^\s*(?:also\s+add|add\s+another|i\s+also\s+have|plus\b|another\b)/i;
+const REPLACE_OR_MODIFY_RE =
+  /\b(remove|delete|drop|clear|replace|swap out|merge|split|update|change|make|set|rename)\b/i;
+
+/**
+ * Reconciles AI output against existing Quick-List drafts, preserving client/live IDs
+ * and protecting current cards from accidental omission by smaller models.
+ */
+export function reconcileQuickListResult(
+  currentDrafts: QuickListDraft[],
+  rawAiResponse: RawQuickListAiResponse | null | undefined,
+  userText: string
+): QuickListParseResult | null {
+  const normalizedCurrent = currentDrafts.map((d) =>
+    normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
+  );
+
+  if (normalizedCurrent.length === 0) {
+    const initial = normalizeQuickListResponse(rawAiResponse, userText);
+    if (!initial) return null;
+    return {
+      ...initial,
+      mode: 'replace',
+      changes: diffQuickListDrafts([], initial.extractedItems),
+    };
+  }
+
+  if (
+    !rawAiResponse ||
+    (!Array.isArray(rawAiResponse.extractedItems) &&
+      typeof rawAiResponse.assistantReply !== 'string')
+  ) {
+    return null;
+  }
+
+  const rawItems = Array.isArray(rawAiResponse.extractedItems)
+    ? rawAiResponse.extractedItems.filter(
+        (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+      )
+    : [];
+
+  const byClientId = new Map(normalizedCurrent.map((d) => [d.clientId, d]));
+  const byExistingId = new Map(
+    normalizedCurrent.filter((d) => d.existingItemId).map((d) => [d.existingItemId!, d])
+  );
+  const byName = new Map(normalizedCurrent.map((d) => [d.name.trim().toLowerCase(), d]));
+
+  const matchFallback = (raw: Record<string, unknown>): QuickListDraft | undefined => {
+    if (typeof raw.clientId === 'string' && byClientId.has(raw.clientId)) {
+      return byClientId.get(raw.clientId);
+    }
+    if (typeof raw.existingItemId === 'string' && byExistingId.has(raw.existingItemId)) {
+      return byExistingId.get(raw.existingItemId);
+    }
+    if (typeof raw.name === 'string') {
+      const hit = byName.get(raw.name.trim().toLowerCase());
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+
+  let finalItems: QuickListDraft[];
+  const action = rawAiResponse.action;
+
+  if (action === 'no_change') {
+    finalItems = normalizedCurrent;
+  } else if (rawItems.length === 0 && !REMOVAL_INTENT_RE.test(userText)) {
+    finalItems = normalizedCurrent;
+  } else if (action === 'append') {
+    const merged = [...normalizedCurrent];
+    for (const rawItem of rawItems) {
+      const fallback = matchFallback(rawItem);
+      const normalized = normalizeQuickListDraft(rawItem, userText, fallback);
+      const existingIdx = merged.findIndex(
+        (d) =>
+          d.clientId === normalized.clientId ||
+          (normalized.existingItemId && d.existingItemId === normalized.existingItemId)
+      );
+      if (existingIdx >= 0) {
+        merged[existingIdx] = normalized;
+      } else {
+        merged.push(normalized);
+      }
+    }
+    finalItems = merged.slice(0, 10);
+  } else {
+    const normalizedOutput = rawItems
+      .map((rawItem) => normalizeQuickListDraft(rawItem, userText, matchFallback(rawItem)))
+      .slice(0, 10);
+
+    const anyMatchedExisting = normalizedOutput.some(
+      (item) =>
+        byClientId.has(item.clientId) ||
+        (item.existingItemId ? byExistingId.has(item.existingItemId) : false)
+    );
+
+    if (
+      normalizedOutput.length > 0 &&
+      !anyMatchedExisting &&
+      PURE_ADDITIVE_RE.test(userText) &&
+      !REPLACE_OR_MODIFY_RE.test(userText.replace(PURE_ADDITIVE_RE, ''))
+    ) {
+      finalItems = [...normalizedCurrent, ...normalizedOutput].slice(0, 10);
+    } else {
+      finalItems = normalizedOutput;
+    }
+  }
+
+  const changes = diffQuickListDrafts(normalizedCurrent, finalItems);
+  const suggestedProjectName =
+    typeof rawAiResponse.suggestedProjectName === 'string' &&
+    rawAiResponse.suggestedProjectName.trim()
+      ? rawAiResponse.suggestedProjectName.trim().slice(0, 120)
+      : undefined;
+  const suggestedProjectVisibility =
+    rawAiResponse.suggestedProjectVisibility === 'private' ||
+    rawAiResponse.suggestedProjectVisibility === 'shared'
+      ? rawAiResponse.suggestedProjectVisibility
+      : undefined;
+
+  const rawReply =
+    typeof rawAiResponse.assistantReply === 'string'
+      ? stripForbiddenValueCopy(rawAiResponse.assistantReply)
+      : '';
+
+  return {
+    assistantReply:
+      rawReply ||
+      (changes.length > 0
+        ? `Updated Quick-List (${changes.length} change${changes.length > 1 ? 's' : ''}).`
+        : 'Checked your Quick-List cards.'),
+    extractedItems: finalItems,
+    mode: 'replace',
+    changes,
+    ...(suggestedProjectName ? { suggestedProjectName } : {}),
+    ...(suggestedProjectVisibility ? { suggestedProjectVisibility } : {}),
+  };
+}
+
+const ORDINAL_INDEX: Record<string, number> = {
+  first: 0,
+  '1st': 0,
+  second: 1,
+  '2nd': 1,
+  third: 2,
+  '3rd': 2,
+  fourth: 3,
+  '4th': 3,
+  fifth: 4,
+  '5th': 4,
+};
+
+function resolveTargetCardIndices(clause: string, drafts: QuickListDraft[]): number[] {
+  if (drafts.length === 0) return [];
+  const lower = clause.toLowerCase();
+
+  if (/\b(all|every\s+card|both|each\s+card)\b/i.test(lower)) {
+    return drafts.map((_, idx) => idx);
+  }
+
+  const indices = new Set<number>();
+  for (const match of lower.matchAll(/(?:card\s*#?\s*|#)(\d+)/gi)) {
+    const n = Number(match[1]);
+    if (n >= 1 && n <= drafts.length) indices.add(n - 1);
+  }
+
+  for (const [word, idx] of Object.entries(ORDINAL_INDEX)) {
+    if (new RegExp(`\\b${word}\\b`, 'i').test(lower) && idx < drafts.length) {
+      indices.add(idx);
+    }
+  }
+
+  if (/\blast\s*(?:card|item|one)?\b/i.test(lower)) {
+    indices.add(drafts.length - 1);
+  }
+
+  if (indices.size > 0) return Array.from(indices);
+
+  for (let i = 0; i < drafts.length; i++) {
+    const d = drafts[i];
+    const nameTokens = d.name
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
+    if (
+      lower.includes(d.name.toLowerCase()) ||
+      nameTokens.some((tok) =>
+        new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower)
+      )
+    ) {
+      indices.add(i);
+    }
+  }
+  if (indices.size > 0) return Array.from(indices);
+
+  if (/\bgift\b/i.test(lower)) {
+    drafts.forEach((d, i) => {
+      if (d.intent === 'offer_gift') indices.add(i);
+    });
+    if (indices.size > 0) return Array.from(indices);
+  }
+
+  return [0];
+}
+
+function splitRefinementClauses(text: string): string[] {
+  return text
+    .split(
+      /\n+|;\s*|,\s*(?:and\s+)?(?=(?:make|set|change|update|remove|delete|drop|add|also|rename|turn|switch|convert|mark|clear|keep|only|allow|describe|note|mention|give|project|call)\b)|\s+and\s+(?=(?:make|set|change|update|remove|delete|drop|add|also|rename|turn|switch|convert|mark|clear|keep|only|allow|describe|note|mention|give|project|call)\b)/i
+    )
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function isFieldLevelAddClause(clause: string): boolean {
+  return /\badd\s+(?:shipping|ship|pickup|pick\s*up|local\s*delivery|meetup|public\s*meetup|digital|return\s*want|want|spec|specification|to\s+description|note)\b/i.test(
+    clause
+  );
+}
+
+function inferDeliveryMethodsInClause(clause: string): DeliveryMethod[] {
+  const t = clause.toLowerCase();
+  const methods: DeliveryMethod[] = [];
+  if (/\b(ship|shipping|mail|courier|postal)\b/i.test(t)) methods.push('ship');
+  if (/\b(pickup|pick\s*up|pick-up)\b/i.test(t)) methods.push('pickup');
+  if (/\b(local\s*delivery|drop\s*off|dropoff|deliver\s+locally)\b/i.test(t)) {
+    methods.push('local_delivery');
+  }
+  if (/\b(meetup|meet\s*up|public\s*meetup|in\s*person)\b/i.test(t)) {
+    methods.push('public_meetup');
+  }
+  if (/\b(digital|remote|online|download|email\s+delivery)\b/i.test(t)) {
+    methods.push('digital');
+  }
+  return Array.from(new Set(methods));
+}
+
+function inferExplicitConditionInClause(clause: string): ItemCondition | undefined {
+  const t = clause.toLowerCase();
+  if (/\b(brand\s*new|sealed|unused|bnib|nib)\b/i.test(t)) return 'new';
+  if (/\b(like[\s_-]*new|mint|barely\s*used|excellent\s+condition)\b/i.test(t)) return 'like_new';
+  if (FOR_PARTS_REGEX.test(clause) || /\bfor[\s_-]*parts\b/i.test(t)) return 'for_parts';
+  if (/\b(fair|worn|scuffed|cosmetic\s+wear)\b/i.test(t)) return 'fair';
+  if (/\b(good\s+condition|condition\s*(?:to|=|:)\s*good|make\s+.*\bgood)\b/i.test(t)) return 'good';
+  if (/\bnot[\s_-]*applicable\b/i.test(t)) return 'not_applicable';
+  return undefined;
+}
+
+const EDIT_COMMAND_VERB_RE =
+  /\b(make|set|change|update|remove|delete|drop|clear|rename|turn|switch|convert|mark|only|allow|describe|note|mention|project|ship|shipping|pickup|meetup|digital|delivery|condition|category|flexibility|intent|spec|return[\s-]*want|title)\b/i;
+
+/**
+ * Deterministic extractor and conversational refiner used when platform/BYO AI
+ * is unavailable or fails.
+ */
+export function parseOrRefineQuickListHeuristic(
+  text: string,
+  currentDrafts: QuickListDraft[] = [],
+  opts?: { projectName?: string; projectVisibility?: 'private' | 'shared' }
+): QuickListParseResult {
+  const normalizedCurrent = currentDrafts.map((d) =>
+    normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
+  );
+
+  if (normalizedCurrent.length === 0) {
+    const initial = parseQuickListHeuristic(text);
+    return {
+      ...initial,
+      mode: 'replace',
+      changes: diffQuickListDrafts([], initial.extractedItems),
+    };
+  }
+
+  let working = normalizedCurrent.map((d) => ({
+    ...d,
+    ...(d.imageUrls ? { imageUrls: [...d.imageUrls] } : {}),
+    deliveryMethods: [...d.deliveryMethods],
+    specifications: { ...d.specifications },
+    desiredCategories: [...d.desiredCategories],
+    returnWants: d.returnWants.map((w) => ({ ...w })),
+  }));
+  let suggestedProjectName = opts?.projectName;
+  let suggestedProjectVisibility = opts?.projectVisibility;
+  let anyMatchedRule = false;
+
+  const clauses = splitRefinementClauses(text);
+
+  for (const clause of clauses) {
+    const lower = clause.toLowerCase();
+
+    const projRename = clause.match(
+      /^(?:rename\s+project\s+(?:to|as)|project\s+name\s*[:=-]|call\s+(?:the\s+)?project)\s+["']?(.+?)["']?$/i
+    );
+    if (projRename?.[1]) {
+      suggestedProjectName = projRename[1].trim().slice(0, 120);
+      anyMatchedRule = true;
+      continue;
+    }
+
+    if (
+      /\b(?:make|set)\s+(?:the\s+)?project\s+shared\b|\bshared\s+(?:community\s+)?project\b/i.test(
+        lower
+      )
+    ) {
+      suggestedProjectVisibility = 'shared';
+      anyMatchedRule = true;
+      continue;
+    }
+    if (
+      /\b(?:make|set)\s+(?:the\s+)?project\s+private\b|\bprivate\s+project\b/i.test(lower)
+    ) {
+      suggestedProjectVisibility = 'private';
+      anyMatchedRule = true;
+      continue;
+    }
+
+    if (
+      /\b(clear\s+all|remove\s+all|delete\s+all|drop\s+all|reset\s+(?:all|cards|drafts))\b/i.test(
+        lower
+      )
+    ) {
+      working = [];
+      anyMatchedRule = true;
+      continue;
+    }
+
+    if (
+      /^\s*(?:remove|delete|drop|discard)\b/i.test(lower) &&
+      !/\b(shipping|ship|pickup|delivery|meetup|digital|return\s*want|want|spec)\b/i.test(lower)
+    ) {
+      const targets = new Set(resolveTargetCardIndices(clause, working));
+      if (targets.size > 0) {
+        working = working.filter((_, i) => !targets.has(i));
+        anyMatchedRule = true;
+        continue;
+      }
+    }
+
+    const addNewMatch = clause.match(
+      /^(?:also\s+add|add\s+another|i\s+also\s+have|also\s+(?:offering|gifting|looking\s+for|want))\s+(.+)$/i
+    );
+    if (addNewMatch && !isFieldLevelAddClause(clause)) {
+      const added = parseQuickListHeuristic(addNewMatch[1]).extractedItems;
+      working = [...working, ...added].slice(0, 10);
+      anyMatchedRule = true;
+      continue;
+    }
+
+    const targets = resolveTargetCardIndices(clause, working);
+    if (targets.length === 0) continue;
+
+    for (const idx of targets) {
+      const card = working[idx];
+      if (!card) continue;
+      let next = {
+        ...card,
+        deliveryMethods: [...card.deliveryMethods],
+        specifications: { ...card.specifications },
+        desiredCategories: [...card.desiredCategories],
+        returnWants: card.returnWants.map((w) => ({ ...w })),
+      };
+      let touched = false;
+
+      if (
+        /\b(turn\s+into\s+(?:a\s+)?gift|make\s+.*\b(?:a\s+)?gift|switch\s+.*\bto\s+(?:a\s+)?gift|offer_gift|gift\s+it\s+forward)\b/i.test(
+          lower
+        )
+      ) {
+        next.intent = 'offer_gift';
+        touched = true;
+      } else if (/\b(make\s+.*\boffer_trade|switch\s+.*\bto\s+(?:trade|swap)|for\s+trade)\b/i.test(lower)) {
+        next.intent = 'offer_trade';
+        touched = true;
+      } else if (
+        !/\bin\s+return\b/i.test(lower) &&
+        /\b(make\s+.*\bwant|switch\s+.*\bto\s+want|mark\s+as\s+wanted)\b/i.test(lower)
+      ) {
+        next.intent = 'want';
+        touched = true;
+      }
+
+      const nextCondition = inferExplicitConditionInClause(clause);
+      if (nextCondition) {
+        next.condition = nextCondition;
+        touched = true;
+      }
+
+      if (/\b(digital\s+item|item\s*kind\s*(?:to|=|:)?\s*digital|make\s+.*\bdigital)\b/i.test(lower)) {
+        next.itemKind = 'digital';
+        touched = true;
+      } else if (
+        /\b(service\s+item|item\s*kind\s*(?:to|=|:)?\s*service|make\s+.*\bservice)\b/i.test(lower)
+      ) {
+        next.itemKind = 'service';
+        touched = true;
+      } else if (/\b(physical\s+item|item\s*kind\s*(?:to|=|:)?\s*physical)\b/i.test(lower)) {
+        next.itemKind = 'physical';
+        touched = true;
+      }
+
+      if (/\bflexibility\s*(?:to|=|:)?\s*strict\b|\bstrict\s+match/i.test(lower)) {
+        next.flexibility = 'strict';
+        touched = true;
+      } else if (/\bflexibility\s*(?:to|=|:)?\s*category\b/i.test(lower)) {
+        next.flexibility = 'category';
+        touched = true;
+      } else if (/\bflexibility\s*(?:to|=|:)?\s*any\b/i.test(lower)) {
+        next.flexibility = 'any';
+        touched = true;
+      }
+
+      const catMatch = clause.match(/\bcategory\s*(?:to|as|=|:)\s*["']?([^"'\n,;]+)["']?/i);
+      if (catMatch?.[1]) {
+        next.category = catMatch[1].trim().slice(0, 80);
+        touched = true;
+      }
+
+      const renameMatch = clause.match(
+        /\b(?:rename(?:\s+[^"':=\n]+?)?\s+(?:to|as)|(?:set\s+)?title\s*(?:to|=|:)|(?:set\s+)?name\s*(?:to|=|:)|call\s+it)\s+["']?(.+?)["']?$/i
+      );
+      if (renameMatch?.[1]) {
+        next.name = cleanTypoPhrase(renameMatch[1]).slice(0, 180);
+        touched = true;
+      }
+
+      const replaceDescMatch = clause.match(
+        /\b(?:set\s+description\s*(?:to|=|:)|description\s*(?:to|=|:)|describe\s+(?:it\s+)?as)\s+["']?(.+?)["']?$/i
+      );
+      const appendDescMatch = clause.match(
+        /\b(?:add\s+to\s+description\s*[:=-]?\s*|note\s+that\s+|mention\s+(?:that\s+)?)(.+)$/i
+      );
+      if (replaceDescMatch?.[1]) {
+        next.description = cleanTypoPhrase(replaceDescMatch[1]).slice(0, 4000);
+        touched = true;
+      } else if (appendDescMatch?.[1]) {
+        const addition = cleanTypoPhrase(appendDescMatch[1]);
+        if (addition && !next.description.toLowerCase().includes(addition.toLowerCase())) {
+          next.description = `${next.description.replace(/[.\s]+$/, '')}. ${addition}`;
+          touched = true;
+        }
+      }
+
+      const mentionedDelivery = inferDeliveryMethodsInClause(clause);
+      if (mentionedDelivery.length > 0) {
+        if (/\b(?:no|remove|without|drop)\b/i.test(lower)) {
+          const remaining = next.deliveryMethods.filter((m) => !mentionedDelivery.includes(m));
+          if (remaining.length > 0) {
+            next.deliveryMethods = remaining;
+            touched = true;
+          }
+        } else if (/\bonly\b/i.test(lower)) {
+          next.deliveryMethods = mentionedDelivery;
+          touched = true;
+        } else {
+          next.deliveryMethods = Array.from(
+            new Set([...next.deliveryMethods, ...mentionedDelivery])
+          );
+          touched = true;
+        }
+      }
+
+      const removeSpecMatch = clause.match(/\bremove\s+spec(?:ification)?\s+([A-Za-z0-9 _-]{2,40})/i);
+      if (removeSpecMatch?.[1]) {
+        const targetKey = removeSpecMatch[1].trim().toLowerCase();
+        for (const existingKey of Object.keys(next.specifications)) {
+          if (existingKey.toLowerCase() === targetKey) {
+            delete next.specifications[existingKey];
+            touched = true;
+          }
+        }
+      } else {
+        const specMatch = clause.match(
+          /\b(?:add\s+|set\s+)?spec(?:ification)?\s+([A-Za-z0-9 _-]{2,40}?)\s*(?::|=|is|to)\s*([^,;.\n]{1,100})/i
+        );
+        if (specMatch?.[1] && specMatch?.[2]) {
+          next.specifications = {
+            ...next.specifications,
+            [specMatch[1].trim()]: specMatch[2].trim(),
+          };
+          touched = true;
+        }
+      }
+
+      if (/\bclear\s+return[\s-]*wants\b|\bno\s+return[\s-]*wants\b/i.test(lower)) {
+        next.returnWants = [];
+        next.desiredCategories = [];
+        next.desiredSummary = undefined;
+        touched = true;
+      } else {
+        const addWantMatch = clause.match(
+          /\b(?:add\s+return[\s-]*want(?:\s+for)?\s*[:=-]?\s*|want\s+(.+?)\s+in\s+return|looking\s+for\s+(.+?)\s+in\s+return)(.+)?$/i
+        );
+        const wantRaw = (
+          addWantMatch?.[1] ??
+          addWantMatch?.[2] ??
+          addWantMatch?.[3] ??
+          ''
+        ).trim();
+        if (addWantMatch && wantRaw.length >= 2 && next.intent !== 'offer_gift') {
+          const cleanWant = wantRaw.replace(/^(?:a|an)\s+/i, '').trim().slice(0, 160);
+          const wCat = inferCategoryFromText(cleanWant);
+          if (!next.returnWants.some((w) => w.name.toLowerCase() === cleanWant.toLowerCase())) {
+            next.returnWants = [
+              ...next.returnWants,
+              {
+                name: cleanWant.charAt(0).toUpperCase() + cleanWant.slice(1),
+                category: wCat,
+                description: `Desired in trade for ${next.name}`,
+                flexibility: 'category' as const,
+                estimatedValueTier: inferEstimatedValueTier({
+                  name: cleanWant,
+                  category: wCat,
+                  itemKind: 'physical',
+                  condition: 'good',
+                  intent: 'want',
+                }),
+              },
+            ].slice(0, 5);
+          }
+          if (!next.desiredCategories.includes(wCat)) {
+            next.desiredCategories = [...next.desiredCategories, wCat];
+          }
+          next.desiredSummary = next.desiredSummary
+            ? `${next.desiredSummary}, ${cleanWant}`
+            : cleanWant;
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        next.estimatedValueTier =
+          next.intent === 'offer_gift'
+            ? 1
+            : inferEstimatedValueTier({
+                name: next.name,
+                description: next.description,
+                category: next.category,
+                itemKind: next.itemKind,
+                condition: next.condition,
+                intent: next.intent,
+              });
+        working[idx] = normalizeQuickListDraft(
+          next as unknown as Record<string, unknown>,
+          '',
+          next
+        );
+        anyMatchedRule = true;
+      }
+    }
+  }
+
+  if (
+    !anyMatchedRule &&
+    !EDIT_COMMAND_VERB_RE.test(text) &&
+    /\b(offering|trading|gifting|giving\s+away|looking\s+for|i\s+have|want|seeking)\b/i.test(text)
+  ) {
+    const appended = parseQuickListHeuristic(text).extractedItems;
+    working = [...working, ...appended].slice(0, 10);
+    anyMatchedRule = true;
+  }
+
+  const changes = diffQuickListDrafts(normalizedCurrent, working);
+
+  let assistantReply: string;
+  if (changes.length > 0) {
+    const summaryParts = changes.map((c) =>
+      c.kind === 'removed'
+        ? `Removed "${c.itemName}"`
+        : c.kind === 'added'
+          ? `Added "${c.itemName}"`
+          : `Updated "${c.itemName}"${c.detail ? ` (${c.detail})` : ''}`
+    );
+    assistantReply = `${summaryParts.join('; ')}.`;
+  } else if (
+    suggestedProjectName !== opts?.projectName ||
+    suggestedProjectVisibility !== opts?.projectVisibility
+  ) {
+    assistantReply = `Updated project settings${suggestedProjectName ? ` to "${suggestedProjectName}"` : ''}${suggestedProjectVisibility ? ` (${suggestedProjectVisibility})` : ''}.`;
+  } else if (anyMatchedRule) {
+    assistantReply = 'Those cards already match what you asked for.';
+  } else {
+    assistantReply =
+      'I kept your current cards unchanged. Try things like "Make card #1 like new", "Add shipping to all", "Remove card #2", or "Also add a spare webcam".';
+  }
+
+  return {
+    assistantReply: stripForbiddenValueCopy(assistantReply),
+    extractedItems: working,
+    mode: 'replace',
+    changes,
+    ...(suggestedProjectName && suggestedProjectName !== opts?.projectName
+      ? { suggestedProjectName }
+      : {}),
+    ...(suggestedProjectVisibility && suggestedProjectVisibility !== opts?.projectVisibility
+      ? { suggestedProjectVisibility }
+      : {}),
   };
 }
