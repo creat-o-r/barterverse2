@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { ImagePlus, Plus, Trash2, Zap } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -22,6 +22,7 @@ interface CreateItemModalProps {
   onClose: () => void;
   user: UserProfileDTO | null;
   onCreated: () => void;
+  onSwitchToQuickList?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -42,6 +43,7 @@ export function CreateItemModal({
   onClose,
   user,
   onCreated,
+  onSwitchToQuickList,
   onNotify,
 }: CreateItemModalProps) {
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');
@@ -181,6 +183,22 @@ export function CreateItemModal({
       size="lg"
     >
       <form onSubmit={handleSubmit} className="space-y-5">
+        {onSwitchToQuickList ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              Listing a few things or prefer typing naturally?
+            </span>
+            <button
+              type="button"
+              onClick={onSwitchToQuickList}
+              className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+            >
+              <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+              <span>Try Quick-List (AI)</span>
+            </button>
+          </div>
+        ) : null}
+
         {/* Intent Selector */}
         <div>
           <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">

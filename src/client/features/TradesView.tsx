@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowDownLeft,
   ArrowLeftRight,
+  ArrowRight,
+  ArrowUpRight,
   Bot,
   Check,
+  CheckCircle2,
   Clock,
   Lock,
   Send,
@@ -20,6 +24,14 @@ interface TradesViewProps {
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
+type TradeFilter = 'active' | 'past' | 'all';
+
+const QUICK_REPLIES = [
+  'When works to meet?',
+  'Public meetup okay?',
+  'Ready to swap!',
+];
+
 function formatTimeRemaining(iso: string): string {
   const diffMs = new Date(iso).getTime() - Date.now();
   if (diffMs <= 0) return 'Expired';
@@ -28,9 +40,69 @@ function formatTimeRemaining(iso: string): string {
   return hrs > 0 ? `${hrs}h ${mins}m left` : `${mins}m left`;
 }
 
+function isActiveStatus(status: string): boolean {
+  return status === 'pending' || status === 'accepted';
+}
+
+function needsMyAction(trade: TradeOfferDTO, userId: string): boolean {
+  const me = trade.participants.find((p) => p.userId === userId);
+  if (!me) return false;
+  if (trade.status === 'pending' && !me.acceptedAt) return true;
+  if (trade.status === 'accepted' && !me.completedAt) return true;
+  return false;
+}
+
+function getTradeBadge(
+  trade: TradeOfferDTO,
+  userId: string
+): { label: string; bg: string; fg: string } {
+  const me = trade.participants.find((p) => p.userId === userId);
+  if (trade.status === 'completed') {
+    return {
+      label: 'Completed',
+      bg: 'var(--accent-emerald-soft)',
+      fg: 'var(--accent-emerald)',
+    };
+  }
+  if (trade.status === 'cancelled' || trade.status === 'expired') {
+    return {
+      label: trade.status === 'expired' ? 'Expired' : 'Cancelled',
+      bg: 'var(--bg-subtle)',
+      fg: 'var(--text-muted)',
+    };
+  }
+  if (trade.status === 'accepted') {
+    if (me && !me.completedAt) {
+      return {
+        label: 'Ready to swap',
+        bg: 'var(--accent-emerald-soft)',
+        fg: 'var(--accent-emerald)',
+      };
+    }
+    return {
+      label: 'Agreed',
+      bg: 'var(--brand-soft)',
+      fg: 'var(--brand-soft-fg)',
+    };
+  }
+  if (me && !me.acceptedAt) {
+    return {
+      label: 'Needs reply',
+      bg: 'var(--brand-soft)',
+      fg: 'var(--brand-soft-fg)',
+    };
+  }
+  return {
+    label: 'Waiting',
+    bg: 'var(--accent-amber-soft)',
+    fg: 'var(--accent-amber)',
+  };
+}
+
 export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   const qc = useQueryClient();
   const [selectedTradeId, setSelectedTradeId] = useState<string>('');
+  const [filterChoice, setFilterChoice] = useState<TradeFilter | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [liveMessages, setLiveMessages] = useState<ChatMessageDTO[]>([]);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
@@ -38,10 +110,13 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [negotiating, setNegotiating] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const chatLogRef = useRef<HTMLDivElement>(null);
+  const chatInputRef = useRef<HTMLInputElement>(null);
 
   // Rating form state
   const [rateeId, setRateeId] = useState('');
   const [overall, setOverall] = useState(5);
+  const [showDetailedScores, setShowDetailedScores] = useState(false);
   const [responsiveness, setResponsiveness] = useState(5);
   const [accuracy, setAccuracy] = useState(5);
   const [communication, setCommunication] = useState(5);
@@ -54,7 +129,25 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   });
 
   const trades = tradesQuery.data?.trades ?? [];
-  const activeTradeId = selectedTradeId || trades[0]?.id || '';
+  const activeTrades = trades.filter((t) => isActiveStatus(t.status));
+  const pastTrades = trades.filter((t) => !isActiveStatus(t.status));
+
+  const effectiveFilter: TradeFilter =
+    filterChoice ?? (activeTrades.length > 0 ? 'active' : 'all');
+
+  const visibleTrades =
+    effectiveFilter === 'active'
+      ? activeTrades
+      : effectiveFilter === 'past'
+        ? pastTrades
+        : trades;
+
+  const activeTradeId =
+    (selectedTradeId && visibleTrades.some((t) => t.id === selectedTradeId)
+      ? selectedTradeId
+      : visibleTrades[0]?.id) ||
+    trades[0]?.id ||
+    '';
   const activeTrade: TradeOfferDTO | undefined = trades.find((t) => t.id === activeTradeId);
 
   const messagesQuery = useQuery({
@@ -68,6 +161,14 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
       setLiveMessages(messagesQuery.data.messages);
     }
   }, [messagesQuery.data]);
+
+  // Auto-scroll chat log when messages arrive
+  useEffect(() => {
+    const el = chatLogRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [liveMessages.length, activeTradeId]);
 
   // Live WebSocket /ws/trades/:id
   useEffect(() => {
@@ -126,12 +227,17 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   if (!user) {
     return (
       <section className="bv-card p-8 text-center space-y-3">
-        <ArrowLeftRight className="w-8 h-8 text-[var(--brand-primary)] mx-auto" />
-        <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
-          Sign in to manage Trades &amp; Live Chat Rooms
-        </h1>
+        <ArrowLeftRight className="w-8 h-8 text-[var(--brand-primary)] mx-auto" aria-hidden="true" />
+        <div className="space-y-1">
+          <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
+            Sign in to manage your trades
+          </h1>
+          <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+            Review swap offers, coordinate meetup details in live chat, and confirm completed swaps.
+          </p>
+        </div>
         <button type="button" onClick={onRequireAuth} className="bv-btn bv-btn-primary">
-          Sign In / Quick-Login
+          Sign In
         </button>
       </section>
     );
@@ -146,7 +252,13 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
       if (action === 'cancel') await api.cancelTrade(activeTrade.id, 'Cancelled in UI');
       await qc.invalidateQueries({ queryKey: ['trades'] });
       await qc.invalidateQueries({ queryKey: ['items'] });
-      onNotify('success', `Trade ${action}ed`);
+      const msg =
+        action === 'accept'
+          ? 'Trade accepted'
+          : action === 'complete'
+            ? 'Swap marked complete'
+            : 'Trade cancelled';
+      onNotify('success', msg);
     } catch (err) {
       onNotify('error', `Failed to ${action} trade`, err instanceof Error ? err.message : undefined);
     } finally {
@@ -191,7 +303,7 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
         prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
       );
     } catch (err) {
-      onNotify('error', 'AI Negotiator failed', err instanceof Error ? err.message : undefined);
+      onNotify('error', 'AI helper failed', err instanceof Error ? err.message : undefined);
     } finally {
       setNegotiating(false);
     }
@@ -209,14 +321,14 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
       await api.rateTrade(activeTrade.id, {
         rateeUserId: targetRatee,
         overall,
-        responsiveness,
-        accuracy,
-        communication,
+        responsiveness: showDetailedScores ? responsiveness : overall,
+        accuracy: showDetailedScores ? accuracy : overall,
+        communication: showDetailedScores ? communication : overall,
         comment: ratingComment.trim(),
       });
       setRatingComment('');
       await qc.invalidateQueries({ queryKey: ['trades'] });
-      onNotify('success', 'Rating submitted!', 'Trader reputation updated.');
+      onNotify('success', 'Rating submitted!', 'Thank you for helping keep swaps trustworthy.');
     } catch (err) {
       onNotify('error', 'Rating failed', err instanceof Error ? err.message : undefined);
     } finally {
@@ -229,45 +341,112 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   const totalParticipants = activeTrade?.participants.length ?? 0;
   const otherParticipants = activeTrade?.participants.filter((p) => p.userId !== user.id) ?? [];
 
+  const waitingAcceptNames =
+    activeTrade?.participants
+      .filter((p) => p.userId !== user.id && !p.acceptedAt)
+      .map((p) => p.userName || 'Trader') ?? [];
+  const waitingCompleteNames =
+    activeTrade?.participants
+      .filter((p) => p.userId !== user.id && !p.completedAt)
+      .map((p) => p.userName || 'Trader') ?? [];
+
+  const stepIndex =
+    activeTrade?.status === 'completed'
+      ? 3
+      : activeTrade?.status === 'accepted'
+        ? 2
+        : 1;
+
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
       {/* Trades Sidebar */}
-      <div className="lg:col-span-4 bv-card p-4 space-y-3">
-        <h1 className="text-lg font-extrabold text-[var(--text-primary)]">
-          Active &amp; Past Trades ({trades.length})
-        </h1>
-        {trades.length === 0 ? (
+      <div className="lg:col-span-4 bv-card p-4 space-y-3 self-start">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-lg font-extrabold text-[var(--text-primary)]">
+            Your Trades ({trades.length})
+          </h1>
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1">
+          {(
+            [
+              { id: 'active', label: `Active (${activeTrades.length})` },
+              { id: 'past', label: `Past (${pastTrades.length})` },
+              { id: 'all', label: `All (${trades.length})` },
+            ] as Array<{ id: TradeFilter; label: string }>
+          ).map((tab) => {
+            const selected = effectiveFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setFilterChoice(tab.id)}
+                className={`bv-btn text-[11px] py-1.5 px-2 ${
+                  selected
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'bv-btn-ghost'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {visibleTrades.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)] py-6 text-center">
-            No trades yet. Propose a swap or 3-way cycle from Discover or Matches!
+            {trades.length === 0
+              ? 'No trades yet. Propose a swap from Discover or Matches to start chatting!'
+              : 'No trades in this filter.'}
           </p>
         ) : (
           <div className="space-y-2">
-            {trades.map((t) => {
+            {visibleTrades.map((t) => {
               const acc = t.participants.filter((p) => Boolean(p.acceptedAt)).length;
+              const badge = getTradeBadge(t, user.id);
+              const actionNeeded = needsMyAction(t, user.id);
+              const selected = activeTradeId === t.id;
+
               return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setSelectedTradeId(t.id)}
-                  className={`w-full text-left rounded-xl p-3 border transition cursor-pointer space-y-1 ${
-                    activeTradeId === t.id
-                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)]'
+                  className={`w-full text-left rounded-xl p-3 border transition cursor-pointer space-y-1.5 ${
+                    selected
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)]/55'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[var(--text-primary)] truncate">
-                      {t.title}
-                    </span>
-                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-                      {t.status}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {actionNeeded ? (
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--brand-primary)' }}
+                          aria-label="Action needed"
+                        />
+                      ) : null}
+                      <span className="text-xs font-bold text-[var(--text-primary)] truncate">
+                        {t.title}
+                      </span>
+                    </div>
+                    <span
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
+                      style={{ backgroundColor: badge.bg, color: badge.fg }}
+                    >
+                      {badge.label}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                     <span>
-                      {t.cycleDepth}-way · {acc}/{t.participants.length} accepted
+                      {t.cycleDepth}-way · {acc}/{t.participants.length} agreed
                     </span>
-                    <span>{formatTimeRemaining(t.expiresAt)}</span>
+                    {isActiveStatus(t.status) ? (
+                      <span>{formatTimeRemaining(t.expiresAt)}</span>
+                    ) : null}
                   </div>
                 </button>
               );
@@ -276,119 +455,318 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
         )}
       </div>
 
-      {/* Trade Room & Consensus Details */}
+      {/* Trade Room & Progress Details */}
       <div className="lg:col-span-8 space-y-4">
         {!activeTrade ? (
           <div className="bv-card p-10 text-center text-xs text-[var(--text-muted)]">
-            Select a trade on the left to inspect participant consensus and open the live Trade Room.
+            Select a trade on the left to review the swap and chat with participants.
           </div>
         ) : (
           <>
             <div className="bv-card p-4 sm:p-5 space-y-4">
+              {/* Trade Header */}
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="space-y-1">
                   <h2 className="text-lg font-extrabold text-[var(--text-primary)]">
                     {activeTrade.title}
                   </h2>
-                  <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
-                    <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold bg-[var(--bg-subtle)] text-[var(--text-primary)]">
-                      {acceptedCount}/{totalParticipants} Accepted
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                    <span>
+                      {acceptedCount} of {totalParticipants} agreed
                     </span>
-                    <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
-                      <Clock className="w-3.5 h-3.5" />
-                      {formatTimeRemaining(activeTrade.expiresAt)}
-                    </span>
-                    {activeTrade.status === 'accepted' ? (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold"
-                        style={{
-                          backgroundColor: 'var(--accent-emerald-soft)',
-                          color: 'var(--accent-emerald)',
-                        }}
-                      >
-                        <Lock className="w-3 h-3" /> Atomic Inventory Lock Active
-                      </span>
-                    ) : activeTrade.status === 'pending' ? (
-                      <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
-                        <Unlock className="w-3 h-3" /> Items stay available until all {totalParticipants}{' '}
-                        accept
-                      </span>
+                    {isActiveStatus(activeTrade.status) ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                          {formatTimeRemaining(activeTrade.expiresAt)}
+                        </span>
+                      </>
                     ) : null}
                   </div>
                 </div>
+              </div>
 
-                {/* Action buttons */}
-                <div className="flex flex-wrap items-center gap-2">
-                  {activeTrade.status === 'pending' && myParticipant && !myParticipant.acceptedAt ? (
+              {/* 3-Step Visual Progress Stepper */}
+              {activeTrade.status === 'cancelled' || activeTrade.status === 'expired' ? (
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs flex items-center gap-2 text-[var(--text-secondary)]">
+                  <XCircle className="w-4 h-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <span>
+                    This trade was{' '}
+                    <strong>{activeTrade.status === 'expired' ? 'expired' : 'cancelled'}</strong>.
+                    All items remain available for other swaps.
+                  </span>
+                </div>
+              ) : (
+                <ol
+                  aria-label="Trade progress"
+                  className="grid grid-cols-3 gap-2 text-xs"
+                >
+                  {[
+                    { step: 1, label: 'Proposed' },
+                    { step: 2, label: 'Agreed & Reserved' },
+                    { step: 3, label: 'Completed' },
+                  ].map((s) => {
+                    const done = stepIndex > s.step || (s.step === 3 && stepIndex === 3);
+                    const current = stepIndex === s.step && activeTrade.status !== 'completed';
+                    return (
+                      <li
+                        key={s.step}
+                        className={`rounded-xl border px-3 py-2 flex items-center gap-2 ${
+                          done
+                            ? 'border-[var(--accent-emerald)]/35 bg-[var(--accent-emerald-soft)]/50 text-[var(--accent-emerald)]'
+                            : current
+                              ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)]/50 text-[var(--text-primary)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/40 text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold shrink-0 ${
+                            done
+                              ? 'bg-[var(--accent-emerald)] text-white'
+                              : current
+                                ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                                : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {done ? <Check className="w-3 h-3" aria-hidden="true" /> : s.step}
+                        </span>
+                        <span className="font-semibold truncate">{s.label}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+
+              {/* Clear Next-Step Action Banner */}
+              {activeTrade.status === 'pending' && myParticipant && !myParticipant.acceptedAt ? (
+                <div className="rounded-xl border border-[var(--brand-primary)]/35 bg-[var(--brand-soft)]/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs space-y-0.5">
+                    <p className="font-bold text-[var(--text-primary)]">
+                      Action needed: review this swap
+                    </p>
+                    <p className="text-[var(--text-secondary)]">
+                      Check what you give and receive below, then accept to confirm your side.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => void handleTradeAction('accept')}
                       className="bv-btn bv-btn-primary text-xs"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Accept Trade</span>
                     </button>
-                  ) : null}
-                  {activeTrade.status === 'accepted' && myParticipant && !myParticipant.completedAt ? (
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => void handleTradeAction('complete')}
-                      className="bv-btn bv-btn-primary text-xs"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Confirm Completed</span>
-                    </button>
-                  ) : null}
-                  {(activeTrade.status === 'pending' || activeTrade.status === 'accepted') ? (
                     <button
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => void handleTradeAction('cancel')}
                       className="bv-btn bv-btn-danger text-xs"
                     >
-                      <XCircle className="w-3.5 h-3.5" />
+                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Decline</span>
+                    </button>
+                  </div>
+                </div>
+              ) : activeTrade.status === 'pending' ? (
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 text-xs">
+                    <Unlock
+                      className="w-4 h-4 text-[var(--text-muted)] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-bold text-[var(--text-primary)]">
+                        Waiting for {waitingAcceptNames.join(', ') || 'other participants'} to accept
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        Items stay available until all {totalParticipants} agree.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleTradeAction('cancel')}
+                    className="bv-btn bv-btn-ghost text-xs text-[var(--accent-rose)]"
+                  >
+                    <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              ) : activeTrade.status === 'accepted' && myParticipant && !myParticipant.completedAt ? (
+                <div
+                  className="rounded-xl border border-[var(--accent-emerald)]/35 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  style={{ backgroundColor: 'color-mix(in srgb, var(--accent-emerald-soft) 55%, var(--bg-surface))' }}
+                >
+                  <div className="flex items-start gap-2 text-xs">
+                    <Lock
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                      style={{ color: 'var(--accent-emerald)' }}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-bold text-[var(--text-primary)]">
+                        All agreed — items are reserved!
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        Arrange the handoff in chat below, then confirm once you&apos;ve swapped.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleTradeAction('complete')}
+                      className="bv-btn bv-btn-primary text-xs"
+                    >
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Confirm Completed</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleTradeAction('cancel')}
+                      className="bv-btn bv-btn-ghost text-xs text-[var(--accent-rose)]"
+                    >
+                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Cancel</span>
                     </button>
-                  ) : null}
+                  </div>
+                </div>
+              ) : activeTrade.status === 'accepted' ? (
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                      style={{ color: 'var(--accent-emerald)' }}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-bold text-[var(--text-primary)]">
+                        You marked this swap complete
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        Waiting for {waitingCompleteNames.join(', ') || 'other participants'} to
+                        confirm.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : activeTrade.status === 'completed' ? (
+                <div
+                  className="rounded-xl p-3 text-xs flex items-center gap-2 font-semibold"
+                  style={{
+                    backgroundColor: 'var(--accent-emerald-soft)',
+                    color: 'var(--accent-emerald)',
+                  }}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Swap completed! Everything has been settled.</span>
+                </div>
+              ) : null}
+
+              {/* What's Being Swapped */}
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  What&apos;s being swapped
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {activeTrade.legs.map((leg) => {
+                    const isGiving = leg.fromUserId === user.id;
+                    const isReceiving = leg.toUserId === user.id;
+                    const fromName = leg.fromUserName || leg.fromUserId;
+                    const toName = leg.toUserName || leg.toUserId;
+
+                    return (
+                      <div
+                        key={leg.id}
+                        className={`rounded-xl border p-3 text-xs space-y-1 ${
+                          isReceiving
+                            ? 'border-[var(--brand-primary)]/35 bg-[var(--brand-soft)]/30'
+                            : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
+                            style={{
+                              color: isReceiving
+                                ? 'var(--brand-primary)'
+                                : isGiving
+                                  ? 'var(--text-secondary)'
+                                  : 'var(--text-muted)',
+                            }}
+                          >
+                            {isGiving ? (
+                              <>
+                                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                                <span>You give → {toName}</span>
+                              </>
+                            ) : isReceiving ? (
+                              <>
+                                <ArrowDownLeft className="w-3 h-3" aria-hidden="true" />
+                                <span>You receive ← {fromName}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  {fromName} → {toName}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-[var(--text-primary)] truncate">
+                          {leg.itemName || leg.itemId}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Legs */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {activeTrade.legs.map((leg) => (
-                  <div
-                    key={leg.id}
-                    className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 text-xs space-y-1"
-                  >
-                    <p className="font-bold text-[var(--text-primary)]">
-                      {leg.fromUserName || leg.fromUserId} → {leg.toUserName || leg.toUserId}
-                    </p>
-                    <p className="text-[var(--brand-primary)] font-semibold">
-                      Item: {leg.itemName || leg.itemId}
-                    </p>
-                  </div>
-                ))}
-              </div>
-
               {/* Participant Consensus Pills */}
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 pt-1">
                 {activeTrade.participants.map((p) => {
+                  const isMe = p.userId === user.id;
                   const state = p.completedAt
                     ? 'Completed'
                     : p.acceptedAt
-                      ? 'Accepted'
+                      ? 'Agreed'
                       : p.rejectedAt
-                        ? 'Rejected'
+                        ? 'Declined'
                         : 'Pending';
                   return (
                     <span
                       key={p.id}
-                      className="rounded-lg border border-[var(--border-default)] px-2.5 py-1 text-xs flex items-center gap-1.5"
+                      className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
                     >
+                      {p.completedAt || p.acceptedAt ? (
+                        <Check
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: 'var(--accent-emerald)' }}
+                          aria-hidden="true"
+                        />
+                      ) : p.rejectedAt ? (
+                        <XCircle
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: 'var(--accent-rose)' }}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Clock
+                          className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]"
+                          aria-hidden="true"
+                        />
+                      )}
                       <span className="font-semibold text-[var(--text-primary)]">
                         {p.userName || p.userId}
+                        {isMe ? ' (You)' : ''}
                       </span>
                       <span className="text-[var(--text-muted)]">· {state}</span>
                     </span>
@@ -396,22 +774,23 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                 })}
               </div>
 
-              {/* Rating form when completed */}
+              {/* Simplified 1-Tap Star Rating Form when completed */}
               {activeTrade.status === 'completed' && !activeTrade.hasRatedByMe && otherParticipants.length > 0 ? (
                 <form
                   onSubmit={handleSubmitRating}
                   className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3.5 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
-                      <Star className="w-4 h-4 text-[var(--accent-amber)]" />
-                      Rate Your Counterparty
+                      <Star className="w-4 h-4 text-[var(--accent-amber)]" aria-hidden="true" />
+                      <span>How did the swap go?</span>
                     </h3>
                     {otherParticipants.length > 1 ? (
                       <select
                         value={rateeId || otherParticipants[0]?.userId}
                         onChange={(e) => setRateeId(e.target.value)}
                         className="bv-select text-xs w-44"
+                        aria-label="Trader to rate"
                       >
                         {otherParticipants.map((op) => (
                           <option key={op.userId} value={op.userId}>
@@ -421,40 +800,80 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                       </select>
                     ) : null}
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    {[
-                      { label: 'Overall', val: overall, set: setOverall },
-                      { label: 'Responsiveness', val: responsiveness, set: setResponsiveness },
-                      { label: 'Accuracy', val: accuracy, set: setAccuracy },
-                      { label: 'Communication', val: communication, set: setCommunication },
-                    ].map((field) => (
-                      <label key={field.label} className="space-y-1 block">
-                        <span className="text-[11px] text-[var(--text-secondary)]">
-                          {field.label}: <strong>{field.val}★</strong>
-                        </span>
-                        <input
-                          type="range"
-                          min={1}
-                          max={5}
-                          value={field.val}
-                          onChange={(e) => field.set(Number(e.target.value))}
-                          className="w-full"
-                        />
-                      </label>
-                    ))}
+
+                  {/* Interactive 1-5 Star Buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1" role="group" aria-label="Overall rating">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          aria-label={`${star} star${star > 1 ? 's' : ''}`}
+                          aria-pressed={overall === star}
+                          onClick={() => setOverall(star)}
+                          className="bv-btn bv-btn-ghost p-1 rounded-lg"
+                        >
+                          <Star
+                            className="w-5 h-5"
+                            style={{
+                              color:
+                                star <= overall ? 'var(--accent-amber)' : 'var(--border-strong)',
+                              fill: star <= overall ? 'var(--accent-amber)' : 'transparent',
+                            }}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      ))}
+                      <span className="ml-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                        {overall}/5
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowDetailedScores((s) => !s)}
+                      className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                    >
+                      {showDetailedScores ? 'Hide details' : 'Add detailed scores'}
+                    </button>
                   </div>
+
+                  {showDetailedScores ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
+                      {[
+                        { label: 'Responsiveness', val: responsiveness, set: setResponsiveness },
+                        { label: 'Accuracy', val: accuracy, set: setAccuracy },
+                        { label: 'Communication', val: communication, set: setCommunication },
+                      ].map((field) => (
+                        <label key={field.label} className="space-y-1 block">
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            {field.label}: <strong>{field.val}/5</strong>
+                          </span>
+                          <input
+                            type="range"
+                            min={1}
+                            max={5}
+                            value={field.val}
+                            onChange={(e) => field.set(Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ) : null}
+
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={ratingComment}
                       onChange={(e) => setRatingComment(e.target.value)}
-                      placeholder="Quick review comment…"
+                      placeholder="Optional note about the swap…"
                       className="bv-input text-xs flex-1"
                     />
                     <button
                       type="submit"
                       disabled={busyAction === 'rate'}
-                      className="bv-btn bv-btn-primary text-xs"
+                      className="bv-btn bv-btn-primary text-xs shrink-0"
                     >
                       Submit Rating
                     </button>
@@ -489,15 +908,15 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                   onClick={() => void handleAskAiNegotiator()}
                   className="bv-btn bv-btn-secondary text-xs py-1.5"
                 >
-                  <Bot className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                  <span>{negotiating ? 'Thinking…' : '🤖 Ask AI Negotiator'}</span>
+                  <Bot className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                  <span>{negotiating ? 'Thinking…' : 'Suggest Meetup / Terms'}</span>
                 </button>
               </div>
 
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              <div ref={chatLogRef} className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {liveMessages.length === 0 ? (
                   <p className="text-xs text-[var(--text-muted)] py-4 text-center">
-                    No messages yet. Coordinate meetup time, shipping, or ask the AI Negotiator!
+                    No messages yet. Say hi, pick a public meetup spot, or use a quick reply below.
                   </p>
                 ) : (
                   liveMessages.map((msg) => {
@@ -515,7 +934,7 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-[10px] opacity-80 font-semibold">
-                          <span>{isAi ? '🤖 AI Trade Negotiator' : msg.senderName}</span>
+                          <span>{isAi ? 'AI Trade Helper' : msg.senderName}</span>
                           <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
                         </div>
                         <p className="leading-relaxed whitespace-pre-wrap">{msg.body}</p>
@@ -531,8 +950,26 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                 </p>
               ) : null}
 
-              <form onSubmit={handleSendMessage} className="flex gap-2 pt-1">
+              {/* Quick-reply chips */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {QUICK_REPLIES.map((reply) => (
+                  <button
+                    key={reply}
+                    type="button"
+                    onClick={() => {
+                      setChatInput(reply);
+                      chatInputRef.current?.focus();
+                    }}
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5 rounded-full"
+                  >
+                    {reply}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={handleSendMessage} className="flex gap-2">
                 <input
+                  ref={chatInputRef}
                   type="text"
                   value={chatInput}
                   onChange={(e) => {
@@ -540,11 +977,15 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                     emitTyping(e.target.value.length > 0);
                   }}
                   onBlur={() => emitTyping(false)}
-                  placeholder="Write a message or prompt for AI Negotiator…"
+                  placeholder="Write a message…"
                   className="bv-input text-xs flex-1"
                 />
-                <button type="submit" disabled={!chatInput.trim()} className="bv-btn bv-btn-primary text-xs">
-                  <Send className="w-3.5 h-3.5" />
+                <button
+                  type="submit"
+                  disabled={!chatInput.trim()}
+                  className="bv-btn bv-btn-primary text-xs"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Send</span>
                 </button>
               </form>

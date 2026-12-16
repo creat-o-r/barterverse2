@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, FolderPlus, Send, Sparkles, Trash2, Zap } from 'lucide-react';
+import { CheckCircle2, FolderPlus, Plus, Send, Sparkles, Trash2, Zap } from 'lucide-react';
 import {
   ITEM_INTENTS,
   ITEM_KINDS,
@@ -15,6 +15,7 @@ interface QuickListViewProps {
   byoConnection: ByoAiConnection | null;
   onCommitted: () => void;
   onRequireAuth: () => void;
+  onOpenCreateItem?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -28,6 +29,7 @@ export function QuickListView({
   byoConnection,
   onCommitted,
   onRequireAuth,
+  onOpenCreateItem,
   onNotify,
 }: QuickListViewProps) {
   const [prompt, setPrompt] = useState('');
@@ -149,6 +151,16 @@ export function QuickListView({
                 Turn natural language into structured offers, gifts, and linked return-wants.
               </p>
             </div>
+            {onOpenCreateItem ? (
+              <button
+                type="button"
+                onClick={onOpenCreateItem}
+                className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Single Item Form</span>
+              </button>
+            ) : null}
           </div>
 
           {byoConnection ? (
