@@ -9,19 +9,18 @@ async function signInAsDemo(page: Page, traderName: string): Promise<void> {
   await page.goto('/');
   await page.getByRole('button', { name: 'Sign In' }).first().click();
   await page.getByRole('button', { name: new RegExp(traderName, 'i') }).click();
-  await expect(page.getByTestId('list-button')).toBeVisible();
+  await expect(page.getByTestId('account-menu-button')).toBeVisible();
 }
 
 async function openSingleItemForm(page: Page): Promise<void> {
-  await page.getByTestId('list-button').click();
+  await page.getByTestId('list-single-button').click();
   await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
-  await page.getByRole('tab', { name: /Single Item/i }).click();
+  await expect(page.locator('#item-name')).toBeVisible();
 }
 
 async function openQuickList(page: Page): Promise<void> {
-  await page.getByTestId('list-button').click();
-  await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
-  await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
+  await page.getByTestId('nav-quick-list-submit').click();
+  await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
 }
 
 test.describe('BarterVerse v2 E2E Smoke Suite', () => {
@@ -282,10 +281,25 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const aiBadgeBox = await page.getByTestId('ai-status-badge').boundingBox();
     expect(aiBadgeBox?.width ?? 999).toBeLessThanOrEqual(44);
 
-    // Sign in and verify direct + List view, Matches Advanced drawer, and Account Menu popover
+    // Sign in and verify inline split list pill, Matches Advanced drawer, and Account Menu popover
     await signInAsDemo(page, 'Alice');
     await expect(header).toHaveClass(/is-wide/);
     await expect(page.getByTestId('list-menu-popover')).toHaveCount(0);
+    await expect(page.getByTestId('nav-list-pill')).toBeVisible();
+    await expect(page.getByTestId('list-single-button')).toBeVisible();
+    await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
+    await expect(page.getByTestId('nav-quick-list-submit')).toBeVisible();
+
+    const signedInDesktopMetrics = await page.evaluate(() => {
+      const inner = document.querySelector('.bv-header-inner');
+      return {
+        scrollWidth: inner ? inner.scrollWidth : 0,
+        clientWidth: inner ? inner.clientWidth : 0,
+      };
+    });
+    expect(signedInDesktopMetrics.scrollWidth).toBeLessThanOrEqual(
+      signedInDesktopMetrics.clientWidth + 1
+    );
 
     await matchesBtn.click();
     await expect(page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })).toBeVisible();
@@ -295,14 +309,18 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(advBtn).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByLabel('Matcher Strategy')).toBeVisible();
 
-    // Direct + List opens unified ListView with Quick-List (AI) and Single Item tabs
-    await page.getByTestId('list-button').click();
+    // + button opens Single Item form in 1 click
+    await page.getByTestId('list-single-button').click();
     await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
-    await page.getByRole('tab', { name: /Single Item/i }).click();
     await expect(page.locator('#item-name')).toBeVisible();
-    await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
+
+    // Typing into the inline nav bar and pressing Enter starts Quick-List (AI) and extracts cards
+    const navQuickInput = page.getByTestId('nav-quick-list-input');
+    await navQuickInput.fill('Offering a Keychron Q1 keyboard and wanting studio monitors');
+    await navQuickInput.press('Enter');
     await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
+    await expect(navQuickInput).toHaveValue('');
+    await expect(page.getByText(/Extracted Listing Cards \([1-9]/i)).toBeVisible();
 
     const accountBtn = page.getByTestId('account-menu-button');
     const accountPopover = page.getByTestId('account-menu-popover');
@@ -355,15 +373,22 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       'page'
     );
 
-    // Also verify zero horizontal overflow on 375px when signed in
+    // Also verify zero horizontal overflow on 375px when signed in + inline mobile nav controls
     await page.getByRole('button', { name: 'Sign In' }).first().click();
     await page.getByRole('button', { name: /Alice/i }).click();
     await expect(page.getByTestId('account-menu-button')).toBeVisible();
     await expect(
       page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })
     ).toBeVisible();
+    await expect(page.getByTestId('list-single-button')).toBeVisible();
+    await expect(page.getByTestId('nav-quick-list-input')).toBeHidden();
     const signedInMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(signedInMobileOverflow).toBeLessThanOrEqual(375);
+
+    await navMenuBtn.click();
+    await expect(navList).toBeVisible();
+    await expect(navList.getByTestId('mobile-nav-quick-list-input')).toBeVisible();
+    await navMenuBtn.click();
 
     expect(pageErrors).toEqual([]);
   });

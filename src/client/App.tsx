@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavShell, type AppTab } from './components/NavShell';
 import { CollabFooter } from './components/CollabFooter';
@@ -8,7 +8,7 @@ import { AuthModal } from './features/AuthModal';
 import { ConnectAIModal } from './features/ConnectAIModal';
 import { DiscoverView } from './features/DiscoverView';
 import { ItemDetailModal } from './features/ItemDetailModal';
-import { ListView, type ListMode } from './features/ListView';
+import { ListView, type ListMode, type QuickListPromptRequest } from './features/ListView';
 import { MatchesView } from './features/MatchesView';
 import {
   OpenCollabModal,
@@ -30,6 +30,8 @@ export function App() {
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState<AppTab>('discover');
   const [listMode, setListMode] = useState<ListMode>('quick');
+  const quickPromptSeqRef = useRef(0);
+  const [quickPromptReq, setQuickPromptReq] = useState<QuickListPromptRequest | null>(null);
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme());
   const [byoConnection, setByoConnection] = useState<ByoAiConnection | null>(() =>
     getStoredByoConnection()
@@ -166,12 +168,17 @@ export function App() {
     await qc.invalidateQueries({ queryKey: ['projects'] });
   }
 
-  function openList(mode: ListMode = 'quick') {
+  function openList(mode: ListMode = 'quick', initialText?: string) {
     if (!user) {
       setAuthOpen(true);
       return;
     }
     setListMode(mode);
+    const trimmed = initialText?.trim();
+    if (mode === 'quick' && trimmed) {
+      quickPromptSeqRef.current += 1;
+      setQuickPromptReq({ id: quickPromptSeqRef.current, text: trimmed });
+    }
     setActiveTab('list');
   }
 
@@ -179,6 +186,7 @@ export function App() {
     <div className="min-h-dvh flex flex-col">
       <NavShell
         activeTab={activeTab}
+        listMode={listMode}
         onSelectTab={setActiveTab}
         user={user}
         byoConnection={byoConnection}
@@ -191,7 +199,8 @@ export function App() {
         onSetTheme={handleSetTheme}
         onOpenAuth={() => setAuthOpen(true)}
         onSignOut={() => void handleSignOut()}
-        onOpenCreateItem={() => openList('quick')}
+        onOpenSingleList={() => openList('single')}
+        onStartQuickList={(promptText) => openList('quick', promptText)}
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
         pendingTradesCount={pendingTradesCount}
@@ -216,6 +225,8 @@ export function App() {
             onChangeMode={setListMode}
             user={user}
             byoConnection={byoConnection}
+            initialQuickPrompt={quickPromptReq}
+            onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
             onRequireAuth={() => setAuthOpen(true)}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });

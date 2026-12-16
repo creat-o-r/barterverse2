@@ -6,11 +6,18 @@ import { QuickListView } from './QuickListView';
 
 export type ListMode = 'quick' | 'single';
 
+export interface QuickListPromptRequest {
+  id: number;
+  text: string;
+}
+
 interface ListViewProps {
   mode: ListMode;
   onChangeMode: (mode: ListMode) => void;
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
+  initialQuickPrompt?: QuickListPromptRequest | null;
+  onConsumeInitialQuickPrompt?: () => void;
   onRequireAuth: () => void;
   onDone: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -21,6 +28,8 @@ export function ListView({
   onChangeMode,
   user,
   byoConnection,
+  initialQuickPrompt,
+  onConsumeInitialQuickPrompt,
   onRequireAuth,
   onDone,
   onNotify,
@@ -91,6 +100,8 @@ export function ListView({
         <QuickListView
           user={user}
           byoConnection={byoConnection}
+          initialPrompt={initialQuickPrompt}
+          onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
           onRequireAuth={onRequireAuth}
           onCommitted={onDone}
           onNotify={onNotify}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FolderPlus, Send, Sparkles, Trash2, Zap } from 'lucide-react';
 import {
   ITEM_INTENTS,
@@ -13,6 +13,8 @@ import type { ByoAiConnection } from '../lib/byo-ai/types';
 interface QuickListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
+  initialPrompt?: { id: number; text: string } | null;
+  onConsumeInitialPrompt?: () => void;
   onCommitted: () => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -26,6 +28,8 @@ interface ChatTurn {
 export function QuickListView({
   user,
   byoConnection,
+  initialPrompt,
+  onConsumeInitialPrompt,
   onCommitted,
   onRequireAuth,
   onNotify,
@@ -46,63 +50,90 @@ export function QuickListView({
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
 
-  async function handleParse(e: React.FormEvent) {
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const projectNameRef = useRef(projectName);
+  projectNameRef.current = projectName;
+  const lastConsumedPromptIdRef = useRef<number | null>(null);
+
+  const runParse = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text) return;
+
+      const currentMessages = messagesRef.current;
+      const nextHistory: ChatTurn[] = [...currentMessages, { role: 'user', content: text }];
+      messagesRef.current = nextHistory;
+      setMessages(nextHistory);
+      setParsing(true);
+
+      try {
+        if (useByoAi && byoConnection) {
+          const parsed = await completeByoJson<{
+            assistantReply: string;
+            suggestedProjectName?: string;
+            extractedItems: QuickListDraftItem[];
+          }>(byoConnection, {
+            system:
+              'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
+            prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
+            jsonSchema: {
+              type: 'object',
+              properties: {
+                assistantReply: { type: 'string' },
+                suggestedProjectName: { type: 'string' },
+                extractedItems: { type: 'array' },
+              },
+              required: ['assistantReply', 'extractedItems'],
+            },
+            activity: {
+              kind: 'quick_list',
+              label: 'Quick-List Extract',
+              detail: text.slice(0, 48),
+            },
+          });
+          setMessages((p) => [...p, { role: 'assistant', content: parsed.assistantReply }]);
+          if (parsed.extractedItems?.length) {
+            setDrafts((p) => [...p, ...parsed.extractedItems]);
+          }
+          if (parsed.suggestedProjectName && !projectNameRef.current) {
+            setProjectName(parsed.suggestedProjectName);
+          }
+        } else {
+          const res = await api.parseQuickList(text, currentMessages);
+          setMessages((p) => [...p, { role: 'assistant', content: res.assistantReply }]);
+          if (res.extractedItems.length > 0) {
+            setDrafts((p) => [...p, ...res.extractedItems]);
+          }
+          if (res.suggestedProjectName && !projectNameRef.current) {
+            setProjectName(res.suggestedProjectName);
+          }
+        }
+      } catch (err) {
+        onNotify('error', 'Quick-List parse error', err instanceof Error ? err.message : undefined);
+      } finally {
+        setParsing(false);
+      }
+    },
+    [byoConnection, onNotify, useByoAi]
+  );
+
+  useEffect(() => {
+    const trimmed = initialPrompt?.text.trim();
+    if (!initialPrompt || !trimmed) return;
+    if (lastConsumedPromptIdRef.current === initialPrompt.id) return;
+
+    lastConsumedPromptIdRef.current = initialPrompt.id;
+    onConsumeInitialPrompt?.();
+    void runParse(trimmed);
+  }, [initialPrompt, onConsumeInitialPrompt, runParse]);
+
+  function handleParse(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text) return;
-
-    const nextHistory: ChatTurn[] = [...messages, { role: 'user', content: text }];
-    setMessages(nextHistory);
+    if (!text || parsing) return;
     setPrompt('');
-    setParsing(true);
-
-    try {
-      if (useByoAi && byoConnection) {
-        const parsed = await completeByoJson<{
-          assistantReply: string;
-          suggestedProjectName?: string;
-          extractedItems: QuickListDraftItem[];
-        }>(byoConnection, {
-          system:
-            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
-          prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
-          jsonSchema: {
-            type: 'object',
-            properties: {
-              assistantReply: { type: 'string' },
-              suggestedProjectName: { type: 'string' },
-              extractedItems: { type: 'array' },
-            },
-            required: ['assistantReply', 'extractedItems'],
-          },
-          activity: {
-            kind: 'quick_list',
-            label: 'Quick-List Extract',
-            detail: text.slice(0, 48),
-          },
-        });
-        setMessages((p) => [...p, { role: 'assistant', content: parsed.assistantReply }]);
-        if (parsed.extractedItems?.length) {
-          setDrafts((p) => [...p, ...parsed.extractedItems]);
-        }
-        if (parsed.suggestedProjectName && !projectName) {
-          setProjectName(parsed.suggestedProjectName);
-        }
-      } else {
-        const res = await api.parseQuickList(text, messages);
-        setMessages((p) => [...p, { role: 'assistant', content: res.assistantReply }]);
-        if (res.extractedItems.length > 0) {
-          setDrafts((p) => [...p, ...res.extractedItems]);
-        }
-        if (res.suggestedProjectName && !projectName) {
-          setProjectName(res.suggestedProjectName);
-        }
-      }
-    } catch (err) {
-      onNotify('error', 'Quick-List parse error', err instanceof Error ? err.message : undefined);
-    } finally {
-      setParsing(false);
-    }
+    void runParse(text);
   }
 
   async function handleCommit() {
