@@ -1,12 +1,30 @@
 import { useState } from 'react';
 import { CheckCircle2, FolderPlus, Plus, Send, Sparkles, Trash2, Zap } from 'lucide-react';
 import {
+  ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  type ItemCondition,
   type ItemIntent,
   type ItemKind,
 } from '../../core/domain/types';
+import {
+  QUICK_LIST_JSON_SCHEMA,
+  QUICK_LIST_SYSTEM_PROMPT,
+  normalizeQuickListResponse,
+  parseQuickListHeuristic,
+  type RawQuickListAiResponse,
+} from '../../core/quick-list';
 import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
+
+const CONDITION_LABELS: Record<ItemCondition, string> = {
+  new: 'Brand New',
+  like_new: 'Like New',
+  good: 'Good',
+  fair: 'Fair',
+  for_parts: 'For Parts',
+  not_applicable: 'N/A',
+};
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 
@@ -60,29 +78,17 @@ export function QuickListView({
 
     try {
       if (useByoAi && byoConnection) {
-        const parsed = await completeByoJson<{
-          assistantReply: string;
-          suggestedProjectName?: string;
-          extractedItems: QuickListDraftItem[];
-        }>(byoConnection, {
-          system:
-            'Extract structured BarterVerse items (offer_trade, offer_gift, want) from conversational text. Use estimatedValueTier 1-5 (1=Small/quick favor, 2=Everyday/1-2h help, 3=Substantial/half-day skill, 4=Major/full-day skill, 5=Flagship/multi-day project; never use currency or dollar amounts). Return JSON with assistantReply, suggestedProjectName, and extractedItems.',
+        const rawParsed = await completeByoJson<RawQuickListAiResponse>(byoConnection, {
+          system: QUICK_LIST_SYSTEM_PROMPT,
           prompt: `Conversation:\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}`,
-          jsonSchema: {
-            type: 'object',
-            properties: {
-              assistantReply: { type: 'string' },
-              suggestedProjectName: { type: 'string' },
-              extractedItems: { type: 'array' },
-            },
-            required: ['assistantReply', 'extractedItems'],
-          },
+          jsonSchema: QUICK_LIST_JSON_SCHEMA,
           activity: {
             kind: 'quick_list',
             label: 'Quick-List Extract',
             detail: text.slice(0, 48),
           },
         });
+        const parsed = normalizeQuickListResponse(rawParsed, text) ?? parseQuickListHeuristic(text);
         setMessages((p) => [...p, { role: 'assistant', content: parsed.assistantReply }]);
         if (parsed.extractedItems?.length) {
           setDrafts((p) => [...p, ...parsed.extractedItems]);
@@ -294,7 +300,7 @@ export function QuickListView({
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
                     <label
                       htmlFor={`draft-category-${idx}`}
@@ -341,6 +347,32 @@ export function QuickListView({
                       ))}
                     </select>
                   </div>
+                  <div>
+                    <label
+                      htmlFor={`draft-condition-${idx}`}
+                      className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                    >
+                      Condition
+                    </label>
+                    <select
+                      id={`draft-condition-${idx}`}
+                      value={card.condition}
+                      onChange={(e) =>
+                        setDrafts((p) =>
+                          p.map((x, i) =>
+                            i === idx ? { ...x, condition: e.target.value as ItemCondition } : x
+                          )
+                        )
+                      }
+                      className="bv-select text-xs"
+                    >
+                      {ITEM_CONDITIONS.map((cond) => (
+                        <option key={cond} value={cond}>
+                          {CONDITION_LABELS[cond]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 <textarea
                   rows={2}
@@ -352,6 +384,38 @@ export function QuickListView({
                   }
                   className="bv-textarea text-xs"
                 />
+                {Object.keys(card.specifications ?? {}).length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Object.entries(card.specifications).map(([specKey, specVal]) => (
+                      <span
+                        key={specKey}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                      >
+                        <span>
+                          <strong className="font-semibold text-[var(--text-primary)]">{specKey}:</strong>{' '}
+                          {specVal}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${specKey} specification`}
+                          onClick={() =>
+                            setDrafts((p) =>
+                              p.map((x, i) => {
+                                if (i !== idx) return x;
+                                const nextSpecs = { ...(x.specifications ?? {}) };
+                                delete nextSpecs[specKey];
+                                return { ...x, specifications: nextSpecs };
+                              })
+                            )
+                          }
+                          className="text-[var(--text-muted)] hover:text-[var(--accent-rose)] leading-none"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
                 {card.returnWants?.length ? (
                   <p className="text-[11px] text-[var(--text-muted)]">
                     Linked return-wants: {card.returnWants.map((w) => w.name).join(', ')}

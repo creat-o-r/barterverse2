@@ -1,0 +1,194 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createLocalTestEnvironment } from '../src/adapters/local';
+import {
+  normalizeQuickListResponse,
+  parseQuickListHeuristic,
+} from '../src/core/quick-list';
+
+async function signInAndGetCookie(
+  app: { fetch: (req: Request) => Promise<Response> | Response },
+  email: string,
+  password: string
+): Promise<string> {
+  const res = await app.fetch(
+    new Request('http://localhost/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    })
+  );
+  expect(res.status).toBe(200);
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  return setCookie.split(';')[0];
+}
+
+describe('Quick-List parsing, normalization, and API round-trip', () => {
+  let env: Awaited<ReturnType<typeof createLocalTestEnvironment>>;
+
+  beforeAll(async () => {
+    env = await createLocalTestEnvironment({ dataDir: ':memory:', autoSeed: true });
+  });
+
+  afterAll(async () => {
+    await env.close();
+  });
+
+  it('extracts a clean, schema-valid listing from messy shorthand "trek bike xtra large brokenm"', () => {
+    const res = parseQuickListHeuristic('trek bike xtra large brokenm');
+    expect(res.extractedItems).toHaveLength(1);
+
+    const item = res.extractedItems[0];
+    expect(item.intent).toBe('offer_trade');
+    expect(item.itemKind).toBe('physical');
+    expect(item.category).toBe('Sports & Outdoors');
+    expect(item.condition).toBe('for_parts');
+    expect(item.specifications).toEqual({
+      brand: 'Trek',
+      size: 'XL',
+    });
+    expect(item.name).toContain('Trek');
+    expect(item.name).toContain('XL');
+    expect(item.name.toLowerCase()).not.toContain('brokenm');
+    expect(item.name.toLowerCase()).not.toContain('xtra');
+    expect(item.description.toLowerCase()).not.toContain('brokenm');
+    expect(item.description.toLowerCase()).not.toContain('xtra');
+    expect(item.estimatedValueTier).toBeLessThanOrEqual(2);
+
+    expect(res.assistantReply).toContain('?');
+    expect(res.assistantReply).not.toMatch(/\$|\btier\s*[1-5]\b/i);
+  });
+
+  it('does not misclassify "unbroken glass table" as for_parts', () => {
+    const res = parseQuickListHeuristic('unbroken glass table');
+    expect(res.extractedItems).toHaveLength(1);
+    expect(res.extractedItems[0].condition).toBe('good');
+  });
+
+  it('splits multi-item conversational prompts into structured offers, return-wants, and gifts', () => {
+    const res = parseQuickListHeuristic(
+      'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+    );
+    expect(res.extractedItems).toHaveLength(2);
+
+    const offer = res.extractedItems[0];
+    expect(offer.intent).toBe('offer_trade');
+    expect(offer.condition).toBe('like_new');
+    expect(offer.specifications.brand).toBe('Keychron');
+    expect(offer.returnWants).toHaveLength(2);
+
+    const gift = res.extractedItems[1];
+    expect(gift.intent).toBe('offer_gift');
+    expect(gift.flexibility).toBe('any');
+    expect(gift.returnWants).toEqual([]);
+    expect(gift.estimatedValueTier).toBe(1);
+  });
+
+  it('normalizes messy LLM JSON outputs and enforces gift & non-physical invariants', () => {
+    const normalized = normalizeQuickListResponse(
+      {
+        assistantReply: 'Drafted for you (estimated tier 4, around $200).',
+        extractedItems: [
+          {
+            intent: 'trade',
+            itemKind: 'physical',
+            condition: 'broken',
+            category: 'General',
+            name: 'Trek bike XL',
+            description: 'brokenm frame needs repair',
+            estimatedValueTier: '99',
+            deliveryMethods: ['local pickup', 'bogus_method'],
+            specifications: {},
+          },
+          {
+            intent: 'offer_gift',
+            flexibility: 'strict',
+            category: 'Home & Furniture',
+            name: 'Free Desk Lamp',
+            description: 'Works fine',
+            estimatedValueTier: 4,
+            desiredCategories: ['Electronics'],
+            desiredSummary: 'Should be cleared',
+            returnWants: [{ name: 'Should be cleared', category: 'Electronics' }],
+          },
+          {
+            intent: 'offer_trade',
+            itemKind: 'digital',
+            condition: 'like_new',
+            category: 'Digital',
+            name: 'Figma UI Kit',
+            description: 'Component library',
+            deliveryMethods: ['pickup'],
+          },
+        ],
+      },
+      'trek bike xtra large brokenm'
+    );
+
+    expect(normalized).not.toBeNull();
+    expect(normalized!.extractedItems).toHaveLength(3);
+
+    const [bike, gift, digital] = normalized!.extractedItems;
+    expect(bike.intent).toBe('offer_trade');
+    expect(bike.condition).toBe('for_parts');
+    expect(bike.category).toBe('Sports & Outdoors');
+    expect(bike.deliveryMethods).toEqual(['pickup']);
+    expect(bike.estimatedValueTier).toBe(4); // clamped 99 -> 5, then reduced by 1 for for_parts
+    expect(bike.specifications.brand).toBe('Trek');
+    expect(bike.specifications.size).toBe('XL');
+
+    expect(gift.intent).toBe('offer_gift');
+    expect(gift.flexibility).toBe('any');
+    expect(gift.returnWants).toEqual([]);
+    expect(gift.desiredCategories).toEqual([]);
+    expect(gift.desiredSummary).toBeUndefined();
+    expect(gift.estimatedValueTier).toBe(1);
+
+    expect(digital.condition).toBe('not_applicable');
+    expect(digital.deliveryMethods).toContain('digital');
+
+    expect(normalized!.assistantReply).toContain('?');
+    expect(normalized!.assistantReply).not.toMatch(/\$|\btier\s*[1-5]\b/i);
+  });
+
+  it('commits parsed "trek bike xtra large brokenm" draft cleanly through the API', async () => {
+    const cookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+
+    const parseRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/parse', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ text: 'trek bike xtra large brokenm' }),
+      })
+    );
+    expect(parseRes.status).toBe(200);
+    const parsed = (await parseRes.json()) as ReturnType<typeof parseQuickListHeuristic>;
+    expect(parsed.extractedItems).toHaveLength(1);
+    expect(parsed.extractedItems[0].condition).toBe('for_parts');
+
+    const commitRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          items: parsed.extractedItems,
+          saveAsProject: false,
+        }),
+      })
+    );
+    expect([200, 201]).toContain(commitRes.status);
+    const committed = (await commitRes.json()) as {
+      createdItems: Array<{
+        condition: string;
+        specifications: Record<string, string>;
+        category: string;
+      }>;
+    };
+    expect(committed.createdItems).toHaveLength(1);
+    expect(committed.createdItems[0].condition).toBe('for_parts');
+    expect(committed.createdItems[0].category).toBe('Sports & Outdoors');
+    expect(committed.createdItems[0].specifications).toMatchObject({
+      brand: 'Trek',
+      size: 'XL',
+    });
+  });
+});
