@@ -142,6 +142,7 @@ export interface QuickListDraftItem {
   category: string;
   name: string;
   description: string;
+  imageUrls?: string[];
   estimatedValueTier: number;
   deliveryMethods: DeliveryMethod[];
   specifications: Record<string, string>;

@@ -15,6 +15,7 @@ import {
   parseQuickListHeuristic,
   type RawQuickListAiResponse,
 } from '../../core/quick-list';
+import { ListingImagePicker } from '../components/ListingImagePicker';
 import { api, type QuickListDraftItem, type UserProfileDTO } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -402,6 +403,17 @@ export function QuickListView({
                     )
                   }
                   className="bv-textarea text-xs"
+                />
+                <ListingImagePicker
+                  compact
+                  images={card.imageUrls ?? []}
+                  onChange={(nextUrls) =>
+                    setDrafts((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, imageUrls: nextUrls } : x))
+                    )
+                  }
+                  onNotify={onNotify}
+                  testIdPrefix={`quick-list-card-${idx}`}
                 />
                 {Object.keys(card.specifications ?? {}).length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5">

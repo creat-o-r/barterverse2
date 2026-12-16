@@ -813,23 +813,33 @@ export function MatchesView({
                     )}
 
                     {/* Candidate Item Details */}
-                    <div>
-                      <h2 className="text-base font-bold text-[var(--text-primary)]">{cand.name}</h2>
-                      <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">
-                        {cand.description}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
-                        <span className="font-semibold text-[var(--text-primary)]">
-                          {cand.ownerName}
-                        </span>
-                        <TrustBadge
-                          tradesCompleted={cand.ownerTradesCompleted}
-                          ratingAvg={cand.ownerRatingAvg}
-                          compact
+                    <div className="flex items-start gap-3">
+                      {cand.imageUrls?.[0] ? (
+                        <img
+                          src={cand.imageUrls[0]}
+                          alt={cand.name}
+                          className="w-16 h-16 rounded-xl object-cover shrink-0 border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+                          loading="lazy"
                         />
-                        {typeof cand.distanceKm === 'number' ? (
-                          <span>· {cand.distanceKm.toFixed(1)} km away</span>
-                        ) : null}
+                      ) : null}
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-base font-bold text-[var(--text-primary)]">{cand.name}</h2>
+                        <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">
+                          {cand.description}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {cand.ownerName}
+                          </span>
+                          <TrustBadge
+                            tradesCompleted={cand.ownerTradesCompleted}
+                            ratingAvg={cand.ownerRatingAvg}
+                            compact
+                          />
+                          {typeof cand.distanceKm === 'number' ? (
+                            <span>· {cand.distanceKm.toFixed(1)} km away</span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
 

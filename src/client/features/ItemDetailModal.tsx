@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
   Ban,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Flag,
   Globe,
@@ -14,6 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
@@ -25,6 +28,7 @@ interface ItemDetailModalProps {
   user: UserProfileDTO | null;
   onFindMatches: (item: ItemDTO) => void;
   onProposeTradeSuccess: () => void;
+  onItemUpdated?: (item: ItemDTO) => void;
   onItemDeleted: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -35,6 +39,7 @@ export function ItemDetailModal({
   user,
   onFindMatches,
   onProposeTradeSuccess,
+  onItemUpdated,
   onItemDeleted,
   onNotify,
 }: ItemDetailModalProps) {
@@ -45,6 +50,12 @@ export function ItemDetailModal({
   const [proposeMyItemId, setProposeMyItemId] = useState('');
   const [proposeNotes, setProposeNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [savingImages, setSavingImages] = useState(false);
+
+  useEffect(() => {
+    setActivePhotoIdx(0);
+  }, [item?.id]);
 
   const isOwn = Boolean(user && item && user.id === item.ownerId);
 
@@ -204,6 +215,25 @@ export function ItemDetailModal({
     }
   }
 
+  async function handleOwnerImagesChange(nextUrls: string[]) {
+    if (!item) return;
+    setSavingImages(true);
+    try {
+      const res = await api.updateItem(item.id, { imageUrls: nextUrls });
+      setActivePhotoIdx((prev) =>
+        nextUrls.length === 0 ? 0 : Math.min(prev, nextUrls.length - 1)
+      );
+      onItemUpdated?.(res.item);
+      onNotify('success', 'Listing photos updated');
+    } catch (err) {
+      onNotify('error', 'Could not save photos', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingImages(false);
+    }
+  }
+
+  const safePhotoIdx =
+    item.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, item.imageUrls.length - 1);
   const specEntries = Object.entries(item.specifications ?? {});
   const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== item.id);
   const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
@@ -268,15 +298,83 @@ export function ItemDetailModal({
         ) : null}
 
         {item.imageUrls.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {item.imageUrls.map((url, idx) => (
+          <div className="space-y-2" data-testid="item-detail-gallery">
+            <div className="relative aspect-[16/10] max-h-80 w-full overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]">
               <img
-                key={`${url}-${idx}`}
-                src={url}
-                alt={`${item.name} photo ${idx + 1}`}
-                className="w-full h-36 object-cover rounded-xl border border-[var(--border-default)]"
+                src={item.imageUrls[safePhotoIdx]}
+                alt={`${item.name} photo ${safePhotoIdx + 1}`}
+                className="w-full h-full object-contain"
               />
-            ))}
+              {item.imageUrls.length > 1 ? (
+                <>
+                  <span
+                    data-testid="item-detail-photo-counter"
+                    className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 text-white px-2.5 py-0.5 text-[11px] font-semibold"
+                  >
+                    {safePhotoIdx + 1} / {item.imageUrls.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Previous photo"
+                    onClick={() =>
+                      setActivePhotoIdx(
+                        (safePhotoIdx - 1 + item.imageUrls.length) % item.imageUrls.length
+                      )
+                    }
+                    className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/80 p-1.5 border-0 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next photo"
+                    onClick={() => setActivePhotoIdx((safePhotoIdx + 1) % item.imageUrls.length)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/80 p-1.5 border-0 cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </>
+              ) : null}
+            </div>
+
+            {item.imageUrls.length > 1 ? (
+              <div className="flex flex-wrap gap-2">
+                {item.imageUrls.map((url, idx) => (
+                  <button
+                    key={`${url}-${idx}`}
+                    type="button"
+                    aria-label={`View photo ${idx + 1}`}
+                    aria-pressed={idx === safePhotoIdx}
+                    onClick={() => setActivePhotoIdx(idx)}
+                    className={`rounded-lg overflow-hidden border-2 p-0 cursor-pointer bg-[var(--bg-subtle)] transition-opacity ${
+                      idx === safePhotoIdx
+                        ? 'border-[var(--brand-primary)] opacity-100'
+                        : 'border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={url}
+                      alt=""
+                      className="w-14 h-14 object-cover block"
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {isOwn ? (
+          <div className="bv-card p-3.5 bg-[var(--bg-subtle)]/35">
+            <ListingImagePicker
+              compact
+              label="Manage Photos"
+              images={item.imageUrls}
+              disabled={savingImages}
+              onChange={handleOwnerImagesChange}
+              onNotify={onNotify}
+              testIdPrefix="item-detail"
+            />
           </div>
         ) : null}
 

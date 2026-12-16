@@ -419,14 +419,24 @@ export function DiscoverView({
               >
                 <div>
                   {item.imageUrls[0] ? (
-                    <div className="aspect-[16/9] w-full overflow-hidden bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
+                    <button
+                      type="button"
+                      onClick={() => onSelectItem(item)}
+                      aria-label={`View ${item.name} photos`}
+                      className="relative aspect-[16/9] w-full overflow-hidden bg-[var(--bg-subtle)] border-0 border-b border-[var(--border-default)] p-0 cursor-pointer block"
+                    >
                       <img
                         src={item.imageUrls[0]}
                         alt={item.name}
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover transition-transform duration-200 hover:scale-[1.02]"
                         loading="lazy"
                       />
-                    </div>
+                      {item.imageUrls.length > 1 ? (
+                        <span className="absolute bottom-2 right-2 rounded-full bg-black/70 text-white px-2 py-0.5 text-[10px] font-bold">
+                          {item.imageUrls.length} photos
+                        </span>
+                      ) : null}
+                    </button>
                   ) : null}
                   <div className="p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap">

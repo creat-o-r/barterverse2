@@ -191,4 +191,60 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
       size: 'XL',
     });
   });
+
+  it('persists Quick-List draft imageUrls through commit and rejects more than 5 images', async () => {
+    const cookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    const form = new FormData();
+    form.append('file', new Blob([tinyPng], { type: 'image/png' }), 'tiny.png');
+    const uploadRes = await env.app.fetch(
+      new Request('http://localhost/api/uploads', {
+        method: 'POST',
+        headers: { cookie },
+        body: form,
+      })
+    );
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { url: string; key: string };
+    expect(uploaded.url).toMatch(/^\/api\/uploads\//);
+
+    const parsed = parseQuickListHeuristic('Offering a Canon AE-1 camera in good condition');
+    const commitRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          items: [{ ...parsed.extractedItems[0], imageUrls: [uploaded.url] }],
+          saveAsProject: false,
+        }),
+      })
+    );
+    expect([200, 201]).toContain(commitRes.status);
+    const committed = (await commitRes.json()) as {
+      createdItems: Array<{ imageUrls: string[] }>;
+    };
+    expect(committed.createdItems).toHaveLength(1);
+    expect(committed.createdItems[0].imageUrls).toEqual([uploaded.url]);
+
+    const tooManyRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          items: [
+            {
+              ...parsed.extractedItems[0],
+              imageUrls: Array.from({ length: 6 }, () => uploaded.url),
+            },
+          ],
+          saveAsProject: false,
+        }),
+      })
+    );
+    expect(tooManyRes.status).toBe(400);
+  });
 });
