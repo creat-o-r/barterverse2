@@ -3,7 +3,6 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Brain,
-  ChevronDown,
   Compass,
   FolderKanban,
   LogIn,
@@ -512,34 +511,33 @@ export function NavShell({
                       aria-controls={accountMenuId}
                       aria-expanded={accountMenuOpen}
                       data-testid="account-menu-button"
-                      className="bv-btn bv-btn-secondary bv-account-trigger text-xs px-1.5 sm:px-2 py-1.5"
+                      title={`${user.name} — Account`}
+                      aria-label={`${user.name} — open account menu`}
+                      className={`bv-account-trigger inline-flex h-8 w-8 items-center justify-center rounded-full border p-0 overflow-hidden cursor-pointer shrink-0 transition-shadow focus-visible:outline-2 focus-visible:outline-[var(--brand-primary)] focus-visible:outline-offset-2 ${
+                        accountMenuOpen
+                          ? 'border-[var(--brand-primary)] ring-2 ring-[color-mix(in_srgb,var(--brand-primary)_28%,transparent)]'
+                          : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                      }`}
+                      style={
+                        user.image
+                          ? undefined
+                          : {
+                              backgroundColor: 'var(--brand-soft)',
+                              color: 'var(--brand-soft-fg)',
+                            }
+                      }
                     >
                       {user.image ? (
                         <img
                           src={user.image}
                           alt=""
-                          className="w-5 h-5 rounded-full object-cover shrink-0"
+                          className="h-full w-full object-cover"
                         />
                       ) : (
-                        <span
-                          className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold shrink-0"
-                          style={{
-                            backgroundColor: 'var(--brand-soft)',
-                            color: 'var(--brand-soft-fg)',
-                          }}
-                          aria-hidden="true"
-                        >
+                        <span className="text-[11px] font-bold leading-none" aria-hidden="true">
                           {getInitials(user.name)}
                         </span>
                       )}
-                      <span className="max-w-[6.5rem] truncate hidden lg:inline">{user.name}</span>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${
-                          accountMenuOpen ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="visually-hidden"> — open account menu</span>
                     </button>
 
                     <div
