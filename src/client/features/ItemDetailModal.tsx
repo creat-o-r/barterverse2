@@ -15,6 +15,7 @@ import {
   Share2,
   Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
@@ -27,6 +28,7 @@ interface ItemDetailModalProps {
   onClose: () => void;
   user: UserProfileDTO | null;
   onFindMatches: (item: ItemDTO) => void;
+  onRefineInQuickList?: (item: ItemDTO) => void;
   onProposeTradeSuccess: () => void;
   onItemUpdated?: (item: ItemDTO) => void;
   onItemDeleted: () => void;
@@ -38,6 +40,7 @@ export function ItemDetailModal({
   onClose,
   user,
   onFindMatches,
+  onRefineInQuickList,
   onProposeTradeSuccess,
   onItemUpdated,
   onItemDeleted,
@@ -539,17 +542,32 @@ export function ItemDetailModal({
               <Trash2 className="w-3.5 h-3.5" />
               Delete Listing
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onFindMatches(item);
-                onClose();
-              }}
-              className="bv-btn bv-btn-primary text-xs"
-            >
-              <Sparkles className="w-4 h-4" />
-              Explore Matches &amp; 3-Way Cycles
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRefineInQuickList ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRefineInQuickList(item);
+                    onClose();
+                  }}
+                  className="bv-btn bv-btn-secondary text-xs"
+                >
+                  <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  Refine in Quick-List
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  onFindMatches(item);
+                  onClose();
+                }}
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                <Sparkles className="w-4 h-4" />
+                Explore Matches &amp; 3-Way Cycles
+              </button>
+            </div>
           </div>
         ) : user && item.status === 'available' ? (
           <div className="bv-card p-4 space-y-3 bg-[var(--bg-subtle)]/40">

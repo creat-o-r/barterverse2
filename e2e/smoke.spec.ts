@@ -462,4 +462,61 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('refines extracted Quick-List drafts and existing live listings via chat', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    await openQuickList(page);
+    await page.getByRole('button', { name: /Fill Example/i }).click();
+    await page.getByRole('button', { name: /Extract Cards/i }).click();
+
+    await expect(page.getByText(/Extracted Listing Cards \(2\)/i)).toBeVisible();
+
+    const chatInput = page.locator('#quick-list-chat-input');
+    await chatInput.fill('Rename card #1 to Keychron Q1 Pro, add shipping, and remove card #2');
+    await chatInput.press('Enter');
+
+    await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
+    await expect(page.getByLabel('Card #1 name')).toHaveValue('Keychron Q1 Pro');
+    await expect(page.getByRole('button', { name: 'ship', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByRole('button', { name: /Undo/i })).toBeVisible();
+
+    await page.getByRole('button', { name: /Publish 1 Item/i }).click();
+    const publishedHeading = page
+      .locator('main')
+      .getByRole('heading', { name: 'Keychron Q1 Pro' })
+      .first();
+    await expect(publishedHeading).toBeVisible();
+
+    await publishedHeading.click();
+    const detailDialog = page.getByRole('dialog');
+    await expect(detailDialog.getByRole('button', { name: /Refine in Quick-List/i })).toBeVisible();
+    await detailDialog.getByRole('button', { name: /Refine in Quick-List/i }).click();
+
+    await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
+    await expect(page.getByText('Live Listing', { exact: true })).toBeVisible();
+
+    const uniqueTitle = `Alice Refined Keychron ${Date.now()}`;
+    await page
+      .locator('#quick-list-chat-input')
+      .fill(`Rename card #1 to ${uniqueTitle} and set condition to brand new`);
+    await page.getByRole('button', { name: /Refine Cards/i }).click();
+
+    await expect(page.getByLabel('Card #1 name')).toHaveValue(uniqueTitle);
+    await expect(page.locator('#draft-condition-0')).toHaveValue('new');
+
+    await page.getByRole('button', { name: /Save Updates to 1 Listing/i }).click();
+    await expect(
+      page.locator('main').getByRole('heading', { name: uniqueTitle }).first()
+    ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
 });
