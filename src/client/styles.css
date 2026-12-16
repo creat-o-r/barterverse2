@@ -741,78 +741,13 @@ dialog::backdrop {
   }
 }
 
-/* Unified + List menu popover */
-[popover].bv-list-popover {
-  opacity: 0;
-  transition: opacity 0.16s ease-out, translate 0.16s ease-out, display 0.16s ease-out, overlay 0.16s ease-out;
-  transition-behavior: allow-discrete;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [popover].bv-list-popover {
-    translate: 0 -4px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [popover].bv-list-popover {
-    transition: opacity 0.08s ease-out, display 0.08s ease-out, overlay 0.08s ease-out;
-    transition-behavior: allow-discrete;
-  }
-}
-
-[popover].bv-list-popover:is(:popover-open, .\:popover-open) {
-  opacity: 1;
-}
-
-@starting-style {
-  [popover].bv-list-popover:is(:popover-open, .\:popover-open) {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [popover].bv-list-popover:is(:popover-open, .\:popover-open) {
-    translate: 0 0;
-  }
-
-  @starting-style {
-    [popover].bv-list-popover:is(:popover-open, .\:popover-open) {
-      translate: 0 -4px;
-    }
-  }
-}
-
-@supports (position-area: block-end) {
-  .bv-list-trigger {
-    anchor-name: --bv-list-trigger;
-  }
-
-  [popover].bv-list-popover {
-    position-anchor: --bv-list-trigger;
-    inset: auto;
-    margin: 0.5rem 0 0 0;
-    position-area: block-end span-inline-start;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
-  }
-}
-
-@supports not (position-area: block-end) {
-  [popover].bv-list-popover {
-    position: fixed;
-    inset: 4.5rem 1rem auto auto;
-    margin: 0;
-  }
-}
-
 @media (forced-colors: active) {
   .bv-nav-item[aria-current="page"] {
     border: 2px solid Highlight;
   }
 
   .bv-nav-list[popover],
-  [popover].bv-account-popover,
-  [popover].bv-list-popover {
+  [popover].bv-account-popover {
     border: 1px solid CanvasText;
   }
 }

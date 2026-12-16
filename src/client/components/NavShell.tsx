@@ -16,14 +16,13 @@ import {
   Sun,
   UserCircle2,
   X,
-  Zap,
 } from 'lucide-react';
 import { AiStatusBadge } from './AiStatusBadge';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { ThemePreference } from '../lib/theme';
 
-export type AppTab = 'discover' | 'quick-list' | 'matches' | 'projects' | 'trades' | 'admin';
+export type AppTab = 'discover' | 'list' | 'matches' | 'projects' | 'trades' | 'admin';
 
 interface NavShellProps {
   activeTab: AppTab;
@@ -134,21 +133,19 @@ export function NavShell({
   pendingTradesCount,
 }: NavShellProps) {
   const navMenuId = useId();
-  const listMenuId = useId();
   const accountMenuId = useId();
 
   const headerRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const navListRef = useRef<HTMLUListElement>(null);
-  const listPopoverRef = useRef<HTMLDivElement>(null);
   const accountPopoverRef = useRef<HTMLDivElement>(null);
   const lastWidthRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
 
   const [navMenuOpen, setNavMenuOpen] = useState(false);
-  const [listMenuOpen, setListMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [isWide, setIsWide] = useState(false);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === 'admin');
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -182,10 +179,12 @@ export function NavShell({
     if (fits) {
       header.classList.add('is-wide');
       list.removeAttribute('popover');
+      setIsWide(true);
       setNavMenuOpen(false);
     } else {
       header.classList.remove('is-wide');
       list.setAttribute('popover', 'auto');
+      setIsWide(false);
       if (wasOpen) {
         try {
           list.showPopover?.();
@@ -266,26 +265,6 @@ export function NavShell({
     };
   }, []);
 
-  // Sync aria-expanded for native list popover
-  useEffect(() => {
-    const pop = listPopoverRef.current;
-    if (!pop) return;
-
-    const handleToggle = (event: Event) => {
-      const toggleEvent = event as Event & { newState?: string };
-      if (typeof toggleEvent.newState === 'string') {
-        setListMenuOpen(toggleEvent.newState === 'open');
-      } else {
-        setListMenuOpen(pop.matches(':popover-open'));
-      }
-    };
-
-    pop.addEventListener('toggle', handleToggle);
-    return () => {
-      pop.removeEventListener('toggle', handleToggle);
-    };
-  }, [user?.id]);
-
   // Sync aria-expanded for native account popover
   useEffect(() => {
     const pop = accountPopoverRef.current;
@@ -328,11 +307,6 @@ export function NavShell({
     onOpenCreateItem();
   }
 
-  function handleMobileQuickList() {
-    hidePopoverSafe(navListRef.current as PopoverEl | null);
-    onSelectTab('quick-list');
-  }
-
   return (
     <>
       <a href="#main-content" className="bv-skip-link">
@@ -342,8 +316,8 @@ export function NavShell({
       <header
         ref={headerRef}
         className={`bv-header sticky top-0 z-30 border-b border-[var(--border-default)] bg-[color-mix(in_srgb,var(--bg-surface)_92%,transparent)] backdrop-blur-md ${
-          isScrolled ? 'is-scrolled' : ''
-        }`}
+          isWide ? 'is-wide' : ''
+        } ${isScrolled ? 'is-scrolled' : ''}`}
       >
         <div className="mx-auto max-w-7xl px-2.5 sm:px-6">
           <div
@@ -392,7 +366,7 @@ export function NavShell({
                 ) : (
                   <Menu className="w-4 h-4 shrink-0" aria-hidden="true" />
                 )}
-                <span className="visually-hidden sm:not-sr-only">Menu</span>
+                <span className="sr-only sm:not-sr-only">Menu</span>
               </button>
 
               <ul
@@ -449,24 +423,14 @@ export function NavShell({
                   className="bv-nav-mobile-only mt-1.5 border-t border-[var(--border-default)] pt-2.5 px-1 space-y-2.5"
                 >
                   {user ? (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleMobileQuickList}
-                        className="bv-btn bv-btn-primary text-xs py-2 px-2.5"
-                      >
-                        <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Quick-List</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleMobileCreateItem}
-                        className="bv-btn bv-btn-secondary text-xs py-2 px-2.5"
-                      >
-                        <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>List Item</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleMobileCreateItem}
+                      className="bv-btn bv-btn-primary w-full text-xs py-2"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>List Something</span>
+                    </button>
                   ) : null}
 
                   <div className="space-y-1">
@@ -513,97 +477,16 @@ export function NavShell({
 
               {user ? (
                 <>
-                  <div className="relative inline-flex items-center">
-                    <button
-                      type="button"
-                      popoverTarget={listMenuId}
-                      popoverTargetAction="toggle"
-                      aria-controls={listMenuId}
-                      aria-expanded={listMenuOpen}
-                      data-testid="list-menu-button"
-                      className="bv-btn bv-btn-primary bv-list-trigger text-xs px-2 sm:px-3 py-1.5 gap-1 sm:gap-1.5"
-                    >
-                      <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span className="visually-hidden sm:not-sr-only">List</span>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                          listMenuOpen ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-
-                    <div
-                      id={listMenuId}
-                      ref={listPopoverRef}
-                      popover="auto"
-                      data-testid="list-menu-popover"
-                      className="bv-list-popover bv-card w-[min(90vw,19.5rem)] p-2 text-[var(--text-primary)] shadow-xl"
-                    >
-                      <div className="space-y-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            hidePopoverSafe(listPopoverRef.current as PopoverEl | null);
-                            onSelectTab('quick-list');
-                          }}
-                          className="bv-btn bv-btn-ghost w-full justify-start text-left px-2.5 py-2.5 rounded-xl"
-                        >
-                          <span
-                            className="flex h-8 w-8 items-center justify-center rounded-lg shrink-0"
-                            style={{
-                              backgroundColor: 'var(--brand-soft)',
-                              color: 'var(--brand-soft-fg)',
-                            }}
-                            aria-hidden="true"
-                          >
-                            <Zap className="w-4 h-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-                              <span>Quick-List with AI</span>
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-                                style={{
-                                  backgroundColor: 'var(--brand-soft)',
-                                  color: 'var(--brand-soft-fg)',
-                                }}
-                              >
-                                Fast
-                              </span>
-                            </span>
-                            <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5 leading-snug whitespace-normal">
-                              Describe what you have &amp; want — AI drafts cards
-                            </span>
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            hidePopoverSafe(listPopoverRef.current as PopoverEl | null);
-                            onOpenCreateItem();
-                          }}
-                          className="bv-btn bv-btn-ghost w-full justify-start text-left px-2.5 py-2.5 rounded-xl"
-                        >
-                          <span
-                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] shrink-0"
-                            aria-hidden="true"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-xs font-bold text-[var(--text-primary)]">
-                              List Item
-                            </span>
-                            <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5 leading-snug whitespace-normal">
-                              Single listing form with photos &amp; meetup details
-                            </span>
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenCreateItem}
+                    aria-current={activeTab === 'list' ? 'page' : undefined}
+                    data-testid="list-button"
+                    className="bv-btn bv-btn-primary text-xs px-2.5 sm:px-3 py-1.5 gap-1 sm:gap-1.5"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="sr-only sm:not-sr-only">List</span>
+                  </button>
 
                   <div className="relative inline-flex items-center">
                     <button

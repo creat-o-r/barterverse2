@@ -192,75 +192,65 @@ export function AiStatusBadge({
     }
   }
 
+  const idleTitle = hasError
+    ? activity.lastError?.message || 'AI needs attention — click to inspect'
+    : byoConnection
+      ? `AI: ${byoConnection.label}`
+      : platformInfo.online
+        ? `AI ready (${platformInfo.label})`
+        : 'Connect AI';
+
   return (
     <div className="relative inline-flex items-center">
       <button
         type="button"
         popoverTarget={popoverId}
         data-testid="ai-status-badge"
-        className="bv-btn bv-btn-secondary bv-ai-badge-trigger text-xs px-2 sm:px-2.5 py-1.5 whitespace-nowrap shrink-0"
+        title={isWorking ? 'AI task running — click to view' : idleTitle}
+        className={
+          isWorking
+            ? 'bv-btn bv-ai-badge-trigger text-xs px-2.5 py-1.5 whitespace-nowrap shrink-0 bg-[var(--brand-soft)]/70 text-[var(--brand-soft-fg)]'
+            : 'bv-btn bv-btn-ghost bv-ai-badge-trigger relative p-2 whitespace-nowrap shrink-0'
+        }
       >
-        <span
-          className={`inline-block w-2 h-2 rounded-full shrink-0 ${
-            isWorking ? 'bv-ai-dot-pulse' : ''
-          }`}
-          style={{ backgroundColor: toneStyles.dotColor }}
-          aria-hidden="true"
-        />
-
-        {isWorking ? (
-          <Loader2
-            className="w-3.5 h-3.5 bv-ai-spin shrink-0"
-            style={{ color: 'var(--brand-primary)' }}
-            aria-hidden="true"
-          />
-        ) : hasError ? (
-          <AlertCircle
-            className="w-3.5 h-3.5 shrink-0"
-            style={{ color: 'var(--accent-rose)' }}
-            aria-hidden="true"
-          />
-        ) : (
-          <Brain
-            className="w-3.5 h-3.5 shrink-0"
-            style={{ color: toneStyles.dotColor }}
-            aria-hidden="true"
-          />
-        )}
-
         {isWorking && primaryActive ? (
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span className="max-w-[5.5rem] sm:max-w-[9rem] truncate font-semibold">
-              {activity.active.length === 1
-                ? primaryActive.label
-                : `${activity.active.length} AI tasks`}
+          <>
+            <Loader2
+              className="w-3.5 h-3.5 bv-ai-spin shrink-0"
+              style={{ color: 'var(--brand-primary)' }}
+              aria-hidden="true"
+            />
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span className="max-w-[6rem] sm:max-w-[9rem] truncate font-semibold">
+                {activity.active.length === 1
+                  ? primaryActive.label
+                  : `${activity.active.length} AI tasks`}
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                {formatDurationMs(now - primaryActive.startedAt)}
+              </span>
             </span>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-              {formatDurationMs(now - primaryActive.startedAt)}
-            </span>
-          </span>
-        ) : hasError ? (
-          <span className="hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span>{byoConnection ? `AI: ${byoConnection.label}` : 'AI'}</span>
-            <span
-              className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-              style={{
-                backgroundColor: 'var(--accent-rose-soft)',
-                color: 'var(--accent-rose)',
-              }}
-            >
-              Error
-            </span>
-          </span>
-        ) : byoConnection ? (
-          <span className="hidden sm:inline whitespace-nowrap">AI: {byoConnection.label}</span>
-        ) : platformInfo.online ? (
-          <span className="hidden sm:inline whitespace-nowrap">AI: {platformInfo.label}</span>
+          </>
         ) : (
-          <span className="hidden sm:inline whitespace-nowrap">Connect AI</span>
+          <>
+            {hasError ? (
+              <AlertCircle
+                className="w-4 h-4 shrink-0"
+                style={{ color: 'var(--accent-rose)' }}
+                aria-hidden="true"
+              />
+            ) : (
+              <Brain className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+            )}
+            <span
+              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: toneStyles.dotColor }}
+              aria-hidden="true"
+            />
+          </>
         )}
 
-        <span className="visually-hidden"> — open AI status and activity</span>
+        <span className="visually-hidden">AI status — open status and activity</span>
       </button>
 
       <div
