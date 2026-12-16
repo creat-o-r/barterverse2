@@ -198,7 +198,7 @@ export function AiStatusBadge({
         type="button"
         popoverTarget={popoverId}
         data-testid="ai-status-badge"
-        className="bv-btn bv-btn-secondary bv-ai-badge-trigger text-xs px-2.5 py-1.5"
+        className="bv-btn bv-btn-secondary bv-ai-badge-trigger text-xs px-2 sm:px-2.5 py-1.5 whitespace-nowrap shrink-0"
       >
         <span
           className={`inline-block w-2 h-2 rounded-full shrink-0 ${
@@ -230,7 +230,7 @@ export function AiStatusBadge({
 
         {isWorking && primaryActive ? (
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span className="max-w-[9rem] truncate font-semibold">
+            <span className="max-w-[5.5rem] sm:max-w-[9rem] truncate font-semibold">
               {activity.active.length === 1
                 ? primaryActive.label
                 : `${activity.active.length} AI tasks`}

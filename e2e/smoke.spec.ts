@@ -226,4 +226,99 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByRole('button', { name: 'QA on' })).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
+
+  test('renders unified responsive navigation, aria-current, account popover, and mobile popover', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    // Desktop 1280x720
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    await expect(page.locator('nav')).toHaveCount(1);
+    const header = page.locator('header.bv-header');
+    await expect(header).toHaveClass(/is-wide/);
+    await expect(page.getByTestId('nav-menu-button')).toBeHidden();
+
+    const desktopMetrics = await page.evaluate(() => {
+      const inner = document.querySelector('.bv-header-inner');
+      const items = Array.from(document.querySelectorAll('.bv-nav-list .bv-nav-item'));
+      return {
+        scrollWidth: inner ? inner.scrollWidth : 0,
+        clientWidth: inner ? inner.clientWidth : 0,
+        maxBtnHeight: Math.max(0, ...items.map((el) => el.getBoundingClientRect().height)),
+      };
+    });
+    expect(desktopMetrics.scrollWidth).toBeLessThanOrEqual(desktopMetrics.clientWidth + 1);
+    expect(desktopMetrics.maxBtnHeight).toBeLessThanOrEqual(42);
+
+    const discoverBtn = page.getByRole('button', { name: 'Discover' });
+    const matchesBtn = page.getByRole('button', { name: /Matches & Cycles/i });
+    await expect(discoverBtn).toHaveAttribute('aria-current', 'page');
+    await matchesBtn.click();
+    await expect(matchesBtn).toHaveAttribute('aria-current', 'page');
+    await expect(discoverBtn).not.toHaveAttribute('aria-current', 'page');
+
+    // Sign in and verify Account Menu popover
+    await signInAsDemo(page, 'Alice');
+    await expect(header).toHaveClass(/is-wide/);
+
+    const accountBtn = page.getByTestId('account-menu-button');
+    const accountPopover = page.getByTestId('account-menu-popover');
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
+
+    await accountPopover.getByRole('button', { name: 'Dark' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    await accountPopover.getByRole('button', { name: 'Light' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    await accountPopover.getByRole('button', { name: /Profile & Locations/i }).click();
+    const profileDialog = page.getByRole('dialog');
+    await expect(profileDialog).toBeVisible();
+    await profileDialog.getByRole('button', { name: /Close/i }).first().click();
+
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
+    await accountPopover.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('button', { name: 'Sign In' }).first()).toBeVisible();
+
+    // Mobile 375x812 (signed out + signed in)
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(header).not.toHaveClass(/is-wide/);
+
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileOverflow).toBeLessThanOrEqual(375);
+
+    const navMenuBtn = page.getByTestId('nav-menu-button');
+    const navList = page.getByTestId('primary-nav-list');
+    await expect(navMenuBtn).toBeVisible();
+    await navMenuBtn.click();
+    await expect(navList).toBeVisible();
+
+    await navList.getByRole('button', { name: /Matches & Cycles/i }).click();
+    await expect(
+      page.getByRole('heading', { name: /Sign in to explore AI Matches & 3-Way Cycles/i })
+    ).toBeVisible();
+    await expect(navList).toBeHidden();
+    await expect(navList.locator('button', { hasText: 'Matches' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+
+    // Also verify zero horizontal overflow on 375px when signed in
+    await page.getByRole('button', { name: 'Sign In' }).first().click();
+    await page.getByRole('button', { name: /Alice/i }).click();
+    await expect(page.getByTestId('account-menu-button')).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: /Match Explorer & 3-Way Cycles/i })
+    ).toBeVisible();
+    const signedInMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(signedInMobileOverflow).toBeLessThanOrEqual(375);
+
+    expect(pageErrors).toEqual([]);
+  });
 });
