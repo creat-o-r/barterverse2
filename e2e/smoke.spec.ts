@@ -810,7 +810,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     });
     await expect(studioRow).toBeVisible();
     await studioRow.getByRole('button', { name: 'Set default' }).click();
-    await expect(studioRow.getByText('Default')).toBeVisible();
+    await expect(studioRow.getByText('Default', { exact: true })).toBeVisible();
 
     // Add a location by pasting coordinates directly into the search bar
     await profileDialog.getByTestId('location-search-input').fill('40.7128, -74.0060');
@@ -818,7 +818,11 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await profileDialog.getByTestId('location-label-input').fill('NYC Trip');
     await profileDialog.getByTestId('location-area-input').fill('Lower Manhattan');
     await profileDialog.getByTestId('location-save-button').click();
-    await expect(profileDialog.getByText('Lower Manhattan')).toBeVisible();
+    await expect(
+      profileDialog.locator('[data-testid^="saved-location-row-"]', {
+        hasText: 'Lower Manhattan',
+      })
+    ).toBeVisible();
 
     await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
     await expect(profileDialog).toBeHidden();
