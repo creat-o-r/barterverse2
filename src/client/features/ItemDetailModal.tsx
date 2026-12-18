@@ -753,7 +753,7 @@ export function ItemDetailModal({
                   <button
                     type="button"
                     data-testid="item-detail-message-trader"
-                    onClick={() => onMessageTrader(item.ownerId, item.id)}
+                    onClick={() => onMessageTrader(detailItem.ownerId, detailItem.id)}
                     className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
@@ -817,7 +817,7 @@ export function ItemDetailModal({
               {!isOwn && onMessageTrader && user ? (
                 <button
                   type="button"
-                  onClick={() => onMessageTrader(item.ownerId, item.id)}
+                  onClick={() => onMessageTrader(detailItem.ownerId, detailItem.id)}
                   className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-2 text-[var(--brand-primary)]"
                 >
                   Move to Private DM
@@ -826,7 +826,7 @@ export function ItemDetailModal({
             </div>
             <CommsThread
               scope="item"
-              entityId={item.id}
+              entityId={detailItem.id}
               user={user}
               compact
               onRequireAuth={() => {

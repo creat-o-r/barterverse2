@@ -49,7 +49,21 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           WHERE table_schema = 'public'
             AND table_name = 'network_peers'
             AND column_name = 'last_synced_at'
-        ) AS has_sync_col
+        ) AS has_sync_col,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'items'
+            AND column_name = 'listing_scope'
+        ) AS has_listing_scope,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'trade_legs'
+            AND column_name = 'is_partial'
+        ) AS has_leg_partial
     `);
     const row = check.rows?.[0] as
       | {
@@ -64,6 +78,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           fed_threads_reg?: string | null;
           bridges_reg?: string | null;
           has_sync_col?: boolean;
+          has_listing_scope?: boolean;
+          has_leg_partial?: boolean;
         }
       | undefined;
 
@@ -78,7 +94,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.comms_rooms_reg ||
       !row?.fed_threads_reg ||
       !row?.bridges_reg ||
-      !row?.has_sync_col
+      !row?.has_sync_col ||
+      !row?.has_listing_scope ||
+      !row?.has_leg_partial
     ) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
