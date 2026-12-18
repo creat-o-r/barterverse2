@@ -410,17 +410,10 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(profileDialog).toBeVisible();
     await profileDialog.getByRole('button', { name: /Close/i }).first().click();
 
-    await accountBtn.click();
-    await expect(accountPopover).toBeVisible();
-    await accountPopover.getByRole('button', { name: 'Sign Out' }).click();
-    await expect(page.getByRole('button', { name: 'Sign In' }).first()).toBeVisible();
-
-    // Mobile 375x812 (signed out + signed in)
-    await page.setViewportSize({ width: 375, height: 812 });
+    // Narrow tablet 640x812 while signed in (collapsed header popover without bottom nav)
+    await page.setViewportSize({ width: 640, height: 812 });
     await expect(header).not.toHaveClass(/is-wide/);
-
-    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
-    expect(mobileOverflow).toBeLessThanOrEqual(375);
+    await expect(page.locator('nav')).toHaveCount(1);
 
     const navMenuBtn = page.getByTestId('nav-menu-button');
     const navList = page.getByTestId('primary-nav-list');
@@ -430,13 +423,35 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await navList.getByRole('button', { name: /Matches & Cycles/i }).click();
     await expect(
-      page.getByRole('heading', { name: /Sign in to see your matches/i })
+      page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })
     ).toBeVisible();
     await expect(navList).toBeHidden();
     await expect(navList.locator('button', { hasText: 'Matches' })).toHaveAttribute(
       'aria-current',
       'page'
     );
+
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
+    await accountPopover.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('button', { name: 'Sign In' }).first()).toBeVisible();
+
+    // Mobile 375x812 (single bottom nav, no redundant hamburger)
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.getByTestId('nav-menu-button')).toHaveCount(0);
+    await expect(page.locator('nav')).toHaveCount(1);
+    await expect(page.getByTestId('mobile-bottom-nav')).toBeVisible();
+
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileOverflow).toBeLessThanOrEqual(375);
+
+    await page.getByTestId('mobile-nav-discover').click();
+    await expect(page.getByTestId('mobile-nav-discover')).toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('mobile-nav-matches').click();
+    await expect(page.getByTestId('mobile-nav-matches')).toHaveAttribute('aria-current', 'page');
+    await expect(
+      page.getByRole('heading', { name: /Sign in to see your matches/i })
+    ).toBeVisible();
 
     // Also verify zero horizontal overflow on 375px when signed in + inline top-bar compose pill
     await page.getByRole('button', { name: 'Sign In' }).first().click();

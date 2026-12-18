@@ -109,6 +109,8 @@ test.describe('Mobile PWA Installations & Notifications', () => {
 
       const bottomNav = page.getByTestId('mobile-bottom-nav');
       await expect(bottomNav).toBeVisible();
+      await expect(page.getByTestId('nav-menu-button')).toHaveCount(0);
+      await expect(page.locator('nav')).toHaveCount(1);
 
       await page.getByTestId('mobile-nav-matches').click();
       await expect(page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })).toBeVisible();

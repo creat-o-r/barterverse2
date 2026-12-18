@@ -185,7 +185,20 @@ export function NavShell({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isWide, setIsWide] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(max-width: 639px)').matches;
+  });
   const [quickDraft, setQuickDraft] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === 'admin');
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -193,8 +206,17 @@ export function NavShell({
   const syncNavLayout = useCallback((force = false) => {
     const header = headerRef.current;
     const inner = innerRef.current;
+    if (!header || !inner) return;
+
+    if (isMobileViewport) {
+      header.classList.remove('is-wide', 'is-measuring');
+      setIsWide(false);
+      setNavMenuOpen(false);
+      return;
+    }
+
     const list = navListRef.current as PopoverEl | null;
-    if (!header || !inner || !list) return;
+    if (!list) return;
 
     const currentlyWide = header.classList.contains('is-wide');
     const currentWidth = header.clientWidth;
@@ -240,13 +262,12 @@ export function NavShell({
       header.classList.remove('is-measuring');
       rafIdRef.current = null;
     });
-  }, []);
+  }, [isMobileViewport]);
 
   // Measure auto-fit inline vs collapsed popover navigation
   useLayoutEffect(() => {
     const header = headerRef.current;
-    const list = navListRef.current;
-    if (!header || !list) return;
+    if (!header) return;
 
     let disposed = false;
     syncNavLayout(true);
@@ -257,7 +278,10 @@ export function NavShell({
       }
     });
     observer.observe(header);
-    observer.observe(list);
+    const list = navListRef.current;
+    if (list) {
+      observer.observe(list);
+    }
 
     if (document.fonts?.ready) {
       void document.fonts.ready.then(() => {
@@ -277,6 +301,7 @@ export function NavShell({
     };
   }, [
     syncNavLayout,
+    isMobileViewport,
     user?.role,
     Boolean(user),
     pendingTradesCount,
@@ -304,7 +329,7 @@ export function NavShell({
     return () => {
       list.removeEventListener('toggle', handleToggle);
     };
-  }, []);
+  }, [isMobileViewport]);
 
   // Sync aria-expanded for native account popover
   useEffect(() => {
@@ -367,8 +392,9 @@ export function NavShell({
             ref={innerRef}
             className="bv-header-inner flex h-15 sm:h-16 items-center justify-between gap-2 sm:gap-3"
           >
-            {/* Single unified navigation landmark (inline on wide, native popover when collapsed) */}
-            <nav aria-label="Primary navigation" className="bv-nav flex items-center">
+            {/* Desktop/tablet primary navigation (mobile uses MobileBottomNav to avoid duplication) */}
+            {!isMobileViewport ? (
+              <nav aria-label="Primary navigation" className="bv-nav flex items-center">
               <button
                 type="button"
                 popoverTarget={navMenuId}
@@ -482,6 +508,7 @@ export function NavShell({
                 </li>
               </ul>
             </nav>
+            ) : null}
 
             {/* Right actions */}
             <div className="bv-header-actions flex items-center gap-1 sm:gap-2">
@@ -489,7 +516,7 @@ export function NavShell({
                 <>
                   <div
                     data-testid="nav-list-pill"
-                    className={`flex items-stretch flex-1 min-w-0 max-w-xs sm:flex-initial sm:max-w-none rounded-xl border bg-[var(--bg-subtle)] overflow-hidden focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--brand-primary)_22%,transparent)] ${
+                    className={`flex items-stretch flex-1 min-w-0 sm:flex-initial sm:max-w-none rounded-xl border bg-[var(--bg-subtle)] overflow-hidden focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--brand-primary)_22%,transparent)] ${
                       activeTab === 'list'
                         ? 'border-[var(--brand-primary)]'
                         : 'border-[var(--border-default)]'
@@ -518,7 +545,7 @@ export function NavShell({
                         placeholder="Quick-list with AI…"
                         aria-label="Quick-list multiple items with AI"
                         data-testid="nav-quick-list-input"
-                        className="w-full min-w-0 sm:w-44 lg:w-60 xl:w-76 bg-transparent px-2 sm:px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        className="w-0 flex-1 min-w-0 sm:flex-none sm:w-44 lg:w-60 xl:w-76 bg-transparent px-2 sm:px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                       />
                       <input
                         ref={navPhotoInputRef}
@@ -752,6 +779,20 @@ export function NavShell({
                             <span>AI Settings</span>
                           </button>
 
+                          {user.role === 'admin' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                                onSelectTab('admin');
+                              }}
+                              className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                            >
+                              <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>Admin Learning</span>
+                            </button>
+                          ) : null}
+
                           {canInstallApp ? (
                             <button
                               type="button"
@@ -798,7 +839,7 @@ export function NavShell({
                   <button
                     type="button"
                     onClick={onCycleTheme}
-                    className="bv-btn bv-btn-ghost hidden sm:inline-flex p-2"
+                    className="bv-btn bv-btn-ghost inline-flex p-2"
                     title={`Theme: ${theme} (click to switch)`}
                     aria-label={`Switch theme, current is ${theme}`}
                   >
