@@ -34,6 +34,8 @@ import {
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleKey,
   NodeProfile,
   PeerStatus,
 } from '../core/network/protocol';
@@ -554,6 +556,27 @@ export const nodeSettings = pgTable('node_settings', {
   valueJson: jsonb('value_json').$type<Record<string, unknown>>().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const collabRoleClaims = pgTable(
+  'collab_role_claims',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roleKey: text('role_key').$type<GrowthRoleKey>().notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    focusArea: text('focus_area').notNull(),
+    commitmentNote: text('commitment_note').notNull().default(''),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    status: text('status').$type<GrowthRoleClaimStatus>().notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('collab_role_claims_role_user_uniq').on(t.roleKey, t.userId),
+    index('collab_role_claims_role_status_idx').on(t.roleKey, t.status, t.createdAt),
+  ]
+);
 
 export const networkPeers = pgTable(
   'network_peers',

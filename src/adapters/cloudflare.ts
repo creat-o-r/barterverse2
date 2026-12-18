@@ -103,6 +103,7 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       SELECT
         to_regclass('public.items') AS items_reg,
         to_regclass('public.collab_entries') AS collab_reg,
+        to_regclass('public.collab_role_claims') AS roles_reg,
         to_regclass('public.network_peers') AS peers_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
@@ -118,6 +119,7 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       | {
           items_reg?: string | null;
           collab_reg?: string | null;
+          roles_reg?: string | null;
           peers_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
@@ -127,6 +129,7 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
     if (
       !row?.items_reg ||
       !row?.collab_reg ||
+      !row?.roles_reg ||
       !row?.peers_reg ||
       !row?.remote_reg ||
       !row?.settings_reg ||

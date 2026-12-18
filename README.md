@@ -19,13 +19,14 @@ npm run verify   # typecheck, Vitest unit/integration suite, Vite build, Playwri
 
 ## Subtle Collaborative Design, Testing & Development
 
-Main bartering flows stay uncluttered by default. Optional collaboration tools live in the quiet **Open Lab & Network** footer (`Co-Design`, `Test Lab`, `Network`):
+Main bartering flows stay uncluttered by default. Optional collaboration tools live in the quiet **Open Lab & Network** footer (`Co-Design`, `Growth & Roles`, `Test Lab`, `Network`):
 
 - **Co-Design & Dev**: Propose and upvote concise design RFCs or dev ideas, or draft them directly to GitHub.
+- **Growth & Roles**: Coordinate viral swap pools, 3-way cycle recruitment, gift-it-forward drops, and Swap Sprints by claiming modular contributor roles and proposing growth campaigns.
 - **Test Lab**: Run a Golden Benchmark sanity check, toggle **Optional QA Mode** (adds subtle strategy tags and `"Suggest test"` actions inside Matches), and submit collaborative test cases.
 - **Network**: Inspect this node's open manifest, propose peer nodes, and export your own account data as portable JSON.
 
-See [SPEC.md](./SPEC.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [docs/DECENTRALIZED_NETWORK.md](./docs/DECENTRALIZED_NETWORK.md).
+See [SPEC.md](./SPEC.md), [CONTRIBUTING.md](./CONTRIBUTING.md), [docs/VIRAL_GROWTH_STRATEGY.md](./docs/VIRAL_GROWTH_STRATEGY.md), and [docs/DECENTRALIZED_NETWORK.md](./docs/DECENTRALIZED_NETWORK.md).
 
 ## Decentralized Node Endpoints (`barterverse/0.1`)
 

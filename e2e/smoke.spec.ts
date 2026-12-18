@@ -234,6 +234,40 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await dialog.getByRole('button', { name: 'Share Proposal' }).click();
     await expect(dialog.getByText(uniqueProposal)).toBeVisible();
 
+    // Growth & Roles tab: verify flywheel pulse, seeded claims, claiming/completing/releasing a role, and growth campaigns
+    await dialog.getByRole('tab', { name: 'Growth & Roles' }).click();
+    await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
+    await expect(dialog.getByTestId('growth-role-card-pool_captain')).toContainText(
+      'Bay Area Camera & Studio Pool'
+    );
+
+    const giftCard = dialog.getByTestId('growth-role-card-gift_catalyst');
+    await expect(giftCard).toBeVisible();
+    await giftCard.getByRole('button', { name: 'Claim Role' }).click();
+    const roleFocus = `Mission Gift-It-Forward ${Date.now()}`;
+    await giftCard.getByLabel(/Focus niche \/ community/i).fill(roleFocus);
+    await giftCard.getByRole('button', { name: 'Confirm Role Claim' }).click();
+    await expect(giftCard.getByText(roleFocus)).toBeVisible();
+
+    await giftCard.getByRole('button', { name: 'Mark Milestone Done' }).click();
+    await expect(giftCard.getByText('completed', { exact: true })).toBeVisible();
+    await giftCard.getByRole('button', { name: 'Leave Role' }).click();
+    await expect(giftCard.getByText(roleFocus)).toHaveCount(0);
+
+    const campaignTitle = `Indie Skill Swap Sprint ${Date.now()}`;
+    await dialog.getByRole('button', { name: 'Propose Growth Campaign' }).click();
+    await dialog.getByLabel(/Campaign \/ Sprint Title/i).fill(campaignTitle);
+    await dialog
+      .getByLabel(/Playbook & Target Community/i)
+      .fill('Onboard 15 indie builders into a zero-cash skill-swap pool over 48 hours.');
+    await dialog.getByRole('button', { name: 'Share Campaign' }).click();
+    await expect(
+      dialog.getByRole('tabpanel', { name: 'Growth & Roles' }).getByText(campaignTitle)
+    ).toBeVisible();
+
+    const dialogText = await dialog.innerText();
+    expect(dialogText).not.toMatch(/\$\d+|\${2,}/);
+
     await dialog.getByRole('tab', { name: 'Test Lab' }).click();
     await expect(dialog.getByText('Golden Benchmark Suite')).toBeVisible();
     await dialog.getByRole('button', { name: 'Run Check' }).click();
@@ -248,6 +282,16 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
     await expect(page.getByRole('button', { name: 'QA on' })).toBeVisible();
+
+    // Footer Growth & Roles button opens directly onto the Growth & Roles tab
+    await page.getByRole('button', { name: 'Growth & Roles' }).click();
+    await expect(dialog.getByRole('tab', { name: 'Growth & Roles' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
+
     expect(pageErrors).toEqual([]);
   });
 

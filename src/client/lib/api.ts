@@ -26,6 +26,9 @@ import type { OpenLabGateEvaluation } from '../../core/learning/open-lab-gate';
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleDefinition,
+  GrowthRoleKey,
   NodeManifest,
   NodeProfile,
   PeerStatus,
@@ -353,6 +356,38 @@ export interface CollabCicdInfoDTO {
   stages: CollabCicdStageDTO[];
 }
 
+export interface GrowthPulseDTO {
+  availableItems: number;
+  giftItems: number;
+  linkedWants: number;
+  sharedPools: number;
+  activeOrCompletedTrades: number;
+  activeRoleClaims: number;
+  openRoleTypes: number;
+}
+
+export interface GrowthRoleClaimDTO {
+  id: string;
+  roleKey: GrowthRoleKey;
+  userId: string;
+  userName: string;
+  userTradesCompleted: number;
+  userRatingAvg: number;
+  focusArea: string;
+  commitmentNote: string;
+  projectId: string | null;
+  projectName: string | null;
+  status: GrowthRoleClaimStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollabRolesResponse {
+  catalog: GrowthRoleDefinition[];
+  claims: GrowthRoleClaimDTO[];
+  sharedPools: Array<{ id: string; name: string }>;
+}
+
 export interface CollabSummaryDTO {
   totalEntries: number;
   byKind: Record<CollabEntryKind, number>;
@@ -362,6 +397,7 @@ export interface CollabSummaryDTO {
   latestGoldenReport: GoldenBenchmarkReport | null;
   gateEvaluation: OpenLabGateEvaluation | null;
   cicd?: CollabCicdInfoDTO;
+  growthPulse?: GrowthPulseDTO;
 }
 
 export interface NetworkPeerDTO {
@@ -1142,5 +1178,45 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
+  },
+  listCollabRoles() {
+    return request<CollabRolesResponse>('/api/collab/roles');
+  },
+  claimCollabRole(payload: {
+    roleKey: GrowthRoleKey;
+    focusArea: string;
+    commitmentNote?: string;
+    projectId?: string | null;
+    status?: GrowthRoleClaimStatus;
+  }) {
+    return request<{ claim: GrowthRoleClaimDTO }>('/api/collab/roles/claim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCollabRoleClaim(
+    id: string,
+    payload: {
+      focusArea?: string;
+      commitmentNote?: string;
+      projectId?: string | null;
+      status?: GrowthRoleClaimStatus;
+    }
+  ) {
+    return request<{ claim: GrowthRoleClaimDTO }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  releaseCollabRoleClaim(id: string) {
+    return request<{ ok: boolean; id: string }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
   },
 };

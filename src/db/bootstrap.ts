@@ -393,6 +393,20 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "updated_at" timestamptz NOT NULL DEFAULT now()
   );`,
 
+  `CREATE TABLE IF NOT EXISTS "collab_role_claims" (
+    "id" text PRIMARY KEY NOT NULL,
+    "role_key" text NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "focus_area" text NOT NULL,
+    "commitment_note" text NOT NULL DEFAULT '',
+    "project_id" text REFERENCES "projects"("id") ON DELETE SET NULL,
+    "status" text NOT NULL DEFAULT 'active',
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "collab_role_claims_role_user_uniq" ON "collab_role_claims" ("role_key", "user_id");`,
+  `CREATE INDEX IF NOT EXISTS "collab_role_claims_role_status_idx" ON "collab_role_claims" ("role_key", "status", "created_at");`,
+
   `CREATE TABLE IF NOT EXISTS "network_peers" (
     "id" text PRIMARY KEY NOT NULL,
     "origin" text NOT NULL UNIQUE,
