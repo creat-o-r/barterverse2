@@ -12,11 +12,13 @@ import {
   Mail,
   MapPin,
   MessageCircle,
+  Pencil,
   Share2,
   Sparkles,
   Trash2,
   Zap,
 } from 'lucide-react';
+import { ITEM_CONDITIONS, type ItemCondition } from '../../core/domain/types';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
@@ -27,6 +29,7 @@ interface ItemDetailModalProps {
   item: ItemDTO | null;
   onClose: () => void;
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   onFindMatches: (item: ItemDTO) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
   onProposeTradeSuccess: () => void;
@@ -39,6 +42,7 @@ export function ItemDetailModal({
   item,
   onClose,
   user,
+  experimentsMode = false,
   onFindMatches,
   onRefineInQuickList,
   onProposeTradeSuccess,
@@ -55,9 +59,17 @@ export function ItemDetailModal({
   const [busy, setBusy] = useState(false);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [savingImages, setSavingImages] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editCondition, setEditCondition] = useState<ItemCondition>('good');
+  const [editDescription, setEditDescription] = useState('');
+  const [editDesiredSummary, setEditDesiredSummary] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
     setActivePhotoIdx(0);
+    setEditing(false);
   }, [item?.id]);
 
   const isOwn = Boolean(user && item && user.id === item.ownerId);
@@ -232,6 +244,40 @@ export function ItemDetailModal({
       onNotify('error', 'Could not save photos', err instanceof Error ? err.message : undefined);
     } finally {
       setSavingImages(false);
+    }
+  }
+
+  function startEditing() {
+    if (!item) return;
+    setEditName(item.name);
+    setEditCategory(item.category);
+    setEditCondition(item.condition);
+    setEditDescription(item.description);
+    setEditDesiredSummary(item.desiredSummary ?? '');
+    setEditing(true);
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!item) return;
+    setSavingEdit(true);
+    try {
+      const res = await api.updateItem(item.id, {
+        name: editName.trim(),
+        category: editCategory.trim(),
+        ...(item.itemKind === 'physical' ? { condition: editCondition } : {}),
+        description: editDescription.trim(),
+        ...(item.intent === 'offer_trade'
+          ? { desiredSummary: editDesiredSummary.trim() || null }
+          : {}),
+      });
+      onItemUpdated?.(res.item);
+      setEditing(false);
+      onNotify('success', 'Listing updated', res.item.name);
+    } catch (err) {
+      onNotify('error', 'Failed to update listing', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -530,6 +576,128 @@ export function ItemDetailModal({
           </form>
         ) : null}
 
+        {experimentsMode && isOwn && editing ? (
+          <form
+            onSubmit={handleSaveEdit}
+            data-testid="item-detail-edit-form"
+            className="bv-card p-3.5 bg-[var(--bg-subtle)]/35 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Edit Listing Details
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="detail-edit-name"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Title
+                </label>
+                <input
+                  id="detail-edit-name"
+                  required
+                  minLength={2}
+                  maxLength={180}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="bv-input text-xs"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="detail-edit-category"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Category
+                </label>
+                <input
+                  id="detail-edit-category"
+                  required
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  className="bv-input text-xs"
+                />
+              </div>
+              {item.itemKind === 'physical' ? (
+                <div>
+                  <label
+                    htmlFor="detail-edit-condition"
+                    className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                  >
+                    Condition
+                  </label>
+                  <select
+                    id="detail-edit-condition"
+                    value={editCondition}
+                    onChange={(e) => setEditCondition(e.target.value as ItemCondition)}
+                    className="bv-select text-xs"
+                  >
+                    {ITEM_CONDITIONS.map((c) => (
+                      <option key={c} value={c}>
+                        {c.replace('_', ' ')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="detail-edit-desc"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Description
+                </label>
+                <textarea
+                  id="detail-edit-desc"
+                  rows={3}
+                  required
+                  minLength={3}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="bv-textarea text-xs"
+                />
+              </div>
+              {item.intent === 'offer_trade' ? (
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="detail-edit-desired"
+                    className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                  >
+                    Return Preference Summary
+                  </label>
+                  <input
+                    id="detail-edit-desired"
+                    type="text"
+                    value={editDesiredSummary}
+                    onChange={(e) => setEditDesiredSummary(e.target.value)}
+                    placeholder="e.g. Gravel bike or studio monitors"
+                    className="bv-input text-xs"
+                  />
+                </div>
+              ) : null}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                data-testid="item-detail-save-edit"
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                {savingEdit ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        ) : null}
+
         {/* Actions */}
         {isOwn ? (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)]">
@@ -543,6 +711,17 @@ export function ItemDetailModal({
               Delete Listing
             </button>
             <div className="flex flex-wrap items-center gap-2">
+              {experimentsMode && !editing ? (
+                <button
+                  type="button"
+                  data-testid="item-detail-edit-button"
+                  onClick={startEditing}
+                  className="bv-btn bv-btn-secondary text-xs"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit Details</span>
+                </button>
+              ) : null}
               {onRefineInQuickList ? (
                 <button
                   type="button"

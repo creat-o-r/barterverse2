@@ -53,6 +53,18 @@ const CONDITION_LABELS: Record<ItemCondition, string> = {
   not_applicable: 'N/A',
 };
 
+const INTENT_LABELS: Record<ItemIntent, string> = {
+  offer_trade: 'Offering to Trade',
+  offer_gift: 'Free Gift',
+  want: 'Looking For',
+};
+
+const KIND_LABELS: Record<ItemKind, string> = {
+  physical: 'Physical Item',
+  service: 'Skill / Service',
+  digital: 'Digital',
+};
+
 const REFINE_SUGGESTION_CHIPS = [
   'Add shipping to all',
   'Make #1 like new',
@@ -63,6 +75,7 @@ const REFINE_SUGGESTION_CHIPS = [
 interface QuickListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
+  experimentsMode?: boolean;
   initialPrompt?: { id: number; text: string } | null;
   onConsumeInitialPrompt?: () => void;
   initialRefineItem?: ItemDTO | null;
@@ -112,6 +125,7 @@ function toCoreDraft(draft: QuickListDraftItem): QuickListDraft {
 export function QuickListView({
   user,
   byoConnection,
+  experimentsMode = false,
   initialPrompt,
   onConsumeInitialPrompt,
   initialRefineItem,
@@ -726,16 +740,46 @@ export function QuickListView({
           <div className="space-y-3">
             {drafts.map((card, idx) => {
               const changeBadge = card.clientId ? cardChangeBadges[card.clientId] : undefined;
+              const expCardAccent = experimentsMode
+                ? card.intent === 'want'
+                  ? 'border-dashed border-[var(--accent-indigo)]/60 bg-[var(--accent-indigo-soft)]/10'
+                  : card.intent === 'offer_gift'
+                    ? 'border-[var(--border-default)] border-t-[3px] border-t-[var(--accent-emerald)]'
+                    : 'border-[var(--border-default)] border-t-[3px] border-t-[var(--brand-primary)]'
+                : 'border-[var(--border-default)]';
               return (
                 <div
                   key={card.clientId || idx}
-                  className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2.5"
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${expCardAccent}`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold text-[var(--brand-primary)]">
                         Card #{idx + 1}
                       </span>
+                      {experimentsMode ? (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                          style={
+                            card.intent === 'want'
+                              ? {
+                                  backgroundColor: 'var(--accent-indigo-soft)',
+                                  color: 'var(--accent-indigo)',
+                                }
+                              : card.intent === 'offer_gift'
+                                ? {
+                                    backgroundColor: 'var(--accent-emerald-soft)',
+                                    color: 'var(--accent-emerald)',
+                                  }
+                                : {
+                                    backgroundColor: 'var(--brand-soft)',
+                                    color: 'var(--brand-soft-fg)',
+                                  }
+                          }
+                        >
+                          {INTENT_LABELS[card.intent]}
+                        </span>
+                      ) : null}
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           card.existingItemId
@@ -811,7 +855,7 @@ export function QuickListView({
                     >
                       {ITEM_INTENTS.map((it) => (
                         <option key={it} value={it}>
-                          {it}
+                          {experimentsMode ? INTENT_LABELS[it] : it}
                         </option>
                       ))}
                     </select>
@@ -859,7 +903,7 @@ export function QuickListView({
                       >
                         {ITEM_KINDS.map((k) => (
                           <option key={k} value={k}>
-                            {k}
+                            {experimentsMode ? KIND_LABELS[k] : k}
                           </option>
                         ))}
                       </select>

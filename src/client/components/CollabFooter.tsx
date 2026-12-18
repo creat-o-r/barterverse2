@@ -1,13 +1,21 @@
-import { FlaskConical, GitBranch, Network } from 'lucide-react';
+import { FlaskConical, GitBranch, Network, Sparkles } from 'lucide-react';
 import type { CollabTab } from '../features/OpenCollabModal';
 
 interface CollabFooterProps {
   nodeName?: string;
   qaMode: boolean;
+  experimentsMode: boolean;
+  onToggleExperiments: (enabled: boolean) => void;
   onOpenCollab: (tab: CollabTab) => void;
 }
 
-export function CollabFooter({ nodeName, qaMode, onOpenCollab }: CollabFooterProps) {
+export function CollabFooter({
+  nodeName,
+  qaMode,
+  experimentsMode,
+  onToggleExperiments,
+  onOpenCollab,
+}: CollabFooterProps) {
   return (
     <footer className="border-t border-[var(--border-default)]/70 bg-[var(--bg-canvas)]/80">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-[var(--text-muted)] sm:px-6">
@@ -19,7 +27,46 @@ export function CollabFooter({ nodeName, qaMode, onOpenCollab }: CollabFooterPro
           <span className="font-mono text-[10px]">barterverse/0.1</span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="UI version"
+            data-testid="ui-version-toggle"
+            className="inline-flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 mr-1"
+          >
+            <button
+              type="button"
+              data-testid="ui-mode-regular"
+              aria-pressed={!experimentsMode}
+              onClick={() => {
+                if (experimentsMode) onToggleExperiments(false);
+              }}
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold cursor-pointer border-0 transition-colors ${
+                !experimentsMode
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'bg-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Regular
+            </button>
+            <button
+              type="button"
+              data-testid="ui-mode-experiments"
+              aria-pressed={experimentsMode}
+              onClick={() => {
+                if (!experimentsMode) onToggleExperiments(true);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold cursor-pointer border-0 transition-colors ${
+                experimentsMode
+                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)] shadow-sm'
+                  : 'bg-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Experiments</span>
+            </button>
+          </div>
+
           {qaMode ? (
             <button
               type="button"

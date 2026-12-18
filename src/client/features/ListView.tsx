@@ -16,6 +16,7 @@ interface ListViewProps {
   onChangeMode: (mode: ListMode) => void;
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
+  experimentsMode?: boolean;
   initialQuickPrompt?: QuickListPromptRequest | null;
   onConsumeInitialQuickPrompt?: () => void;
   initialRefineItem?: ItemDTO | null;
@@ -30,6 +31,7 @@ export function ListView({
   onChangeMode,
   user,
   byoConnection,
+  experimentsMode = false,
   initialQuickPrompt,
   onConsumeInitialQuickPrompt,
   initialRefineItem,
@@ -104,6 +106,7 @@ export function ListView({
         <QuickListView
           user={user}
           byoConnection={byoConnection}
+          experimentsMode={experimentsMode}
           initialPrompt={initialQuickPrompt}
           onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
           initialRefineItem={initialRefineItem}
@@ -114,7 +117,13 @@ export function ListView({
         />
       ) : (
         <div className="bv-card p-5 sm:p-6 max-w-3xl mx-auto">
-          <CreateItemForm user={user} onCreated={onDone} onCancel={onDone} onNotify={onNotify} />
+          <CreateItemForm
+            user={user}
+            experimentsMode={experimentsMode}
+            onCreated={onDone}
+            onCancel={onDone}
+            onNotify={onNotify}
+          />
         </div>
       )}
     </section>

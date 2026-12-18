@@ -8,8 +8,12 @@ const TINY_PNG = Buffer.from(
 async function signInAsDemo(page: Page, traderName: string): Promise<void> {
   await page.goto('/');
   await page.getByRole('button', { name: 'Sign In' }).first().click();
-  await page.getByRole('button', { name: new RegExp(traderName, 'i') }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: new RegExp(traderName, 'i') })
+    .click();
   await expect(page.getByTestId('account-menu-button')).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
 }
 
 async function openSingleItemForm(page: Page): Promise<void> {
@@ -517,6 +521,73 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(
       page.locator('main').getByRole('heading', { name: uniqueTitle }).first()
     ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('switches between Regular and Experiments UI via footer toggle with Search-to-AI, My Listings hub, and inline edit', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.goto('/');
+
+    const regularBtn = page.getByTestId('ui-mode-regular');
+    const experimentsBtn = page.getByTestId('ui-mode-experiments');
+    await expect(regularBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(experimentsBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await experimentsBtn.click();
+    await expect(experimentsBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Persists across reload
+    await page.reload();
+    await expect(experimentsBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await signInAsDemo(page, 'Alice');
+
+    // Empty search -> Post as Want with AI
+    const query = `Eurorack Synth Case ${Date.now()}`;
+    const searchInput = page.getByPlaceholder(/Search cameras, audio gear/i);
+    await searchInput.fill(query);
+    await expect(searchInput).toHaveValue(query);
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+
+    await expect(page.getByTestId('search-ai-empty-cta')).toBeVisible();
+    await page.getByTestId('search-ai-post-want').click();
+
+    await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
+    await expect(page.getByText(/Extracted Listing Cards \([1-9]/i)).toBeVisible();
+    await expect(page.getByLabel('Card #1 intent')).toHaveValue('want');
+
+    await page.getByRole('button', { name: /Publish \d+ Item/i }).click();
+    await expect(page.getByTestId('discover-my-listings-tab')).toBeVisible();
+
+    // Dedicated My Listings hub + inline Edit Details
+    await page.getByTestId('discover-my-listings-tab').click();
+    await expect(page.getByTestId('my-listings-summary')).toBeVisible();
+    await expect(page.getByTestId('my-listings-summary').getByText(/My Offers \(/i)).toBeVisible();
+    await expect(page.getByTestId('my-listings-summary').getByText(/My Wants \(/i)).toBeVisible();
+
+    await page.locator('article').first().getByRole('button', { name: 'Edit' }).click();
+    const detailDialog = page.getByRole('dialog');
+    await detailDialog.getByTestId('item-detail-edit-button').click();
+
+    const updatedTitle = `Experiments Edited Listing ${Date.now()}`;
+    await detailDialog.locator('#detail-edit-name').fill(updatedTitle);
+    await detailDialog.getByTestId('item-detail-save-edit').click();
+
+    await expect(detailDialog.getByRole('heading', { name: updatedTitle })).toBeVisible();
+    await detailDialog.getByRole('button', { name: /Close/i }).first().click();
+    await expect(
+      page.locator('main').getByRole('heading', { name: updatedTitle }).first()
+    ).toBeVisible();
+
+    // Switch back to Regular mode
+    await regularBtn.click();
+    await expect(regularBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('discover-my-listings-tab')).toHaveCount(0);
+
     expect(pageErrors).toEqual([]);
   });
 });

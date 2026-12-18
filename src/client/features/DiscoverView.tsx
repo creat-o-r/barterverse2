@@ -1,15 +1,19 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Filter,
   Gift,
   Globe,
   MapPin,
   Package,
+  Pencil,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
@@ -26,9 +30,12 @@ import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   onSelectItem: (item: ItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onOpenCreateItem: () => void;
+  onStartQuickList?: (prompt?: string) => void;
+  onRefineInQuickList?: (item: ItemDTO) => void;
 }
 
 const CATEGORIES = [
@@ -75,11 +82,18 @@ export function intentBadge(intent: ItemIntent) {
   };
 }
 
+function isConversationalListingQuery(q: string): boolean {
+  return /\b(offering|looking for|want|wanted|gifting|swap|trade|have a)\b/i.test(q);
+}
+
 export function DiscoverView({
   user,
+  experimentsMode = false,
   onSelectItem,
   onFindMatches,
   onOpenCreateItem,
+  onStartQuickList,
+  onRefineInQuickList,
 }: DiscoverViewProps) {
   const [searchInput, setSearchInput] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -98,9 +112,17 @@ export function DiscoverView({
     ownerId: '',
   });
 
+  const isMyListings = Boolean(experimentsMode && user && filters.ownerId === user.id);
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['items', filters],
     queryFn: () => api.listItems(filters),
+  });
+
+  const myItemsSummaryQuery = useQuery({
+    queryKey: ['items', 'my-summary', user?.id],
+    queryFn: () => api.listItems({ ownerId: user!.id, limit: 100 }),
+    enabled: Boolean(isMyListings && user?.id),
   });
 
   function applySearch(e: React.FormEvent) {
@@ -108,29 +130,129 @@ export function DiscoverView({
     setFilters((prev) => ({ ...prev, q: searchInput.trim(), page: 1 }));
   }
 
+  function resetFilters() {
+    setSearchInput('');
+    setFilters((prev) => ({
+      ...prev,
+      q: '',
+      intent: '',
+      category: '',
+      itemKind: '',
+      condition: '',
+      maxDistanceKm: null,
+      deliveryMethod: '',
+      minScore: null,
+      page: 1,
+    }));
+  }
+
   const items = data?.items ?? [];
+  const activeAdvancedFilterCount = [
+    filters.category,
+    filters.itemKind,
+    filters.condition,
+    filters.deliveryMethod,
+    filters.maxDistanceKm,
+    filters.minScore,
+  ].filter((v) => v !== undefined && v !== null && v !== '').length;
+  const hasAnyActiveFilter = Boolean(filters.q || filters.intent || activeAdvancedFilterCount > 0);
+  const activeSearchText = filters.q || searchInput.trim();
+  const isDraftConversational =
+    experimentsMode && activeSearchText.length >= 3 && isConversationalListingQuery(activeSearchText);
+
+  const summaryItems = myItemsSummaryQuery.data?.items ?? [];
+  const myOfferCount = summaryItems.filter((i) => i.intent === 'offer_trade').length;
+  const myWantCount = summaryItems.filter((i) => i.intent === 'want').length;
+  const myGiftCount = summaryItems.filter((i) => i.intent === 'offer_gift').length;
+  const myAvailableCount = summaryItems.filter((i) => i.status === 'available').length;
+  const myReservedCount = summaryItems.filter(
+    (i) => i.status !== 'available' && i.status !== 'traded' && i.status !== 'archived'
+  ).length;
+  const mySwappedCount = summaryItems.filter((i) => i.status === 'traded').length;
 
   return (
     <section className="space-y-5">
       {/* Header & Search bar */}
       <div className="bv-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
-              Discover Barter Inventory
-            </h1>
-            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
-            </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
+                {isMyListings ? 'My Listings' : 'Discover Barter Inventory'}
+              </h1>
+              {!experimentsMode ? (
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                  Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
+                </p>
+              ) : null}
+            </div>
+
+            {experimentsMode && user ? (
+              <div
+                role="tablist"
+                aria-label="Catalog view"
+                className="inline-flex items-center rounded-xl bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="discover-browse-tab"
+                  aria-selected={!isMyListings}
+                  onClick={() =>
+                    setFilters((p) => ({ ...p, ownerId: '', intent: '', page: 1 }))
+                  }
+                  className={`bv-btn text-xs py-1 px-3 ${
+                    !isMyListings
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                      : 'bv-btn-ghost'
+                  }`}
+                >
+                  Browse All
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="discover-my-listings-tab"
+                  aria-selected={isMyListings}
+                  onClick={() =>
+                    setFilters((p) => ({ ...p, ownerId: user.id, intent: '', page: 1 }))
+                  }
+                  className={`bv-btn text-xs py-1 px-3 ${
+                    isMyListings
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                      : 'bv-btn-ghost'
+                  }`}
+                >
+                  My Listings
+                </button>
+              </div>
+            ) : null}
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
+            {experimentsMode && hasAnyActiveFilter ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="bv-btn bv-btn-ghost text-xs"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => setShowFilters((s) => !s)}
               className="bv-btn bv-btn-secondary text-xs"
             >
               <Filter className="w-3.5 h-3.5" />
-              <span>{showFilters ? 'Hide Filters' : 'Filters'}</span>
+              <span>
+                {showFilters
+                  ? 'Hide Filters'
+                  : experimentsMode && activeAdvancedFilterCount > 0
+                    ? `Filters (${activeAdvancedFilterCount})`
+                    : 'Filters'}
+              </span>
             </button>
             {user ? (
               <button
@@ -179,67 +301,187 @@ export function DiscoverView({
           </button>
         </form>
 
-        {/* Quick intent pills */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setFilters((p) => ({ ...p, intent: '', ownerId: '', page: 1 }))}
-            className={`bv-btn text-xs py-1 px-3 rounded-full ${
-              !filters.intent && !filters.ownerId
-                ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
-                : 'bv-btn-secondary'
-            }`}
+        {/* Experiments Search -> AI Quick-List Bridge */}
+        {experimentsMode && (isDraftConversational || (Boolean(filters.q) && items.length > 0)) ? (
+          <div
+            data-testid="search-ai-bridge"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-xs"
           >
-            All Listings
-          </button>
-          {ITEM_INTENTS.map((intent) => {
-            const label =
-              intent === 'offer_trade'
-                ? 'Offer Trade'
-                : intent === 'offer_gift'
-                  ? 'Gift It Forward'
-                  : 'Wants';
-            return (
+            {isDraftConversational ? (
+              <>
+                <span className="text-[var(--text-secondary)]">
+                  Looks like a listing — send &ldquo;
+                  <strong className="text-[var(--text-primary)]">{activeSearchText}</strong>&rdquo;
+                  straight to AI Quick-List?
+                </span>
+                <button
+                  type="button"
+                  data-testid="search-ai-open-direct"
+                  onClick={() => onStartQuickList?.(activeSearchText)}
+                  className="bv-btn bv-btn-primary text-[11px] py-1 px-2.5"
+                >
+                  <Zap className="w-3 h-3" aria-hidden="true" />
+                  <span>Open in AI Quick-List</span>
+                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="text-[var(--text-secondary)]">
+                  Didn&apos;t find the exact &ldquo;
+                  <strong className="text-[var(--text-primary)]">{filters.q}</strong>&rdquo;?
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onStartQuickList?.(`Looking for ${filters.q}`)}
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    <Zap className="w-3 h-3 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Post as Want (AI)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStartQuickList?.(`Offering ${filters.q}`)}
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    <Plus className="w-3 h-3" aria-hidden="true" />
+                    <span>Offer yours (AI)</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {/* Dedicated My Listings Summary & Group Tabs (Experiments mode) */}
+        {isMyListings ? (
+          <div
+            data-testid="my-listings-summary"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3"
+          >
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                key={intent}
                 type="button"
-                onClick={() =>
-                  setFilters((p) => ({
-                    ...p,
-                    intent: p.intent === intent ? '' : intent,
-                    page: 1,
-                  }))
-                }
+                onClick={() => setFilters((p) => ({ ...p, intent: '', page: 1 }))}
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.intent === intent
+                  !filters.intent
                     ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                     : 'bv-btn-secondary'
                 }`}
               >
-                {label}
+                All ({summaryItems.length})
               </button>
-            );
-          })}
-          {user ? (
+              <button
+                type="button"
+                onClick={() => setFilters((p) => ({ ...p, intent: 'offer_trade', page: 1 }))}
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  filters.intent === 'offer_trade'
+                    ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                My Offers ({myOfferCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilters((p) => ({ ...p, intent: 'want', page: 1 }))}
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  filters.intent === 'want'
+                    ? 'bg-[var(--accent-indigo)] text-white'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                My Wants ({myWantCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilters((p) => ({ ...p, intent: 'offer_gift', page: 1 }))}
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  filters.intent === 'offer_gift'
+                    ? 'bg-[var(--accent-emerald)] text-white'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                My Gifts ({myGiftCount})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>{myAvailableCount} available</span>
+              {myReservedCount > 0 ? <span>· {myReservedCount} reserved</span> : null}
+              {mySwappedCount > 0 ? <span>· {mySwappedCount} swapped</span> : null}
+            </div>
+          </div>
+        ) : (
+          /* Quick intent pills */
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                setFilters((p) => ({
-                  ...p,
-                  ownerId: p.ownerId === user.id ? '' : user.id,
-                  page: 1,
-                }))
-              }
+              onClick={() => setFilters((p) => ({ ...p, intent: '', ownerId: '', page: 1 }))}
               className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                filters.ownerId === user.id
-                  ? 'bg-[var(--accent-indigo)] text-white'
+                !filters.intent && !filters.ownerId
+                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                   : 'bv-btn-secondary'
               }`}
             >
-              My Items
+              All Listings
             </button>
-          ) : null}
-        </div>
+            {ITEM_INTENTS.map((intent) => {
+              const label =
+                intent === 'offer_trade'
+                  ? experimentsMode
+                    ? 'Offering'
+                    : 'Offer Trade'
+                  : intent === 'offer_gift'
+                    ? experimentsMode
+                      ? 'Free Gift'
+                      : 'Gift It Forward'
+                    : experimentsMode
+                      ? 'Looking For'
+                      : 'Wants';
+              return (
+                <button
+                  key={intent}
+                  type="button"
+                  onClick={() =>
+                    setFilters((p) => ({
+                      ...p,
+                      intent: p.intent === intent ? '' : intent,
+                      page: 1,
+                    }))
+                  }
+                  className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                    filters.intent === intent
+                      ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                      : 'bv-btn-secondary'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            {user && !experimentsMode ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setFilters((p) => ({
+                    ...p,
+                    ownerId: p.ownerId === user.id ? '' : user.id,
+                    page: 1,
+                  }))
+                }
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  filters.ownerId === user.id
+                    ? 'bg-[var(--accent-indigo)] text-white'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                My Items
+              </button>
+            ) : null}
+          </div>
+        )}
 
         {/* Expanded Filter grid */}
         {showFilters ? (
@@ -400,22 +642,117 @@ export function DiscoverView({
           </button>
         </div>
       ) : items.length === 0 ? (
-        <div className="bv-card p-10 text-center space-y-2">
-          <p className="text-base font-bold text-[var(--text-primary)]">No matching listings found</p>
-          <p className="text-xs text-[var(--text-muted)]">
-            Try widening your radius, clearing filters, or creating a new listing.
-          </p>
-        </div>
+        experimentsMode && filters.q ? (
+          <div data-testid="search-ai-empty-cta" className="bv-card p-8 sm:p-10 text-center space-y-4">
+            <div className="space-y-1.5">
+              <Zap className="w-8 h-8 text-[var(--brand-primary)] mx-auto" aria-hidden="true" />
+              <p className="text-base font-extrabold text-[var(--text-primary)]">
+                No listings for &ldquo;{filters.q}&rdquo; yet
+              </p>
+              <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                Let AI turn your search into a listing so matching traders can find you automatically.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="search-ai-post-want"
+                onClick={() =>
+                  onStartQuickList?.(
+                    isConversationalListingQuery(filters.q!)
+                      ? filters.q
+                      : `Looking for ${filters.q}`
+                  )
+                }
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Post as a Want with AI</span>
+              </button>
+              <button
+                type="button"
+                data-testid="search-ai-post-offer"
+                onClick={() =>
+                  onStartQuickList?.(
+                    isConversationalListingQuery(filters.q!) ? filters.q : `Offering ${filters.q}`
+                  )
+                }
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Offer yours with AI</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setFilters((p) => ({ ...p, q: '', page: 1 }));
+                }}
+                className="bv-btn bv-btn-ghost text-xs"
+              >
+                Clear search
+              </button>
+            </div>
+          </div>
+        ) : isMyListings ? (
+          <div className="bv-card p-10 text-center space-y-3">
+            <p className="text-base font-bold text-[var(--text-primary)]">
+              No personal listings match this filter
+            </p>
+            <p className="text-xs text-[var(--text-muted)]">
+              Post something you offer, need, or want to gift in seconds.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => onStartQuickList?.()}
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Post with AI</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenCreateItem}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Single Item</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="bv-card p-10 text-center space-y-2">
+            <p className="text-base font-bold text-[var(--text-primary)]">No matching listings found</p>
+            <p className="text-xs text-[var(--text-muted)]">
+              Try widening your radius, clearing filters, or creating a new listing.
+            </p>
+          </div>
+        )
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {items.map((item) => {
             const badge = intentBadge(item.intent);
             const BadgeIcon = badge.Icon;
             const isOwn = user?.id === item.ownerId;
+            const badgeText = experimentsMode
+              ? item.intent === 'want'
+                ? 'Looking For'
+                : item.intent === 'offer_gift'
+                  ? 'Free Gift'
+                  : 'Offering'
+              : badge.label;
+            const cardAccentClass = experimentsMode
+              ? item.intent === 'want'
+                ? 'border-dashed border-[var(--accent-indigo)]/60'
+                : item.intent === 'offer_gift'
+                  ? 'border-t-[3px] border-t-[var(--accent-emerald)]'
+                  : 'border-t-[3px] border-t-[var(--brand-primary)]'
+              : '';
             return (
               <article
                 key={item.id}
-                className="bv-card overflow-hidden flex flex-col justify-between hover:border-[var(--border-strong)] transition"
+                className={`bv-card overflow-hidden flex flex-col justify-between hover:border-[var(--border-strong)] transition ${cardAccentClass}`}
               >
                 <div>
                   {item.imageUrls[0] ? (
@@ -438,15 +775,28 @@ export function DiscoverView({
                       ) : null}
                     </button>
                   ) : null}
-                  <div className="p-4 space-y-2.5">
+                  <div
+                    className={`p-4 space-y-2.5 ${
+                      experimentsMode && item.intent === 'want' && !item.imageUrls[0]
+                        ? 'bg-[var(--accent-indigo-soft)]/25'
+                        : ''
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                        style={{ backgroundColor: badge.bg, color: badge.fg }}
-                      >
-                        <BadgeIcon className="w-3 h-3" />
-                        {badge.label}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                          style={{ backgroundColor: badge.bg, color: badge.fg }}
+                        >
+                          <BadgeIcon className="w-3 h-3" />
+                          {badgeText}
+                        </span>
+                        {experimentsMode && isOwn && !isMyListings ? (
+                          <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-secondary)]">
+                            Yours
+                          </span>
+                        ) : null}
+                      </div>
                       <span className="text-[11px] font-medium text-[var(--text-muted)] inline-flex items-center gap-1">
                         {item.itemKind === 'digital' || item.itemKind === 'service' ? (
                           <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
@@ -472,8 +822,16 @@ export function DiscoverView({
                     </p>
 
                     {item.desiredSummary ? (
-                      <p className="text-[11px] rounded-lg px-2.5 py-1.5 bg-[var(--bg-subtle)] text-[var(--text-secondary)] line-clamp-1">
-                        <strong className="text-[var(--text-primary)]">Takes in return:</strong>{' '}
+                      <p
+                        className={`text-[11px] rounded-lg px-2.5 py-1.5 line-clamp-1 ${
+                          experimentsMode
+                            ? 'bg-[var(--brand-soft)]/55 text-[var(--brand-soft-fg)] border border-[var(--brand-primary)]/20'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <strong className={experimentsMode ? '' : 'text-[var(--text-primary)]'}>
+                          {experimentsMode ? 'In return →' : 'Takes in return:'}
+                        </strong>{' '}
                         {item.desiredSummary}
                       </p>
                     ) : null}
@@ -514,23 +872,67 @@ export function DiscoverView({
                     />
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onSelectItem(item)}
-                      className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
-                    >
-                      Details
-                    </button>
-                    {isOwn ? (
-                      <button
-                        type="button"
-                        onClick={() => onFindMatches(item)}
-                        className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        Matches
-                      </button>
-                    ) : null}
+                    {isMyListings && isOwn ? (
+                      <>
+                        {onRefineInQuickList ? (
+                          <button
+                            type="button"
+                            onClick={() => onRefineInQuickList(item)}
+                            className="bv-btn bv-btn-secondary text-xs py-1 px-2"
+                            title="Refine with AI Quick-List"
+                          >
+                            <Zap className="w-3 h-3 text-[var(--brand-primary)]" />
+                            <span>Refine</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => onSelectItem(item)}
+                          className="bv-btn bv-btn-secondary text-xs py-1 px-2"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onFindMatches(item)}
+                          className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Matches</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSelectItem(item)}
+                          className={`bv-btn text-xs py-1 px-2.5 ${
+                            experimentsMode && !isOwn && (item.intent === 'want' || item.intent === 'offer_gift')
+                              ? 'bv-btn-primary'
+                              : 'bv-btn-secondary'
+                          }`}
+                        >
+                          {experimentsMode && !isOwn
+                            ? item.intent === 'want'
+                              ? 'I have this'
+                              : item.intent === 'offer_gift'
+                                ? 'Claim'
+                                : 'Details'
+                            : 'Details'}
+                        </button>
+                        {isOwn ? (
+                          <button
+                            type="button"
+                            onClick={() => onFindMatches(item)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Matches
+                          </button>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 </div>
               </article>
