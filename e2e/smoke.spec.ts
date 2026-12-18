@@ -952,6 +952,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByTestId('active-trader-filter-chip')).toHaveCount(0);
 
     // Click trader name on a Discover card (Diego Morales)
+    await page.getByRole('searchbox').fill('Velvet Sofa');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     const diegoCard = page.locator('main article', { hasText: 'Diego Morales' }).first();
     await expect(diegoCard).toBeVisible();
     await diegoCard.getByTestId('card-trader-button').click();
