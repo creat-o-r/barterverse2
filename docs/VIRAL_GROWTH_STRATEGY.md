@@ -1,70 +1,66 @@
-# BarterVerse v2 — Viral Listings, Matches & Trades Strategy Playbook
+# BarterVerse v2 — Community Swaps & Outreach Guide
 
-> **Mission:** Break the barter "double coincidence of wants" cold-start bottleneck by turning every listing, 2-hop chain, gift, and completed trade into a collaborative, self-propagating growth loop—coordinated transparently inside **Open Lab → Growth & Roles**.
-
----
-
-## 1. The Four Viral Flywheels
-
-### Flywheel 1: Missing-Link 3-Way Cycle Recruitment (`A → B → C → A`)
-Generic "invite a friend" links convert poorly. Recruiting the exact trader needed to unlock a live swap converts because it solves an immediate desire.
-- **Trigger:** When `Matches & 3-Way Swaps` surfaces a 2-hop chain (`You → Trader B → [?] → You`), share a focused callout in niche Discords, subreddits, or local chats naming what is offered and what missing item/skill closes the triangle.
-- **Product Anchor:** `cycle_scout` role in Open Lab + [cycles.ts](../src/core/matchers/cycles.ts).
-
-### Flywheel 2: Atomic Niche Swap Pools (`Shared Projects`)
-Instead of spreading thin across "anything anywhere," build density inside one focused **Shared Project Pool** at a time until swaps close daily:
-1. **Wave 1 — Indie Builder & Creator Skill-Swap** *(Digital/Service — zero shipping, zero distance cap)*: UX critiques, landing page copy, React/TypeScript reviews, video edits, audio mastering.
-2. **Wave 2 — Enthusiast Gear Pools** *(Guitar pedals, mirrorless lenses, studio monitors, mechanical keyboards, board games)*: Communities that already barter manually in forum threads.
-3. **Wave 3 — Hyper-Local Campus & Neighborhood Pools** *(Single campus, makerspace, or neighborhood)*: High pickup density + seasonal move-in/out cleanouts.
-- **Product Anchor:** `pool_captain` role in Open Lab + [ProjectsView.tsx](../src/client/features/ProjectsView.tsx).
-
-### Flywheel 3: The Gift-It-Forward Trojan Horse (`offer_gift`)
-Free listings (`offer_gift`, which receive a `>= 0.90` match priority boost) generate outsized clicks, trust, and social goodwill.
-- **Play:** Seed every active pool with genuinely helpful gifts (unused cables, books, templates, 30-minute mentoring sessions, spare accessories).
-- **Follow-on Conversion:** Every time a claimant picks up a gift, prompt them to drop one unused item or skill into **1-sentence Quick-List** with a linked return-want.
-- **Product Anchor:** `gift_catalyst` role in Open Lab.
-
-### Flywheel 4: Zero-Cash Trade-Up Sprints & Story Receipts
-Turn completed trades into visible proof-of-magic content:
-- **Zero-Cash Trade-Up Series:** Start with one modest spare item inside a public Shared Pool and trade upward across 2-way and 3-way loops with zero cash, inviting viewers to list items into the pool to become the next hop.
-- **48-Hour Swap Sprint:** Run a weekend or campus sprint—participants batch-list 3 items via Quick-List on Friday night, AI runs cycles Saturday morning, and local handoffs happen Sunday.
-- **Product Anchor:** `story_chronicler`, `campus_host`, and `community_ambassador` roles in Open Lab.
+> **Goal:** Make barter trading easy to start in any group or neighborhood by pairing focused Shared Pools, 3-way match help, and Gift It Forward listings with clear volunteer roles in **Open Lab → Community Roles**.
 
 ---
 
-## 2. Claimable Open Lab Roles (`Growth & Roles` Tab)
+## 1. Four Practical Ways Trades Take Off
 
-Contributors can sign in, open **Open Lab & Network → Growth & Roles**, and claim any of six modular roles (`collab_role_claims`) with a chosen `focusArea` (niche, city, or channel), optional linked `shared` Project pool, and optional commitment note:
+### 1. Focused Shared Pools (`Shared Projects`)
+Instead of spreading listings thinly across every category at once, gather enough items and skills inside one **Shared Project Pool** around a single topic or area:
+1. **Skills & Digital Help** *(Zero shipping or distance limits)*: UX feedback, copywriting, code reviews, video editing, audio mixing.
+2. **Hobby & Gear Groups** *(Camera lenses, guitar pedals, studio monitors, mechanical keyboards, board games)*: Groups where members already swap gear informally.
+3. **Neighborhood & Campus Pools** *(One neighborhood, campus, or makerspace)*: Easy in-person handoffs and seasonal cleanouts.
+- **Related Role:** `Pool Organizer` (`pool_captain`) + [ProjectsView.tsx](../src/client/features/ProjectsView.tsx).
 
-| Role Key | Role Title | Primary Flywheel | Target Milestone |
+### 2. Completing 2-of-3 Trade Chains (`A → B → C → A`)
+When **Matches & 3-Way Swaps** shows a 2-person chain (`You → Trader B → [?] → You`), only one more item or skill is missing to complete the triangle. Sharing that open chain in a relevant club, chat, or forum gives someone with the missing item a direct reason to join and trade.
+- **Related Role:** `3-Way Match Helper` (`cycle_scout`) + [cycles.ts](../src/core/matchers/cycles.ts).
+
+### 3. Gift It Forward (`offer_gift`)
+Free listings (`offer_gift`, which receive a `>= 0.90` match priority boost) help newcomers experience a smooth first exchange and build community trust.
+- **Approach:** List a few genuinely useful free items or short help sessions in an active pool, and remind recipients they can post one spare item or skill in a single sentence with **Quick-List**.
+- **Related Role:** `Gift Host` (`gift_catalyst`).
+
+### 4. Local Meetups & Honest Trade Recaps
+- **Weekend Local Swaps:** Pick a weekend and a public meetup spot, ask neighbors or club members to list a few items by Friday, review matches Saturday, and trade in person Sunday.
+- **Completed Swap Recaps:** With participants' permission, share brief recaps of multi-person trades so others can see how non-cash swaps work in practice.
+- **Related Roles:** `Local Swap Host` (`campus_host`), `Swap Story Writer` (`story_chronicler`), and `Community Connector` (`community_ambassador`).
+
+---
+
+## 2. Claimable Community Roles (`Open Lab → Community Roles`)
+
+Any signed-in member can open **Open Lab & Network → Community Roles** and claim a role (`collab_role_claims`) with a specific group, topic, or neighborhood (`focusArea`), an optional linked `shared` Project pool, and an optional note:
+
+| Role Key | Role Title | Focus Area | Goal |
 | :--- | :--- | :--- | :--- |
-| `pool_captain` | **Atomic Swap Pool Captain** | Niche Pool Liquidity | 15+ listings & 5 matches in pool |
-| `cycle_scout` | **Missing-Link 3-Way Cycle Scout** | 3-Way Cycle Recruitment | 3+ closed 3-way barter loops |
-| `gift_catalyst` | **Gift-It-Forward Catalyst** | Gift-It-Forward Trojan Horse | 10+ gifts claimed → follow-on listings |
-| `story_chronicler` | **Trade-Up & Loop Storyteller** | Zero-Cash Trade-Up Content | 3+ published swap/loop stories |
-| `campus_host` | **48-Hour Swap Sprint Host** | Hyper-Local Swap Sprint | 20+ traders in a 48h sprint |
-| `community_ambassador` | **Community & Peer Node Connector** | Federated Community Bridge | 2+ partner communities or active peers |
+| `pool_captain` | **Pool Organizer** | Shared Pools | 15+ listings & 5 swaps in a pool |
+| `cycle_scout` | **3-Way Match Helper** | 3-Way Swaps | Help complete 3 three-way swaps |
+| `gift_catalyst` | **Gift Host** | Gift It Forward | 10 gifts shared with the community |
+| `story_chronicler` | **Swap Story Writer** | Completed Swaps | 3 completed swap recaps shared |
+| `campus_host` | **Local Swap Host** | Local Meetups | 20 neighbors or members participating |
+| `community_ambassador` | **Community Connector** | Partner Groups | 2 partner groups or connected hubs |
 
-Multiple contributors can claim the same role for different communities or niches (enforced as one active/completed claim per `(role_key, user_id)`), update their milestone status to `completed`, or release their claim anytime.
-
----
-
-## 3. 48-Hour Swap Sprint Runbook
-
-1. **T-72h (Pool Setup):** A `pool_captain` or `campus_host` creates a `shared` Project pool and seeds 10+ listings (at least 3 `offer_gift` items + `offer_trade` items with linked return-wants).
-2. **Friday Evening (Batch Quick-List):** Participants drop 3 items/skills each in one sentence via Quick-List (`"Offering X, Y; looking for Z; gifting W"`) and add them to the pool.
-3. **Saturday Morning (Cycle Discovery):** `cycle_scout` contributors review Matches & 3-Way Swaps, share Missing-Link invite blurbs to fill any 2-hop gaps, and nudge participants to propose trades.
-4. **Sunday (Handoff & Recap):** Participants coordinate in Trade Chat, confirm atomic consensus + completion, and a `story_chronicler` shares the zero-cash swap recap and invites the next sprint wave.
+Multiple volunteers can claim the same role for different topics or neighborhoods (one claim per `(role_key, user_id)`), mark their goal `completed`, or leave the role anytime.
 
 ---
 
-## 4. North-Star Health Metrics (Live in Open Lab)
+## 3. Weekend Local Swap Checklist
 
-Open Lab's `Growth & Roles` pulse strip tracks real-time node liquidity from `/api/collab/summary`:
-- **Available Listings & Gifts** (`availableItems`, `giftItems`)
-- **Linked Return-Wants** (`linkedWants` — prevents offer-only cycle starvation)
-- **Shared Swap Pools** (`sharedPools`)
-- **Active / Completed Trades** (`activeOrCompletedTrades`)
-- **Claimed Growth Roles & Open Roles** (`activeRoleClaims`, `openRoleTypes`)
+1. **Ahead of Time (Pool Setup):** A `Pool Organizer` or `Local Swap Host` creates a `shared` Project pool and seeds 10+ listings (including a couple of `offer_gift` items and `offer_trade` items with clear return-wants).
+2. **Friday Evening (Listing):** Participants add 2–3 items or skills via Quick-List (`"Offering X, Y; looking for Z; gifting W"`) and attach them to the shared pool.
+3. **Saturday (Matching):** A `3-Way Match Helper` checks Matches & 3-Way Swaps, posts any near-complete chains to the group chat, and helps members send proposals.
+4. **Sunday (Handoff & Recap):** Members coordinate in Trade Chat, confirm trades in person, and a `Swap Story Writer` shares a short recap with a link for next time.
 
-For operational protocol and peer-node endpoints, see [DECENTRALIZED_NETWORK.md](./DECENTRALIZED_NETWORK.md).
+---
+
+## 4. Live Pool Activity Counts
+
+The **Community Roles** summary strip reads real-time counts from `/api/collab/summary`:
+- **Listings & Gifts** (`availableItems`, `giftItems`)
+- **Shared Pools & Linked Wants** (`sharedPools`, `linkedWants`)
+- **Active & Done Swaps** (`activeOrCompletedTrades`)
+- **Claimed & Open Roles** (`activeRoleClaims`, `openRoleTypes`)
+
+For community hub connection endpoints, see [DECENTRALIZED_NETWORK.md](./DECENTRALIZED_NETWORK.md).

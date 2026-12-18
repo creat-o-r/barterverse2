@@ -890,9 +890,9 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         id: 'collab_seed_growth_1',
         authorUserId: 'user_chloe',
         kind: 'growth',
-        title: 'Missing-Link 3-way loop invite cards for near-complete cycles',
+        title: 'Shareable invite links for 2-of-3 swap chains',
         summary:
-          'Let traders share a 1-hop-away card into niche forums so someone holding the missing want can join and close a 3-way swap.',
+          'Let traders share an open 3-way trade chain in local or hobby groups so someone with the missing item can join and complete the swap.',
         externalUrl: null,
         payloadJson: { loop: '3_way_cycle_recruitment' },
         status: 'open',
@@ -923,7 +923,7 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         userId: 'user_alice',
         focusArea: 'Bay Area Camera & Studio Pool',
         commitmentNote:
-          'Curating 15+ verified lens, lighting, and acoustic listings with linked wants.',
+          'Organizing lens, lighting, and studio listings with clear return-wants.',
         projectId: 'proj_studio_build',
         status: 'active',
       },
@@ -931,8 +931,9 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         id: 'crc_seed_2',
         roleKey: 'cycle_scout',
         userId: 'user_ben',
-        focusArea: 'East Bay Tools & Maker 3-Way Loops',
-        commitmentNote: 'Recruiting local makers to bridge 2-hop tool and audio swaps.',
+        focusArea: 'East Bay Tools & Maker Swaps',
+        commitmentNote:
+          'Helping connect local tool and audio trades that need a third participant.',
         projectId: null,
         status: 'active',
       },

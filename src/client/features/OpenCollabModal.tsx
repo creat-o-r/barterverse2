@@ -76,7 +76,7 @@ interface OpenCollabModalProps {
 
 const TABS: Array<{ id: CollabTab; label: string; Icon: typeof GitBranch }> = [
   { id: 'design', label: 'Design & Dev', Icon: GitBranch },
-  { id: 'growth', label: 'Growth & Roles', Icon: Users },
+  { id: 'growth', label: 'Community Roles', Icon: Users },
   { id: 'test', label: 'Test Lab', Icon: FlaskConical },
   { id: 'network', label: 'Network', Icon: Network },
 ];
@@ -311,7 +311,7 @@ export function OpenCollabModal({
       await refreshCollab();
       onNotify(
         'success',
-        nextStatus === 'completed' ? 'Milestone marked completed' : 'Role reopened as active'
+        nextStatus === 'completed' ? 'Marked as done' : 'Reopened as active'
       );
     } catch (err) {
       onNotify('error', 'Could not update role status', err instanceof Error ? err.message : undefined);
@@ -338,7 +338,7 @@ export function OpenCollabModal({
       await navigator.clipboard.writeText(text);
       setCopiedRoleKey(roleKey);
       setTimeout(() => setCopiedRoleKey((cur) => (cur === roleKey ? null : cur)), 1800);
-      onNotify('success', 'Invite blurb copied');
+      onNotify('success', 'Invite text copied');
     } catch {
       onNotify('info', 'Copy unavailable in this browser context');
     }
@@ -363,9 +363,9 @@ export function OpenCollabModal({
       setCampaignUrl('');
       setShowGrowthCampaignForm(false);
       await refreshCollab();
-      onNotify('success', 'Growth campaign shared');
+      onNotify('success', 'Outreach idea shared');
     } catch (err) {
-      onNotify('error', 'Could not share campaign', err instanceof Error ? err.message : undefined);
+      onNotify('error', 'Could not share idea', err instanceof Error ? err.message : undefined);
     } finally {
       setSubmittingCampaign(false);
     }
@@ -878,7 +878,11 @@ export function OpenCollabModal({
                       kindFilter === k ? 'bv-btn-primary' : 'bv-btn-secondary'
                     }`}
                   >
-                    {k === 'all' ? 'All' : k.charAt(0).toUpperCase() + k.slice(1)}
+                    {k === 'all'
+                      ? 'All'
+                      : k === 'growth'
+                        ? 'Community'
+                        : k.charAt(0).toUpperCase() + k.slice(1)}
                   </button>
                 ))}
               </div>
@@ -909,7 +913,7 @@ export function OpenCollabModal({
                       className="bv-select text-xs"
                     >
                       <option value="design">System Design</option>
-                      <option value="growth">Viral Growth &amp; Community</option>
+                      <option value="growth">Community &amp; Outreach</option>
                       <option value="dev">Development</option>
                       <option value="network">Decentralized Network</option>
                     </select>
@@ -990,7 +994,7 @@ export function OpenCollabModal({
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                            {entry.kind}
+                            {entry.kind === 'growth' ? 'community' : entry.kind}
                           </span>
                           <span
                             className="rounded-full px-2 py-0.5 text-[10px] font-bold"
@@ -1147,7 +1151,7 @@ export function OpenCollabModal({
               </div>
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                  Active / Done Swaps
+                  Active &amp; Done Swaps
                 </p>
                 <p className="text-base font-extrabold text-[var(--text-primary)] mt-0.5">
                   {growthPulse?.activeOrCompletedTrades ?? '—'}
@@ -1166,7 +1170,7 @@ export function OpenCollabModal({
               </div>
             </div>
 
-            {/* Filter & Campaign Propose Bar */}
+            {/* Filter & Outreach Idea Propose Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1185,7 +1189,7 @@ export function OpenCollabModal({
                     roleFilter === 'open' ? 'bv-btn-primary' : 'bv-btn-secondary'
                   }`}
                 >
-                  Needs Owners
+                  Open Roles
                 </button>
                 <button
                   type="button"
@@ -1205,14 +1209,14 @@ export function OpenCollabModal({
                 className="bv-btn bv-btn-secondary text-xs py-1.5"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>{showGrowthCampaignForm ? 'Hide Campaign Form' : 'Propose Growth Campaign'}</span>
+                <span>{showGrowthCampaignForm ? 'Hide Form' : 'Suggest Outreach Idea'}</span>
               </button>
             </div>
 
             {showGrowthCampaignForm ? (
               <form
                 onSubmit={(e) => void handleSubmitGrowthCampaign(e)}
-                aria-label="Propose viral growth campaign"
+                aria-label="Suggest outreach or event idea"
                 className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-3"
               >
                 <div className="space-y-1">
@@ -1220,7 +1224,7 @@ export function OpenCollabModal({
                     htmlFor={`${baseId}-campaign-title`}
                     className="block text-xs font-semibold text-[var(--text-secondary)]"
                   >
-                    Campaign / Sprint Title *
+                    Title *
                   </label>
                   <input
                     id={`${baseId}-campaign-title`}
@@ -1230,7 +1234,7 @@ export function OpenCollabModal({
                     maxLength={140}
                     value={campaignTitle}
                     onChange={(e) => setCampaignTitle(e.target.value)}
-                    placeholder="e.g., Weekend Guitar Pedal 3-Way Swap Sprint"
+                    placeholder="e.g., Weekend guitar pedal swap thread"
                     className="bv-input text-xs"
                   />
                 </div>
@@ -1240,7 +1244,7 @@ export function OpenCollabModal({
                     htmlFor={`${baseId}-campaign-summary`}
                     className="block text-xs font-semibold text-[var(--text-secondary)]"
                   >
-                    Playbook &amp; Target Community *
+                    Details &amp; group *
                   </label>
                   <textarea
                     id={`${baseId}-campaign-summary`}
@@ -1251,7 +1255,7 @@ export function OpenCollabModal({
                     rows={2}
                     value={campaignSummary}
                     onChange={(e) => setCampaignSummary(e.target.value)}
-                    placeholder="Which niche or pool will this fill, and how will traders close direct or 3-way swaps?"
+                    placeholder="Which group or pool is this for, and how can people join in?"
                     className="bv-textarea text-xs"
                   />
                 </div>
@@ -1262,7 +1266,7 @@ export function OpenCollabModal({
                       htmlFor={`${baseId}-campaign-url`}
                       className="block text-[11px] font-semibold text-[var(--text-muted)]"
                     >
-                      Optional Pool / Thread URL
+                      Optional link
                     </label>
                     <input
                       id={`${baseId}-campaign-url`}
@@ -1287,20 +1291,20 @@ export function OpenCollabModal({
                       disabled={submittingCampaign}
                       className="bv-btn bv-btn-primary text-xs py-1.5"
                     >
-                      {submittingCampaign ? 'Sharing…' : 'Share Campaign'}
+                      {submittingCampaign ? 'Sharing…' : 'Share Idea'}
                     </button>
                   </div>
                 </div>
               </form>
             ) : null}
 
-            {/* 6 Claimable Viral Growth Roles */}
+            {/* 6 Claimable Community Roles */}
             <div className="space-y-3">
               {visibleRoles.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)] py-4 text-center">
                   {roleFilter === 'mine'
-                    ? 'You have not claimed a growth role yet. Switch to All Roles to join a flywheel!'
-                    : 'All growth roles currently have active owners! You can still join any role for a new niche or city.'}
+                    ? 'You have not claimed a role yet. Switch to All Roles to pick one.'
+                    : 'Every role currently has at least one volunteer. You can still claim a role for another group or neighborhood.'}
                 </p>
               ) : (
                 visibleRoles.map((role) => {
@@ -1339,10 +1343,10 @@ export function OpenCollabModal({
                             >
                               {activeClaimsCount > 0
                                 ? `${activeClaimsCount} active`
-                                : 'Needs owner'}
+                                : 'Open'}
                             </span>
                             <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                              Target: {role.targetMetric}
+                              Goal: {role.targetMetric}
                             </span>
                           </div>
                           <h2 className="text-sm font-bold text-[var(--text-primary)]">
@@ -1352,7 +1356,7 @@ export function OpenCollabModal({
                             {role.summary}
                           </p>
                           <p className="text-[11px] text-[var(--text-muted)]">
-                            <strong className="text-[var(--text-secondary)]">First move:</strong>{' '}
+                            <strong className="text-[var(--text-secondary)]">How to start:</strong>{' '}
                             {role.suggestedAction}
                           </p>
                         </div>
@@ -1369,7 +1373,7 @@ export function OpenCollabModal({
                               <Copy className="h-3 w-3" />
                             )}
                             <span>
-                              {copiedRoleKey === role.key ? 'Copied' : 'Copy Invite Blurb'}
+                              {copiedRoleKey === role.key ? 'Copied' : 'Copy Invite Text'}
                             </span>
                           </button>
 
@@ -1381,16 +1385,16 @@ export function OpenCollabModal({
                               myClaim ? 'bv-btn-secondary' : 'bv-btn-primary'
                             }`}
                           >
-                            <span>{myClaim ? (isEditing ? 'Close' : 'Edit Claim') : 'Claim Role'}</span>
+                            <span>{isEditing ? 'Close' : myClaim ? 'Edit' : 'Claim Role'}</span>
                           </button>
                         </div>
                       </div>
 
-                      {/* Claimed Squad List */}
+                      {/* Claimants List */}
                       {claimsForRole.length > 0 ? (
                         <div className="space-y-1.5 border-t border-[var(--border-default)] pt-2.5">
                           <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                            Active Squad ({claimsForRole.length})
+                            Claimed by ({claimsForRole.length})
                           </p>
                           <ul className="space-y-1.5">
                             {claimsForRole.map((claim) => {
@@ -1445,9 +1449,7 @@ export function OpenCollabModal({
                                         onClick={() => void handleToggleClaimStatus(claim)}
                                         className="bv-btn bv-btn-secondary text-[10px] py-0.5 px-2"
                                       >
-                                        {claim.status === 'completed'
-                                          ? 'Reopen'
-                                          : 'Mark Milestone Done'}
+                                        {claim.status === 'completed' ? 'Reopen' : 'Mark Done'}
                                       </button>
                                       <button
                                         type="button"
@@ -1478,7 +1480,7 @@ export function OpenCollabModal({
                                 htmlFor={`${baseId}-role-focus-${role.key}`}
                                 className="block text-xs font-semibold text-[var(--text-secondary)]"
                               >
-                                Focus niche / community *
+                                Group, topic, or neighborhood *
                               </label>
                               <input
                                 id={`${baseId}-role-focus-${role.key}`}
@@ -1488,7 +1490,7 @@ export function OpenCollabModal({
                                 maxLength={120}
                                 value={claimFocusArea}
                                 onChange={(e) => setClaimFocusArea(e.target.value)}
-                                placeholder="e.g. Indie Skill-Swap Pool or Portland Audio"
+                                placeholder="e.g. Bay Area Cameras or Web Dev Skills"
                                 className="bv-input text-xs"
                               />
                             </div>
@@ -1498,7 +1500,7 @@ export function OpenCollabModal({
                                 htmlFor={`${baseId}-role-pool-${role.key}`}
                                 className="block text-xs font-semibold text-[var(--text-secondary)]"
                               >
-                                Linked Shared Pool (optional)
+                                Shared project pool (optional)
                               </label>
                               <select
                                 id={`${baseId}-role-pool-${role.key}`}
@@ -1522,7 +1524,7 @@ export function OpenCollabModal({
                               htmlFor={`${baseId}-role-note-${role.key}`}
                               className="block text-xs font-semibold text-[var(--text-secondary)]"
                             >
-                              First move / commitment note (optional)
+                              Note (optional)
                             </label>
                             <input
                               id={`${baseId}-role-note-${role.key}`}
@@ -1530,7 +1532,7 @@ export function OpenCollabModal({
                               maxLength={280}
                               value={claimNote}
                               onChange={(e) => setClaimNote(e.target.value)}
-                              placeholder="What are you seeding or recruiting first?"
+                              placeholder="What you plan to organize or help with"
                               className="bv-input text-xs"
                             />
                           </div>
@@ -1551,8 +1553,8 @@ export function OpenCollabModal({
                               {savingClaim
                                 ? 'Saving…'
                                 : myClaim
-                                  ? 'Save Role Update'
-                                  : 'Confirm Role Claim'}
+                                  ? 'Save Changes'
+                                  : 'Confirm Claim'}
                             </button>
                           </div>
                         </form>
@@ -1563,11 +1565,11 @@ export function OpenCollabModal({
               )}
             </div>
 
-            {/* Community Growth Campaigns */}
+            {/* Community & Outreach Ideas */}
             <div className="space-y-2 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  Community Growth Campaigns ({growthEntries.length})
+                  Community &amp; Outreach Ideas ({growthEntries.length})
                 </h2>
                 <a
                   href={`${OPEN_SOURCE_REPO_URL}/blob/main/docs/VIRAL_GROWTH_STRATEGY.md`}
@@ -1575,14 +1577,14 @@ export function OpenCollabModal({
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
                 >
-                  <span>Full Growth Playbook</span>
+                  <span>Community Guide</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
 
               {growthEntries.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)] py-3 text-center">
-                  No growth campaigns yet — propose one above!
+                  No outreach ideas yet — suggest one above.
                 </p>
               ) : (
                 growthEntries.map((entry) => {
@@ -1595,7 +1597,7 @@ export function OpenCollabModal({
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--brand-soft-fg)]">
-                            growth
+                            community
                           </span>
                           <span
                             className="rounded-full px-2 py-0.5 text-[10px] font-bold"

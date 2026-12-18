@@ -306,6 +306,14 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
       sharedPools: Array<{ id: string; name: string }>;
     };
     expect(rolesBody.catalog).toHaveLength(6);
+    expect(rolesBody.catalog.map((r) => r.title)).toEqual([
+      'Pool Organizer',
+      '3-Way Match Helper',
+      'Gift Host',
+      'Swap Story Writer',
+      'Local Swap Host',
+      'Community Connector',
+    ]);
     expect(rolesBody.claims.some((c) => c.roleKey === 'pool_captain')).toBe(true);
     expect(rolesBody.claims.some((c) => c.roleKey === 'cycle_scout')).toBe(true);
     expect(rolesBody.sharedPools.some((p) => p.id === 'proj_studio_build')).toBe(true);

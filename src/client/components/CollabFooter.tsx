@@ -93,7 +93,7 @@ export function CollabFooter({
             className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
           >
             <Users className="h-3 w-3" />
-            <span>Growth &amp; Roles</span>
+            <span>Roles</span>
           </button>
 
           <button
