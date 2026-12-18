@@ -5,6 +5,22 @@ import { and, asc, eq } from 'drizzle-orm';
 import { drizzle as drizzleNeon } from 'drizzle-orm/neon-serverless';
 import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
+import {
+  canAccessCommsRoom,
+  dbAppendRoomMessage,
+  dbGetRoomMessages,
+  dbUpdateRoomMessageMetadata,
+} from '../core/comms/rooms';
+import {
+  buildRoomKey,
+  COMMS_ROOM_SCOPES,
+  type CommsCardType,
+  type CommsMessageDTO,
+  type CommsPresenceDTO,
+  type CommsRoomScope,
+  type CommsSenderKind,
+  parseRoomKey,
+} from '../core/comms/types';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
 import { bootstrapConfiguredPeers } from '../core/network/federation';
@@ -14,6 +30,7 @@ import type {
   DrizzleDb,
   JobRunnerPort,
   NewChatMessageInput,
+  NewCommsMessageInput,
   ObjectStorePort,
   RealtimeHubPort,
 } from '../core/ports';
@@ -71,10 +88,13 @@ interface RoomMessageRow {
   [key: string]: SqlStorageValue;
   id: string;
   trade_offer_id: string;
+  room_key: string | null;
+  scope: string | null;
   sender_user_id: string | null;
   sender_name: string;
   sender_kind: string;
   body: string;
+  card_type: string | null;
   metadata_json: string | null;
   created_at: string;
   archived: number;
@@ -83,7 +103,15 @@ interface RoomMessageRow {
 interface WsAttachment {
   userId: string;
   userName: string;
+  roomKey: string;
   tradeOfferId: string;
+}
+
+function resolveDoName(roomKey: string): string {
+  if (roomKey.startsWith('trade:')) {
+    return roomKey.slice('trade:'.length);
+  }
+  return roomKey;
 }
 
 let bootstrappedConnection: string | null = null;
@@ -106,6 +134,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
         to_regclass('public.network_peers') AS peers_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
+        to_regclass('public.comms_rooms') AS comms_rooms_reg,
+        to_regclass('public.federated_threads') AS fed_threads_reg,
+        to_regclass('public.project_bridges') AS bridges_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
@@ -121,6 +152,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           peers_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
+          comms_rooms_reg?: string | null;
+          fed_threads_reg?: string | null;
+          bridges_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
@@ -130,6 +164,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.peers_reg ||
       !row?.remote_reg ||
       !row?.settings_reg ||
+      !row?.comms_rooms_reg ||
+      !row?.fed_threads_reg ||
+      !row?.bridges_reg ||
       !row?.has_sync_col
     ) {
       await bootstrapDatabase(async (stmt) => {
@@ -160,15 +197,31 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
         CREATE TABLE IF NOT EXISTS room_messages (
           id TEXT PRIMARY KEY,
           trade_offer_id TEXT NOT NULL,
+          room_key TEXT,
+          scope TEXT,
           sender_user_id TEXT,
           sender_name TEXT NOT NULL,
           sender_kind TEXT NOT NULL,
           body TEXT NOT NULL,
+          card_type TEXT,
           metadata_json TEXT,
           created_at TEXT NOT NULL,
           archived INTEGER NOT NULL DEFAULT 0
         )
       `);
+      const cols = this.ctx.storage.sql
+        .exec<{ name: string }>(`PRAGMA table_info(room_messages)`)
+        .toArray()
+        .map((c) => c.name);
+      if (!cols.includes('room_key')) {
+        this.ctx.storage.sql.exec(`ALTER TABLE room_messages ADD COLUMN room_key TEXT`);
+      }
+      if (!cols.includes('scope')) {
+        this.ctx.storage.sql.exec(`ALTER TABLE room_messages ADD COLUMN scope TEXT`);
+      }
+      if (!cols.includes('card_type')) {
+        this.ctx.storage.sql.exec(`ALTER TABLE room_messages ADD COLUMN card_type TEXT`);
+      }
     });
   }
 
@@ -181,6 +234,32 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
         // Ignore stale hibernated sockets
       }
     }
+  }
+
+  private getPresenceUsers(): Array<{ userId: string; userName: string }> {
+    const unique = new Map<string, string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (att?.userId) {
+          unique.set(att.userId, att.userName || 'Trader');
+        }
+      } catch {
+        // Ignore closed socket
+      }
+    }
+    return Array.from(unique.entries()).map(([userId, userName]) => ({ userId, userName }));
+  }
+
+  private broadcastPresence(roomKey: string): void {
+    if (!roomKey || roomKey.startsWith('inbox:')) return;
+    const users = this.getPresenceUsers();
+    this.broadcast({
+      type: 'presence',
+      roomKey,
+      count: users.length,
+      users,
+    });
   }
 
   private rowToDto(row: RoomMessageRow): ChatMessageDTO {
@@ -197,33 +276,86 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
       tradeOfferId: row.trade_offer_id,
       senderUserId: row.sender_user_id,
       senderName: row.sender_name,
-      senderKind: row.sender_kind as ChatMessageDTO['senderKind'],
+      senderKind:
+        row.sender_kind === 'ai_negotiator' || row.sender_kind === 'system'
+          ? row.sender_kind
+          : 'user',
       body: row.body,
       metadataJson,
       createdAt: row.created_at,
     };
   }
 
-  private async storeAndBroadcastMessage(dto: ChatMessageDTO): Promise<void> {
+  private rowToCommsDto(row: RoomMessageRow): CommsMessageDTO {
+    let metadataJson: Record<string, unknown> | null = null;
+    if (row.metadata_json) {
+      try {
+        metadataJson = JSON.parse(row.metadata_json) as Record<string, unknown>;
+      } catch {
+        metadataJson = null;
+      }
+    }
+    const scope = ((row.scope as CommsRoomScope | null) ?? 'trade') as CommsRoomScope;
+    const roomKey = row.room_key ?? buildRoomKey(scope, row.trade_offer_id);
+    return {
+      id: row.id,
+      roomKey,
+      scope,
+      entityId: row.trade_offer_id,
+      senderUserId: row.sender_user_id,
+      senderName: row.sender_name,
+      senderKind: (row.sender_kind as CommsSenderKind) ?? 'user',
+      body: row.body,
+      cardType: (row.card_type as CommsCardType | null) ?? null,
+      metadataJson,
+      createdAt: row.created_at,
+    };
+  }
+
+  private async storeAndBroadcastMessage(
+    dto: CommsMessageDTO,
+    preArchived = false
+  ): Promise<void> {
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO room_messages
-         (id, trade_offer_id, sender_user_id, sender_name, sender_kind, body, metadata_json, created_at, archived)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+         (id, trade_offer_id, room_key, scope, sender_user_id, sender_name, sender_kind, body, card_type, metadata_json, created_at, archived)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       dto.id,
-      dto.tradeOfferId,
+      dto.entityId,
+      dto.roomKey,
+      dto.scope,
       dto.senderUserId,
       dto.senderName,
       dto.senderKind,
       dto.body,
+      dto.cardType,
       dto.metadataJson ? JSON.stringify(dto.metadataJson) : null,
-      dto.createdAt
+      dto.createdAt,
+      preArchived ? 1 : 0
     );
 
-    this.broadcast({ type: 'chat_message', message: dto });
+    this.broadcast({ type: 'comms_message', roomKey: dto.roomKey, message: dto });
+    if (dto.scope === 'trade') {
+      this.broadcast({
+        type: 'chat_message',
+        message: {
+          id: dto.id,
+          tradeOfferId: dto.entityId,
+          senderUserId: dto.senderUserId,
+          senderName: dto.senderName,
+          senderKind: dto.senderKind === 'federated' ? 'system' : dto.senderKind,
+          body: dto.body,
+          metadataJson: dto.metadataJson ?? null,
+          createdAt: dto.createdAt,
+        },
+      });
+    }
 
-    const existingAlarm = await this.ctx.storage.getAlarm();
-    if (!existingAlarm) {
-      await this.ctx.storage.setAlarm(Date.now() + 15_000);
+    if (!preArchived) {
+      const existingAlarm = await this.ctx.storage.getAlarm();
+      if (!existingAlarm) {
+        await this.ctx.storage.setAlarm(Date.now() + 15_000);
+      }
     }
   }
 
@@ -233,9 +365,12 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       const userId = request.headers.get('X-User-Id');
       const userName = request.headers.get('X-User-Name') || 'Trader';
+      const rawRoomKey = request.headers.get('X-Room-Key') || '';
       const tradeOfferId = request.headers.get('X-Trade-Offer-Id') || '';
+      const roomKey = rawRoomKey || (tradeOfferId ? buildRoomKey('trade', tradeOfferId) : '');
+      const entityId = tradeOfferId || parseRoomKey(roomKey)?.entityId || '';
 
-      if (!userId || !tradeOfferId) {
+      if (!userId || !roomKey) {
         return new Response('Unauthorized', { status: 401 });
       }
 
@@ -245,8 +380,11 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
       server.serializeAttachment({
         userId,
         userName,
-        tradeOfferId,
+        roomKey,
+        tradeOfferId: entityId,
       } satisfies WsAttachment);
+
+      this.broadcastPresence(roomKey);
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -257,24 +395,86 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
       return Response.json({ ok: true });
     }
 
+    if (request.method === 'GET' && url.pathname === '/presence') {
+      const roomKey = url.searchParams.get('roomKey') ?? '';
+      const users = this.getPresenceUsers();
+      return Response.json({ roomKey, count: users.length, users });
+    }
+
     if (request.method === 'GET' && url.pathname === '/messages') {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? 100)));
+      const format = url.searchParams.get('format');
       const rows = this.ctx.storage.sql
         .exec<RoomMessageRow>(
-          `SELECT id, trade_offer_id, sender_user_id, sender_name, sender_kind, body, metadata_json, created_at, archived
+          `SELECT id, trade_offer_id, room_key, scope, sender_user_id, sender_name, sender_kind, body, card_type, metadata_json, created_at, archived
            FROM room_messages
            ORDER BY created_at ASC
            LIMIT ?`,
           limit
         )
         .toArray();
+      if (format === 'comms') {
+        return Response.json({ messages: rows.map((r) => this.rowToCommsDto(r)) });
+      }
       return Response.json({ messages: rows.map((r) => this.rowToDto(r)) });
     }
 
     if (request.method === 'POST' && url.pathname === '/messages') {
-      const dto = (await request.json()) as ChatMessageDTO;
-      await this.storeAndBroadcastMessage(dto);
+      const bodyJson = (await request.json()) as Record<string, unknown>;
+      const preArchived = url.searchParams.get('archived') === '1';
+      const isComms = typeof bodyJson.roomKey === 'string' && typeof bodyJson.scope === 'string';
+      const dto: CommsMessageDTO = isComms
+        ? (bodyJson as unknown as CommsMessageDTO)
+        : {
+            id: String(bodyJson.id),
+            roomKey: buildRoomKey('trade', String(bodyJson.tradeOfferId)),
+            scope: 'trade',
+            entityId: String(bodyJson.tradeOfferId),
+            senderUserId: (bodyJson.senderUserId as string | null) ?? null,
+            senderName: String(bodyJson.senderName ?? 'Trader'),
+            senderKind: (bodyJson.senderKind as CommsSenderKind) ?? 'user',
+            body: String(bodyJson.body ?? ''),
+            cardType: null,
+            metadataJson: (bodyJson.metadataJson as Record<string, unknown> | null) ?? null,
+            createdAt: String(bodyJson.createdAt ?? new Date().toISOString()),
+          };
+      await this.storeAndBroadcastMessage(dto, preArchived);
       return Response.json({ message: dto });
+    }
+
+    if (request.method === 'PATCH' && url.pathname.startsWith('/messages/') && url.pathname.endsWith('/metadata')) {
+      const msgId = decodeURIComponent(
+        url.pathname.slice('/messages/'.length, -'/metadata'.length)
+      );
+      const bodyJson = (await request.json()) as {
+        metadataJson?: Record<string, unknown>;
+        message?: CommsMessageDTO;
+      };
+      if (bodyJson.metadataJson) {
+        this.ctx.storage.sql.exec(
+          `UPDATE room_messages SET metadata_json = ? WHERE id = ?`,
+          JSON.stringify(bodyJson.metadataJson),
+          msgId
+        );
+      }
+      const rows = this.ctx.storage.sql
+        .exec<RoomMessageRow>(
+          `SELECT id, trade_offer_id, room_key, scope, sender_user_id, sender_name, sender_kind, body, card_type, metadata_json, created_at, archived
+           FROM room_messages
+           WHERE id = ?
+           LIMIT 1`,
+          msgId
+        )
+        .toArray();
+      const updated = rows[0] ? this.rowToCommsDto(rows[0]) : bodyJson.message ?? null;
+      if (updated) {
+        this.broadcast({
+          type: 'comms_message_updated',
+          roomKey: updated.roomKey,
+          message: updated,
+        });
+      }
+      return Response.json({ message: updated });
     }
 
     return new Response('Not found', { status: 404 });
@@ -282,7 +482,8 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
 
   override async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as WsAttachment | null;
-    if (!attachment?.userId || !attachment.tradeOfferId) return;
+    if (!attachment?.userId || !attachment.roomKey) return;
+    if (attachment.roomKey.startsWith('inbox:')) return;
 
     const text =
       typeof rawMessage === 'string' ? rawMessage : new TextDecoder().decode(rawMessage);
@@ -308,25 +509,35 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
       typeof parsed.body === 'string' &&
       parsed.body.trim().length > 0
     ) {
-      const dto: ChatMessageDTO = {
+      const parsedKey = parseRoomKey(attachment.roomKey);
+      const scope: CommsRoomScope = parsedKey?.scope ?? 'trade';
+      const entityId = parsedKey?.entityId ?? attachment.tradeOfferId;
+      const dto: CommsMessageDTO = {
         id: crypto.randomUUID(),
-        tradeOfferId: attachment.tradeOfferId,
+        roomKey: attachment.roomKey,
+        scope,
+        entityId,
         senderUserId: attachment.userId,
         senderName: attachment.userName,
         senderKind: 'user',
         body: parsed.body.trim(),
+        cardType: null,
         metadataJson: null,
         createdAt: new Date().toISOString(),
       };
-      await this.storeAndBroadcastMessage(dto);
+      await this.storeAndBroadcastMessage(dto, false);
     }
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as WsAttachment | null;
     try {
       ws.close(1000, 'Closed');
     } catch {
       // Already closed
+    }
+    if (att?.roomKey) {
+      this.broadcastPresence(att.roomKey);
     }
     if (this.ctx.getWebSockets().length === 0) {
       await this.alarm();
@@ -344,7 +555,7 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
   override async alarm(): Promise<void> {
     const unarchived = this.ctx.storage.sql
       .exec<RoomMessageRow>(
-        `SELECT id, trade_offer_id, sender_user_id, sender_name, sender_kind, body, metadata_json, created_at, archived
+        `SELECT id, trade_offer_id, room_key, scope, sender_user_id, sender_name, sender_kind, body, card_type, metadata_json, created_at, archived
          FROM room_messages
          WHERE archived = 0
          ORDER BY created_at ASC`
@@ -356,37 +567,71 @@ export class TradeRoomDO extends DurableObject<WorkerEnv> {
     const connStr = getConnectionString(this.env);
     const pool = new Pool({ connectionString: connStr });
     try {
-      const tradeOfferId = unarchived[0].trade_offer_id;
-      const lastTimestamp = unarchived[unarchived.length - 1].created_at;
-
-      await pool.query(
-        `INSERT INTO chat_threads (id, trade_offer_id, last_message_at, summary_json, created_at)
-         VALUES ($1, $2, $3::timestamptz, '{}'::jsonb, now())
-         ON CONFLICT (trade_offer_id) DO UPDATE SET last_message_at = EXCLUDED.last_message_at`,
-        [crypto.randomUUID(), tradeOfferId, lastTimestamp]
-      );
-
       for (const row of unarchived) {
-        await pool.query(
-          `INSERT INTO chat_messages
-             (id, trade_offer_id, sender_user_id, sender_kind, body, metadata_json, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::timestamptz)
-           ON CONFLICT (id) DO NOTHING`,
-          [
-            row.id,
-            row.trade_offer_id,
-            row.sender_user_id,
-            row.sender_kind,
-            row.body,
-            row.metadata_json,
-            row.created_at,
-          ]
+        const scope = (row.scope as CommsRoomScope | null) ?? 'trade';
+        const entityId = row.trade_offer_id;
+        const roomKey = row.room_key ?? buildRoomKey(scope, entityId);
+        const preview = row.body.trim().slice(0, 140) || 'New message';
+
+        const roomRes = await pool.query<{ id: string }>(
+          `INSERT INTO comms_rooms (id, room_key, scope, entity_id, title, metadata_json, last_message_at, last_message_preview, created_at)
+           VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6::timestamptz, $7, now())
+           ON CONFLICT (room_key) DO UPDATE SET
+             last_message_at = EXCLUDED.last_message_at,
+             last_message_preview = EXCLUDED.last_message_preview
+           RETURNING id`,
+          [crypto.randomUUID(), roomKey, scope, entityId, roomKey, row.created_at, preview]
         );
+        const roomId = roomRes.rows[0]?.id;
+        if (roomId) {
+          await pool.query(
+            `INSERT INTO comms_messages
+               (id, room_id, room_key, sender_user_id, sender_name, sender_kind, body, card_type, metadata_json, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::timestamptz)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              row.id,
+              roomId,
+              roomKey,
+              row.sender_user_id,
+              row.sender_name,
+              row.sender_kind,
+              row.body,
+              row.card_type,
+              row.metadata_json,
+              row.created_at,
+            ]
+          );
+        }
+
+        if (scope === 'trade') {
+          await pool.query(
+            `INSERT INTO chat_threads (id, trade_offer_id, last_message_at, summary_json, created_at)
+             VALUES ($1, $2, $3::timestamptz, '{}'::jsonb, now())
+             ON CONFLICT (trade_offer_id) DO UPDATE SET last_message_at = EXCLUDED.last_message_at`,
+            [crypto.randomUUID(), entityId, row.created_at]
+          );
+
+          await pool.query(
+            `INSERT INTO chat_messages
+               (id, trade_offer_id, sender_user_id, sender_kind, body, metadata_json, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::timestamptz)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              row.id,
+              entityId,
+              row.sender_user_id,
+              row.sender_kind === 'federated' ? 'system' : row.sender_kind,
+              row.body,
+              row.metadata_json,
+              row.created_at,
+            ]
+          );
+        }
       }
 
-      const archivedIds = unarchived.map((r) => r.id);
-      for (const id of archivedIds) {
-        this.ctx.storage.sql.exec(`UPDATE room_messages SET archived = 1 WHERE id = ?`, id);
+      for (const row of unarchived) {
+        this.ctx.storage.sql.exec(`UPDATE room_messages SET archived = 1 WHERE id = ?`, row.id);
       }
     } finally {
       await pool.end();
@@ -415,14 +660,14 @@ async function createWorkerPorts(
     },
   };
 
-  const getRoomStub = (tradeOfferId: string) => {
-    const id = env.TRADE_ROOMS.idFromName(tradeOfferId);
+  const getRoomStub = (roomKeyOrTradeId: string) => {
+    const id = env.TRADE_ROOMS.idFromName(resolveDoName(roomKeyOrTradeId));
     return env.TRADE_ROOMS.get(id);
   };
 
   const realtime: RealtimeHubPort = {
     async publish(tradeOfferId: string, event: RealtimeEvent): Promise<void> {
-      const stub = getRoomStub(tradeOfferId);
+      const stub = getRoomStub(buildRoomKey('trade', tradeOfferId));
       await stub.fetch('https://trade-room.internal/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -431,7 +676,7 @@ async function createWorkerPorts(
     },
 
     async getMessages(tradeOfferId: string, limit = 100): Promise<ChatMessageDTO[]> {
-      const stub = getRoomStub(tradeOfferId);
+      const stub = getRoomStub(buildRoomKey('trade', tradeOfferId));
       const [doRes, pgRows] = await Promise.all([
         stub.fetch(`https://trade-room.internal/messages?limit=${limit}`),
         dbPort.drizzle
@@ -484,23 +729,103 @@ async function createWorkerPorts(
     },
 
     async appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO> {
-      const dto: ChatMessageDTO = {
-        id: crypto.randomUUID(),
-        tradeOfferId: msg.tradeOfferId,
+      const dto = await dbAppendRoomMessage(dbPort, {
+        roomKey: buildRoomKey('trade', msg.tradeOfferId),
+        scope: 'trade',
+        entityId: msg.tradeOfferId,
         senderUserId: msg.senderUserId,
         senderName: msg.senderName,
         senderKind: msg.senderKind,
         body: msg.body,
         metadataJson: msg.metadataJson ?? null,
-        createdAt: new Date().toISOString(),
+      });
+      const stub = getRoomStub(dto.roomKey);
+      await stub.fetch('https://trade-room.internal/messages?archived=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(dto),
+      });
+      return {
+        id: dto.id,
+        tradeOfferId: msg.tradeOfferId,
+        senderUserId: dto.senderUserId,
+        senderName: dto.senderName,
+        senderKind: dto.senderKind === 'federated' ? 'system' : dto.senderKind,
+        body: dto.body,
+        metadataJson: dto.metadataJson ?? null,
+        createdAt: dto.createdAt,
       };
-      const stub = getRoomStub(msg.tradeOfferId);
-      await stub.fetch('https://trade-room.internal/messages', {
+    },
+
+    async publishRoom(roomKey: string, event: RealtimeEvent): Promise<void> {
+      const stub = getRoomStub(roomKey);
+      await stub.fetch('https://trade-room.internal/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(event),
+      });
+    },
+
+    async getRoomMessages(roomKey: string, limit = 100): Promise<CommsMessageDTO[]> {
+      const stub = getRoomStub(roomKey);
+      const [doRes, pgMsgs] = await Promise.all([
+        stub.fetch(`https://trade-room.internal/messages?limit=${limit}&format=comms`),
+        dbGetRoomMessages(dbPort, roomKey, limit),
+      ]);
+      const doJson = (await doRes.json()) as { messages?: CommsMessageDTO[] };
+      const byId = new Map<string, CommsMessageDTO>();
+      for (const m of pgMsgs) byId.set(m.id, m);
+      for (const m of doJson.messages ?? []) byId.set(m.id, m);
+      return Array.from(byId.values())
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(-limit);
+    },
+
+    async appendRoomMessage(msg: NewCommsMessageInput): Promise<CommsMessageDTO> {
+      const dto = await dbAppendRoomMessage(dbPort, msg);
+      const stub = getRoomStub(msg.roomKey);
+      await stub.fetch('https://trade-room.internal/messages?archived=1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(dto),
       });
       return dto;
+    },
+
+    async updateRoomMessageMetadata(
+      roomKey: string,
+      messageId: string,
+      metadataJson: Record<string, unknown>
+    ): Promise<CommsMessageDTO | null> {
+      const updated = await dbUpdateRoomMessageMetadata(dbPort, roomKey, messageId, metadataJson);
+      if (!updated) return null;
+      const stub = getRoomStub(roomKey);
+      await stub.fetch(
+        `https://trade-room.internal/messages/${encodeURIComponent(messageId)}/metadata`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ metadataJson, message: updated }),
+        }
+      );
+      return updated;
+    },
+
+    async getRoomPresence(roomKey: string): Promise<CommsPresenceDTO> {
+      const stub = getRoomStub(roomKey);
+      const res = await stub.fetch(
+        `https://trade-room.internal/presence?roomKey=${encodeURIComponent(roomKey)}`
+      );
+      return (await res.json()) as CommsPresenceDTO;
+    },
+
+    async publishUserInbox(userId: string, event: RealtimeEvent): Promise<void> {
+      const stub = getRoomStub(`inbox:${userId}`);
+      await stub.fetch('https://trade-room.internal/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(event),
+      });
     },
   };
 
@@ -631,6 +956,11 @@ async function createWorkerPorts(
       .filter(Boolean),
     allowLocalPeers: false,
     nodeSigningPrivateKey: env.NODE_SIGNING_PRIVATE_KEY,
+    waitUntil: (promise) => {
+      const tracked = promise.catch(() => undefined);
+      backgroundTasks.push(tracked);
+      ctx.waitUntil(tracked);
+    },
   };
   portsRef = ports;
 
@@ -702,11 +1032,67 @@ export default {
           return new Response('Forbidden', { status: 403 });
         }
 
-        const stub = env.TRADE_ROOMS.get(env.TRADE_ROOMS.idFromName(tradeId));
+        const roomKey = buildRoomKey('trade', tradeId);
+        const stub = env.TRADE_ROOMS.get(env.TRADE_ROOMS.idFromName(resolveDoName(roomKey)));
         const headers = new Headers(request.headers);
         headers.set('X-User-Id', session.user.id);
         headers.set('X-User-Name', session.user.name || 'Trader');
         headers.set('X-Trade-Offer-Id', tradeId);
+        headers.set('X-Room-Key', roomKey);
+
+        return await stub.fetch(new Request(request.url, { headers }));
+      }
+
+      if (
+        url.pathname.startsWith('/ws/rooms/') &&
+        request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+      ) {
+        const rest = url.pathname.slice('/ws/rooms/'.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx <= 0) {
+          return new Response('Not found', { status: 404 });
+        }
+        const rawScope = rest.slice(0, slashIdx);
+        const entityId = decodeURIComponent(rest.slice(slashIdx + 1));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope) || !entityId) {
+          return new Response('Invalid room', { status: 400 });
+        }
+        const session = await auth.api.getSession({ headers: request.headers });
+        if (!session?.user?.id) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, session.user.id, scope, entityId);
+        if (!access.ok) {
+          return new Response(access.error ?? 'Forbidden', { status: access.status });
+        }
+
+        const roomKey = buildRoomKey(scope, entityId);
+        const stub = env.TRADE_ROOMS.get(env.TRADE_ROOMS.idFromName(resolveDoName(roomKey)));
+        const headers = new Headers(request.headers);
+        headers.set('X-User-Id', session.user.id);
+        headers.set('X-User-Name', session.user.name || 'Trader');
+        headers.set('X-Trade-Offer-Id', entityId);
+        headers.set('X-Room-Key', roomKey);
+
+        return await stub.fetch(new Request(request.url, { headers }));
+      }
+
+      if (
+        url.pathname === '/ws/inbox' &&
+        request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+      ) {
+        const session = await auth.api.getSession({ headers: request.headers });
+        if (!session?.user?.id) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        const roomKey = `inbox:${session.user.id}`;
+        const stub = env.TRADE_ROOMS.get(env.TRADE_ROOMS.idFromName(roomKey));
+        const headers = new Headers(request.headers);
+        headers.set('X-User-Id', session.user.id);
+        headers.set('X-User-Name', session.user.name || 'Trader');
+        headers.set('X-Trade-Offer-Id', session.user.id);
+        headers.set('X-Room-Key', roomKey);
 
         return await stub.fetch(new Request(request.url, { headers }));
       }

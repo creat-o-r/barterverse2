@@ -158,6 +158,7 @@ export interface NodeManifest {
   endpoints: {
     manifest: string;
     feed: string;
+    inbox?: string;
     peers: string;
     remoteItems: string;
     health: string;
@@ -343,7 +344,13 @@ export function buildNodeManifest(opts: {
   const profile: NodeProfile = opts.profile ?? 'full';
   const capabilities =
     profile === 'protocol_only'
-      ? ['protocol-only-profile', 'open-feed', 'ed25519-signed-feed', 'federated-search']
+      ? [
+          'protocol-only-profile',
+          'open-feed',
+          'ed25519-signed-feed',
+          'federated-search',
+          'federated-inbox',
+        ]
       : [
           'multi-party-cycles',
           'byo-ai-zero-vault',
@@ -352,6 +359,7 @@ export function buildNodeManifest(opts: {
           'open-feed',
           'ed25519-signed-feed',
           'federated-search',
+          'federated-inbox',
           'collaborative-qa',
           'open-lab-cicd',
         ];
@@ -373,6 +381,7 @@ export function buildNodeManifest(opts: {
     endpoints: {
       manifest: '/.well-known/barterverse-node.json',
       feed: '/api/network/feed',
+      inbox: '/api/network/inbox',
       peers: '/api/network/peers',
       remoteItems: '/api/network/remote-items',
       health: '/api/health',

@@ -1,4 +1,13 @@
 import type {
+  CommsMessageDTO,
+  CommsPresenceDTO,
+  CommsRoomScope,
+  CommsRoomSummaryDTO,
+  ProjectBridgeDTO,
+  ProjectBridgeEvent,
+  ProjectBridgeKind,
+} from '../../core/comms/types';
+import type {
   CalibrationPoint,
   ChatMessageDTO,
   CreateItemInput,
@@ -1142,5 +1151,146 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
+  },
+
+  // Embedded Social Comms
+  getCommsInbox() {
+    return request<{ rooms: CommsRoomSummaryDTO[]; totalUnread: number }>('/api/comms/inbox');
+  },
+  startDm(payload: { targetUserId: string; contextItemId?: string | null; initialMessage?: string }) {
+    return request<{ room: CommsRoomSummaryDTO }>('/api/comms/dm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getCommsRoom(scope: CommsRoomScope, entityId: string) {
+    return request<{
+      room: {
+        id: string;
+        roomKey: string;
+        scope: CommsRoomScope;
+        entityId: string;
+        title: string;
+        metadataJson: Record<string, unknown>;
+        lastMessageAt: string | null;
+        lastMessagePreview: string | null;
+      };
+      messages: CommsMessageDTO[];
+      presence: CommsPresenceDTO;
+    }>(`/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}`);
+  },
+  markCommsRoomRead(scope: CommsRoomScope, entityId: string) {
+    return request<{ ok: boolean; readAt: string }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/read`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+  sendCommsMessage(
+    scope: CommsRoomScope,
+    entityId: string,
+    payload: {
+      body?: string;
+      card?:
+        | {
+            cardType: 'counter_offer';
+            title?: string;
+            offeredItemId: string;
+            requestedItemId: string;
+            targetUserId: string;
+            note?: string;
+          }
+        | {
+            cardType: 'meetup_proposal';
+            locationLabel: string;
+            deliveryMethod: DeliveryMethod;
+            proposedTimeIso: string;
+            notes?: string;
+          }
+        | {
+            cardType: 'missing_hop_card';
+            offeringItemName: string;
+            neededDescription: string;
+            neededCategory: string;
+          };
+    }
+  ) {
+    return request<{ message: CommsMessageDTO }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  actOnCommsCard(
+    scope: CommsRoomScope,
+    entityId: string,
+    messageId: string,
+    payload: { action: 'accept' | 'decline' | 'confirm' | 'fill'; itemId?: string; note?: string }
+  ) {
+    return request<{ ok: boolean; message?: CommsMessageDTO; tradeOfferId?: string }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/cards/${encodeURIComponent(messageId)}/action`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  quickListInRoom(scope: CommsRoomScope, entityId: string, text: string) {
+    return request<{
+      message: CommsMessageDTO;
+      createdItems: Array<{ id: string; name: string; category: string; intent: ItemIntent }>;
+    }>(`/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/quick-list`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+  askRoomAiAssist(scope: CommsRoomScope, entityId: string, prompt?: string) {
+    return request<{ message: CommsMessageDTO; suggestions: string[] }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/ai-assist`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt: prompt ?? '' }),
+      }
+    );
+  },
+  sendFederatedMessage(payload: { remoteItemId?: string; threadId?: string; body: string }) {
+    return request<{
+      room: CommsRoomSummaryDTO;
+      message: CommsMessageDTO;
+      delivered: boolean;
+      deliveryError?: string | null;
+    }>('/api/comms/federated/send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listProjectBridges(projectId: string) {
+    return request<{ bridges: ProjectBridgeDTO[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges`
+    );
+  },
+  createProjectBridge(
+    projectId: string,
+    payload: {
+      kind: ProjectBridgeKind;
+      label: string;
+      webhookUrl: string;
+      events: ProjectBridgeEvent[];
+    }
+  ) {
+    return request<{ bridge: ProjectBridgeDTO }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteProjectBridge(projectId: string, bridgeId: string) {
+    return request<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges/${encodeURIComponent(bridgeId)}`,
+      { method: 'DELETE' }
+    );
   },
 };

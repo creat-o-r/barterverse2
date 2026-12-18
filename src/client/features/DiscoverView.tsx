@@ -8,6 +8,7 @@ import {
   Gift,
   Globe,
   MapPin,
+  MessageCircle,
   Package,
   Pencil,
   Plus,
@@ -41,6 +42,8 @@ interface DiscoverViewProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
   onSelectItem: (item: ItemDTO) => void;
+  onAskItem?: (item: ItemDTO) => void;
+  onMessageRemoteItem?: (remote: RemoteItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onOpenCreateItem: () => void;
   onStartQuickList?: (prompt?: string) => void;
@@ -99,6 +102,8 @@ export function DiscoverView({
   user,
   experimentsMode = false,
   onSelectItem,
+  onAskItem,
+  onMessageRemoteItem,
   onFindMatches,
   onOpenCreateItem,
   onStartQuickList,
@@ -1030,6 +1035,17 @@ export function DiscoverView({
                       </>
                     ) : (
                       <>
+                        {!isOwn && onAskItem ? (
+                          <button
+                            type="button"
+                            onClick={() => onAskItem(item)}
+                            title="Ask a question in Q&A"
+                            className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Ask</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => onSelectItem(item)}
@@ -1207,16 +1223,29 @@ export function DiscoverView({
                           compact
                         />
                       </div>
-                      <a
-                        href={remote.canonicalUri}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={`Open on ${originHost}`}
-                        className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>View listing</span>
-                      </a>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onMessageRemoteItem ? (
+                          <button
+                            type="button"
+                            data-testid="federated-message-button"
+                            onClick={() => onMessageRemoteItem(remote)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            <MessageCircle className="w-3 h-3" aria-hidden="true" />
+                            <span>Message</span>
+                          </button>
+                        ) : null}
+                        <a
+                          href={remote.canonicalUri}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Open on ${originHost}`}
+                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>View listing</span>
+                        </a>
+                      </div>
                     </div>
                   </article>
                 );

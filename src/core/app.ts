@@ -30,6 +30,41 @@ import {
 import { buildItemEmbeddingText, embedTextDeterministic } from './ai/embeddings';
 import { createAuth } from './auth';
 import {
+  createProjectBridge,
+  deleteProjectBridge,
+  dispatchProjectBridgeEvent,
+  listProjectBridges,
+} from './comms/bridges';
+import { handleCardAction } from './comms/cards';
+import { receiveFederatedMessage, sendFederatedMessage } from './comms/federated-inbox';
+import {
+  canAccessCommsRoom,
+  ensureCommsRoom,
+  getRoomMessagesWithFallback,
+  getRoomPresenceWithFallback,
+  listUserInbox,
+  markRoomRead,
+  postCommsMessage,
+  startOrGetDmRoom,
+} from './comms/rooms';
+import {
+  buildRoomKey,
+  cardActionSchema,
+  COMMS_ROOM_SCOPES,
+  createBridgeSchema,
+  postCommsMessageSchema,
+  roomAiAssistSchema,
+  roomQuickListSchema,
+  sendFederatedMessageSchema,
+  startDmSchema,
+  type AiMediatorCardPayload,
+  type CommsRoomScope,
+  type CounterOfferCardPayload,
+  type MeetupProposalCardPayload,
+  type MissingHopCardPayload,
+  type QuickListCardPayload,
+} from './comms/types';
+import {
   canAddProjectItem,
   canRemoveProjectItem,
   canViewProject,
@@ -2344,6 +2379,66 @@ export function createApp(ports: AppPorts) {
         .set({ updatedAt: new Date() })
         .where(eq(projects.id, projectId));
 
+      try {
+        const [[projRow], [itemRow]] = await Promise.all([
+          db
+            .select({ name: projects.name, visibility: projects.visibility })
+            .from(projects)
+            .where(eq(projects.id, projectId))
+            .limit(1),
+          db
+            .select({
+              id: items.id,
+              name: items.name,
+              category: items.category,
+              intent: items.intent,
+              imageUrls: items.imageUrls,
+            })
+            .from(items)
+            .where(eq(items.id, itemId))
+            .limit(1),
+        ]);
+        if (projRow && itemRow) {
+          const roomKey = buildRoomKey('project', projectId);
+          await postCommsMessage(ports, {
+            roomKey,
+            scope: 'project',
+            entityId: projectId,
+            roomTitle: `${projRow.name} Lounge`,
+            senderUserId: me.id,
+            senderName: me.name,
+            senderKind: 'system',
+            body: `${me.name} added "${itemRow.name}" to ${projRow.name}.`,
+            cardType: 'item_context_card',
+            metadataJson: {
+              cardType: 'item_context_card',
+              itemId: itemRow.id,
+              name: itemRow.name,
+              category: itemRow.category,
+              intent: itemRow.intent,
+              imageUrl: itemRow.imageUrls?.[0] ?? null,
+              ownerName: me.name,
+            },
+          });
+          if (projRow.visibility === 'shared') {
+            const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+            const bridgeTask = dispatchProjectBridgeEvent(ports, projectId, 'item_added', {
+              title: `${projRow.name} · New Listing`,
+              detail: `${me.name} added "${itemRow.name}" (${itemRow.category})`,
+              actorName: me.name,
+              url: `${origin}/items/${encodeURIComponent(itemRow.id)}`,
+            }).catch(() => undefined);
+            if (ports.waitUntil) {
+              ports.waitUntil(bridgeTask);
+            } else {
+              await bridgeTask;
+            }
+          }
+        }
+      } catch {
+        // Pool notification errors should not block item addition
+      }
+
       return c.json({ ok: true }, 201);
     })
     .delete('/api/projects/:id/items/:itemId', async (c) => {
@@ -2622,12 +2717,526 @@ export function createApp(ports: AppPorts) {
         senderKind: 'ai_negotiator',
         body: replyBody,
         metadataJson: {
+          cardType: 'ai_mediator_card',
           suggestions,
           referencedItemIds: realExtras.slice(0, 3).map((e) => e.id),
         },
       });
 
       return c.json({ message, suggestions });
+    })
+
+    // -------------------------------------------------------------------------
+    // Embedded Social Communications (Polymorphic Rooms, Action Cards, Inbox)
+    // -------------------------------------------------------------------------
+    .get('/api/comms/inbox', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const inbox = await listUserInbox(ports.db, me.id);
+      return c.json(inbox);
+    })
+    .post('/api/comms/dm', zValidator('json', startDmSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const res = await startOrGetDmRoom(ports, { id: me.id, name: me.name }, body);
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to open chat' }, res.status as 400 | 403 | 404);
+      }
+      return c.json({ room: res.room });
+    })
+    .get('/api/comms/rooms/:scope/:entityId', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rawScope = c.req.param('scope');
+      const entityId = decodeURIComponent(c.req.param('entityId'));
+      if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+        return c.json({ error: 'Invalid room scope' }, 400);
+      }
+      const scope = rawScope as CommsRoomScope;
+      const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+      if (!access.ok) {
+        return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+      }
+      const roomKey = buildRoomKey(scope, entityId);
+      const room = await ensureCommsRoom(ports.db, {
+        scope,
+        entityId,
+        title: access.defaultTitle ?? roomKey,
+        memberUserIds: [{ userId: me.id }],
+      });
+      const [messages, presence] = await Promise.all([
+        getRoomMessagesWithFallback(ports, roomKey, 150),
+        getRoomPresenceWithFallback(ports, roomKey),
+      ]);
+      return c.json({
+        room: {
+          id: room.id,
+          roomKey: room.roomKey,
+          scope: room.scope,
+          entityId: room.entityId,
+          title: room.title,
+          metadataJson: room.metadataJson ?? {},
+          lastMessageAt: room.lastMessageAt ? room.lastMessageAt.toISOString() : null,
+          lastMessagePreview: room.lastMessagePreview ?? null,
+        },
+        messages,
+        presence,
+      });
+    })
+    .post('/api/comms/rooms/:scope/:entityId/read', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rawScope = c.req.param('scope');
+      const entityId = decodeURIComponent(c.req.param('entityId'));
+      if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+        return c.json({ error: 'Invalid room scope' }, 400);
+      }
+      const scope = rawScope as CommsRoomScope;
+      const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+      if (!access.ok) {
+        return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+      }
+      const readAt = await markRoomRead(ports.db, me.id, scope, entityId, access.defaultTitle);
+      return c.json({ ok: true, readAt });
+    })
+    .post(
+      '/api/comms/rooms/:scope/:entityId/messages',
+      zValidator('json', postCommsMessageSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+
+        const { body, card } = c.req.valid('json');
+        if (!body && !card) {
+          return c.json({ error: 'Provide either a message body or an action card' }, 400);
+        }
+
+        const roomKey = buildRoomKey(scope, entityId);
+        let cardType:
+          | 'counter_offer'
+          | 'meetup_proposal'
+          | 'missing_hop_card'
+          | null = null;
+        let metadataJson: Record<string, unknown> | null = null;
+        let effectiveBody = body;
+
+        if (card?.cardType === 'counter_offer') {
+          const [offered, requested] = await Promise.all([
+            db.select().from(items).where(eq(items.id, card.offeredItemId)).limit(1),
+            db.select().from(items).where(eq(items.id, card.requestedItemId)).limit(1),
+          ]);
+          const offeredItem = offered[0];
+          const requestedItem = requested[0];
+          if (!offeredItem || !requestedItem) {
+            return c.json({ error: 'Referenced item not found' }, 404);
+          }
+          if (offeredItem.ownerId !== me.id) {
+            return c.json({ error: 'You can only offer your own available listing' }, 403);
+          }
+          if (offeredItem.status !== 'available' || requestedItem.status !== 'available') {
+            return c.json({ error: 'Both items must be available for a counter-offer' }, 409);
+          }
+          cardType = 'counter_offer';
+          const payload: CounterOfferCardPayload = {
+            cardType: 'counter_offer',
+            proposalId: crypto.randomUUID(),
+            status: 'open',
+            title: card.title || `Swap: ${offeredItem.name} ↔ ${requestedItem.name}`,
+            offeredItemId: offeredItem.id,
+            offeredItemName: offeredItem.name,
+            requestedItemId: requestedItem.id,
+            requestedItemName: requestedItem.name,
+            note: card.note,
+            proposerUserId: me.id,
+            targetUserId: requestedItem.ownerId,
+            resultingTradeOfferId: null,
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Proposed counter-offer: ${offeredItem.name} for ${requestedItem.name}`;
+          }
+        } else if (card?.cardType === 'meetup_proposal') {
+          cardType = 'meetup_proposal';
+          const payload: MeetupProposalCardPayload = {
+            cardType: 'meetup_proposal',
+            status: 'open',
+            locationLabel: card.locationLabel,
+            deliveryMethod: card.deliveryMethod,
+            proposedTimeIso: card.proposedTimeIso,
+            notes: card.notes,
+            proposerUserId: me.id,
+            confirmedByUserIds: [me.id],
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Meetup proposal: ${card.locationLabel}`;
+          }
+        } else if (card?.cardType === 'missing_hop_card') {
+          cardType = 'missing_hop_card';
+          const payload: MissingHopCardPayload = {
+            cardType: 'missing_hop_card',
+            projectId: scope === 'project' ? entityId : null,
+            offeringItemName: card.offeringItemName,
+            offeringUserName: me.name,
+            neededDescription: card.neededDescription,
+            neededCategory: card.neededCategory,
+            status: 'open',
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Missing hop needed: ${card.neededDescription} (offering ${card.offeringItemName})`;
+          }
+        }
+
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: me.id,
+          senderName: me.name,
+          senderKind: 'user',
+          body: effectiveBody,
+          cardType,
+          metadataJson,
+        });
+
+        if (scope === 'project') {
+          const eventType = cardType === 'missing_hop_card' ? 'missing_hop' : 'message';
+          const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+          const bridgeTask = dispatchProjectBridgeEvent(ports, entityId, eventType, {
+            title:
+              cardType === 'missing_hop_card'
+                ? `${access.defaultTitle ?? 'Pool'} · Missing Hop Needed`
+                : access.defaultTitle ?? 'Pool Lounge',
+            detail: `${me.name}: ${effectiveBody}`,
+            actorName: me.name,
+            url: `${origin}/?comms=${encodeURIComponent(roomKey)}`,
+          }).catch(() => undefined);
+          if (ports.waitUntil) {
+            ports.waitUntil(bridgeTask);
+          } else {
+            await bridgeTask;
+          }
+        }
+
+        return c.json({ message }, 201);
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/cards/:messageId/action',
+      zValidator('json', cardActionSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        const messageId = decodeURIComponent(c.req.param('messageId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+        const roomKey = buildRoomKey(scope, entityId);
+        const res = await handleCardAction(
+          ports,
+          { id: me.id, name: me.name },
+          roomKey,
+          scope,
+          entityId,
+          messageId,
+          c.req.valid('json')
+        );
+        if (!res.ok) {
+          return c.json(
+            { error: res.error ?? 'Card action failed' },
+            res.status as 400 | 403 | 404 | 409
+          );
+        }
+        return c.json({
+          ok: true,
+          message: res.message,
+          ...(res.tradeOfferId ? { tradeOfferId: res.tradeOfferId } : {}),
+        });
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/quick-list',
+      zValidator('json', roomQuickListSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+
+        const { text } = c.req.valid('json');
+        let parsed = null;
+        if (ports.ai.isAvailable()) {
+          const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
+            tier: 'fast',
+            system: QUICK_LIST_SYSTEM_PROMPT,
+            prompt: buildQuickListUserPrompt({ text, currentDrafts: [] }),
+            jsonSchema: QUICK_LIST_JSON_SCHEMA,
+            maxOutputTokens: 1200,
+          });
+          parsed = reconcileQuickListResult([], aiRes, text);
+        }
+        if (!parsed) {
+          parsed = parseOrRefineQuickListHeuristic(text, []);
+        }
+        if (!parsed.extractedItems || parsed.extractedItems.length === 0) {
+          return c.json({ error: 'Could not extract any listings from text' }, 400);
+        }
+
+        const [defaultLoc] = await db
+          .select()
+          .from(userLocations)
+          .where(eq(userLocations.userId, me.id))
+          .orderBy(desc(userLocations.isDefault))
+          .limit(1);
+
+        const createdCardItems: QuickListCardPayload['items'] = [];
+        for (const rawDraft of parsed.extractedItems.slice(0, 4)) {
+          const draft = normalizeQuickListDraft(rawDraft as unknown as Record<string, unknown>, text);
+          const { normalized } = validateAndNormalizeItemInput({
+            intent: draft.intent,
+            itemKind: draft.itemKind,
+            flexibility: draft.flexibility,
+            condition: draft.condition,
+            category: draft.category,
+            name: draft.name,
+            description: draft.description,
+            imageUrls: [],
+            specifications: draft.specifications,
+            estimatedValueTier: draft.estimatedValueTier,
+            locationId: defaultLoc?.id ?? null,
+            lat: defaultLoc?.lat ?? null,
+            lng: defaultLoc?.lng ?? null,
+            displayArea: defaultLoc?.displayArea ?? null,
+            deliveryMethods: draft.deliveryMethods,
+            desiredCategories: draft.desiredCategories,
+            desiredSummary: draft.desiredSummary ?? null,
+            returnWants: draft.returnWants.map((w) => ({
+              name: w.name,
+              category: w.category,
+              description: w.description,
+              flexibility: w.flexibility ?? 'category',
+              estimatedValueTier: w.estimatedValueTier,
+            })),
+            projectId: scope === 'project' ? entityId : null,
+          });
+          const { item } = await createItemWithReturnWants(ports, me.id, normalized);
+          createdCardItems.push({
+            id: item.id,
+            name: item.name,
+            category: item.category,
+            intent: item.intent,
+            imageUrl: item.imageUrls?.[0] ?? null,
+          });
+        }
+
+        const roomKey = buildRoomKey(scope, entityId);
+        const cardPayload: QuickListCardPayload = {
+          cardType: 'quick_list_card',
+          items: createdCardItems,
+        };
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: me.id,
+          senderName: me.name,
+          senderKind: 'user',
+          body: `Quick-listed ${createdCardItems.map((it) => it.name).join(', ')}`,
+          cardType: 'quick_list_card',
+          metadataJson: cardPayload as unknown as Record<string, unknown>,
+        });
+
+        return c.json({ message, createdItems: createdCardItems }, 201);
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/ai-assist',
+      zValidator('json', roomAiAssistSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+        const { prompt } = c.req.valid('json');
+        const roomKey = buildRoomKey(scope, entityId);
+        const recentMsgs = await getRoomMessagesWithFallback(ports, roomKey, 12);
+
+        let replyBody = '';
+        let suggestions: string[] = [];
+        let recommendedAction: 'meetup' | 'sweetener' | 'accept' = 'meetup';
+
+        if (ports.ai.isAvailable()) {
+          const aiOut = await ports.ai.completeJSON<{
+            reply: string;
+            suggestions: string[];
+            recommendedAction?: 'meetup' | 'sweetener' | 'accept';
+          }>({
+            tier: 'fast',
+            system:
+              'You are BarterVerse AI Helper embedded inside a live social thread. Give concise, practical barter advice tailored to the thread context.',
+            prompt: JSON.stringify({
+              scope,
+              roomTitle: access.defaultTitle,
+              recentMessages: recentMsgs.slice(-8).map((m) => `${m.senderName}: ${m.body}`),
+              userQuestion: prompt || 'Suggest next steps to move this swap forward.',
+            }),
+            jsonSchema: {
+              type: 'object',
+              properties: {
+                reply: { type: 'string' },
+                suggestions: { type: 'array', items: { type: 'string' } },
+                recommendedAction: { type: 'string', enum: ['meetup', 'sweetener', 'accept'] },
+              },
+              required: ['reply', 'suggestions'],
+            },
+            maxOutputTokens: 500,
+          });
+          if (aiOut?.reply) {
+            replyBody = aiOut.reply;
+            suggestions = Array.isArray(aiOut.suggestions) ? aiOut.suggestions : [];
+            if (aiOut.recommendedAction) recommendedAction = aiOut.recommendedAction;
+          }
+        }
+
+        if (!replyBody) {
+          if (scope === 'project') {
+            replyBody = `Pool tip for ${access.defaultTitle ?? 'this pool'}: post a Missing-Hop Callout for any 2-hop chain or drop a quick-listed gift to boost local swap momentum.`;
+            suggestions = [
+              'Post a Missing-Hop Callout with what you offer and what closes the loop',
+              'Use Quick-List Inline to drop another spare item into this pool',
+            ];
+            recommendedAction = 'sweetener';
+          } else if (scope === 'item') {
+            replyBody =
+              'Ask about condition, specs, or preferred handoff method—then move to a private DM or send a counter-offer card when ready.';
+            suggestions = [
+              'Confirm condition details and accessories included',
+              'Switch to direct message to propose a swap',
+            ];
+            recommendedAction = 'meetup';
+          } else {
+            replyBody =
+              'Ready to move forward? Send a Meetup Proposal card to lock a public time & place, or drop a Counter-Offer card to formalize the swap.';
+            suggestions = [
+              'Send a Meetup Proposal card with a public location and time window',
+              'Send a Counter-Offer card to formalize items into a tracked swap',
+            ];
+            recommendedAction = 'meetup';
+          }
+        }
+
+        const cardPayload: AiMediatorCardPayload = {
+          cardType: 'ai_mediator_card',
+          suggestions,
+          referencedItemIds: [],
+          recommendedAction,
+        };
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: null,
+          senderName: 'AI Helper',
+          senderKind: 'ai_negotiator',
+          body: replyBody,
+          cardType: 'ai_mediator_card',
+          metadataJson: cardPayload as unknown as Record<string, unknown>,
+        });
+
+        return c.json({ message, suggestions });
+      }
+    )
+    .post('/api/comms/federated/send', zValidator('json', sendFederatedMessageSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const currentOrigin = new URL(c.req.url).origin;
+      const res = await sendFederatedMessage(ports, { id: me.id, name: me.name }, { ...body, currentOrigin });
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Failed to send federated message' }, res.status as 400 | 404);
+      }
+      return c.json(
+        {
+          room: res.room,
+          message: res.message,
+          delivered: res.delivered,
+          deliveryError: res.deliveryError,
+        },
+        201
+      );
+    })
+    .get('/api/projects/:id/bridges', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const [project] = await db
+        .select({ ownerId: projects.ownerId })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      if (!project) return c.json({ error: 'Project not found' }, 404);
+      if (project.ownerId !== me.id) return c.json({ error: 'Forbidden' }, 403);
+      const bridges = await listProjectBridges(ports.db, projectId);
+      return c.json({ bridges });
+    })
+    .post('/api/projects/:id/bridges', zValidator('json', createBridgeSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const res = await createProjectBridge(ports, projectId, me.id, c.req.valid('json'));
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to create bridge' }, res.status as 400 | 403 | 404);
+      }
+      return c.json({ bridge: res.bridge }, 201);
+    })
+    .delete('/api/projects/:id/bridges/:bridgeId', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const bridgeId = c.req.param('bridgeId');
+      const res = await deleteProjectBridge(ports.db, projectId, bridgeId, me.id);
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to delete bridge' }, res.status as 403 | 404);
+      }
+      return c.json({ ok: true });
     })
 
     // Reports
@@ -3106,6 +3715,37 @@ export function createApp(ports: AppPorts) {
         total: Number(totalRow[0]?.value ?? 0),
         items: signedItems,
       });
+    })
+    .options('/api/network/inbox', (c) => {
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      c.header('Access-Control-Allow-Headers', 'Content-Type');
+      return c.body(null, 204);
+    })
+    .post('/api/network/inbox', async (c) => {
+      c.header('Access-Control-Allow-Origin', '*');
+      let rawBody: unknown;
+      try {
+        rawBody = await c.req.json();
+      } catch {
+        return c.json({ error: 'Invalid JSON body' }, 400);
+      }
+      const res = await receiveFederatedMessage(ports, rawBody);
+      if (!res.ok) {
+        return c.json(
+          { error: res.error ?? 'Federated message rejected' },
+          res.status as 400 | 401 | 403
+        );
+      }
+      return c.json(
+        {
+          ok: true,
+          duplicate: Boolean(res.duplicate),
+          roomKey: res.roomKey,
+          message: res.message,
+        },
+        res.status as 200 | 201
+      );
     })
     .get('/api/network/peers', async (c) => {
       const rows = await db

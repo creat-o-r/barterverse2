@@ -37,6 +37,13 @@ import type {
   NodeProfile,
   PeerStatus,
 } from '../core/network/protocol';
+import type {
+  CommsCardType,
+  CommsRoomScope,
+  CommsSenderKind,
+  ProjectBridgeEvent,
+  ProjectBridgeKind,
+} from '../core/comms/types';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -616,4 +623,111 @@ export const remoteItems = pgTable(
     index('remote_items_peer_updated_idx').on(t.peerId, t.remoteUpdatedAt),
     index('remote_items_intent_cat_idx').on(t.intent, t.category),
   ]
+);
+
+export const commsRooms = pgTable(
+  'comms_rooms',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomKey: text('room_key').notNull().unique(),
+    scope: text('scope').$type<CommsRoomScope>().notNull(),
+    entityId: text('entity_id').notNull(),
+    title: text('title').notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    lastMessagePreview: text('last_message_preview'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('comms_rooms_scope_entity_idx').on(t.scope, t.entityId),
+    index('comms_rooms_last_msg_idx').on(t.lastMessageAt),
+  ]
+);
+
+export const commsRoomMembers = pgTable(
+  'comms_room_members',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    role: text('role').$type<'member' | 'owner' | 'moderator'>().notNull().default('member'),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+    muted: boolean('muted').notNull().default(false),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('comms_room_members_uniq').on(t.roomId, t.userId),
+    index('comms_room_members_user_idx').on(t.userId, t.lastReadAt),
+  ]
+);
+
+export const commsMessages = pgTable(
+  'comms_messages',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    roomKey: text('room_key').notNull(),
+    senderUserId: text('sender_user_id').references(() => user.id, { onDelete: 'set null' }),
+    senderName: text('sender_name').notNull(),
+    senderKind: text('sender_kind').$type<CommsSenderKind>().notNull().default('user'),
+    body: text('body').notNull(),
+    cardType: text('card_type').$type<CommsCardType | null>(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('comms_messages_room_key_idx').on(t.roomKey, t.createdAt),
+    index('comms_messages_room_id_idx').on(t.roomId, t.createdAt),
+  ]
+);
+
+export const federatedThreads = pgTable(
+  'federated_threads',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .unique()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    peerOrigin: text('peer_origin').notNull(),
+    peerNodeId: text('peer_node_id').notNull(),
+    peerName: text('peer_name').notNull(),
+    remoteThreadId: text('remote_thread_id').notNull(),
+    canonicalItemUri: text('canonical_item_uri'),
+    localUserId: text('local_user_id').references(() => user.id, { onDelete: 'set null' }),
+    remoteUserHandle: text('remote_user_handle').notNull(),
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('federated_threads_peer_thread_uniq').on(t.peerOrigin, t.remoteThreadId)]
+);
+
+export const projectBridges = pgTable(
+  'project_bridges',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<ProjectBridgeKind>().notNull(),
+    label: text('label').notNull(),
+    webhookUrl: text('webhook_url').notNull(),
+    eventsJson: jsonb('events_json')
+      .$type<ProjectBridgeEvent[]>()
+      .notNull()
+      .default(['item_added', 'missing_hop', 'message']),
+    enabled: boolean('enabled').notNull().default(true),
+    createdByUserId: text('created_by_user_id').references(() => user.id, { onDelete: 'set null' }),
+    lastDeliveredAt: timestamp('last_delivered_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('project_bridges_project_idx').on(t.projectId)]
 );

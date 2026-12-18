@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { parseRoomKey, type CommsRoomScope } from '../core/comms/types';
+import type { RealtimeEvent } from '../core/domain/types';
+import { CommsDrawer, type ActiveCommsRoom } from './components/CommsDrawer';
 import { NavShell, type AppTab } from './components/NavShell';
 import { CollabFooter } from './components/CollabFooter';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer';
@@ -57,6 +60,10 @@ export function App() {
   const [experimentsMode, setExperimentsMode] = useState<boolean>(() => getStoredExperimentsMode());
   const [prefillTestCase, setPrefillTestCase] = useState<TestCaseDraft | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [commsOpen, setCommsOpen] = useState(false);
+  const [activeCommsRoom, setActiveCommsRoom] = useState<ActiveCommsRoom | null>(null);
+  const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
   const notify = useCallback(
     (tone: 'success' | 'error' | 'info', title: string, detail?: string) => {
@@ -125,9 +132,129 @@ export function App() {
     enabled: Boolean(user),
   });
 
+  const commsInboxQuery = useQuery({
+    queryKey: ['comms-inbox', user?.id],
+    queryFn: () => api.getCommsInbox(),
+    enabled: Boolean(user),
+    staleTime: 15_000,
+  });
+
   const pendingTradesCount =
     tradesQuery.data?.trades.filter((t) => t.status === 'pending' || t.status === 'accepted')
       .length ?? 0;
+  const unreadCommsCount = commsInboxQuery.data?.totalUnread ?? 0;
+
+  // Support /?comms=scope:entityId deep links
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rawComms = params.get('comms');
+    if (rawComms) {
+      const parsed = parseRoomKey(rawComms);
+      if (parsed) {
+        setActiveCommsRoom({ scope: parsed.scope, entityId: parsed.entityId });
+        setCommsOpen(true);
+      }
+    }
+  }, []);
+
+  // Live /ws/inbox updates for unread counts & cross-room notifications
+  useEffect(() => {
+    if (!user) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/inbox`;
+    let closed = false;
+    try {
+      const ws = new WebSocket(wsUrl);
+      ws.onmessage = (evt) => {
+        if (closed) return;
+        try {
+          const payload = JSON.parse(String(evt.data)) as RealtimeEvent;
+          if (payload.type === 'inbox_event') {
+            void qc.invalidateQueries({ queryKey: ['comms-inbox'] });
+            const currentlyViewing =
+              commsOpen &&
+              activeCommsRoom &&
+              `${activeCommsRoom.scope}:${activeCommsRoom.entityId}` === payload.roomKey;
+            if (!currentlyViewing) {
+              notify('info', payload.title, `${payload.senderName}: ${payload.preview}`);
+            }
+          }
+        } catch {
+          // Ignore malformed WS events
+        }
+      };
+      return () => {
+        closed = true;
+        ws.close();
+      };
+    } catch {
+      return undefined;
+    }
+  }, [user, qc, notify, commsOpen, activeCommsRoom]);
+
+  const openCommsRoom = useCallback(
+    (scope: CommsRoomScope, entityId: string, title?: string) => {
+      if (!user) {
+        setAuthOpen(true);
+        return;
+      }
+      setActiveCommsRoom({ scope, entityId, title });
+      setCommsOpen(true);
+    },
+    [user]
+  );
+
+  const startDirectMessage = useCallback(
+    async (targetUserId: string, contextItemId?: string | null) => {
+      if (!user) {
+        setAuthOpen(true);
+        return;
+      }
+      try {
+        const res = await api.startDm({ targetUserId, contextItemId });
+        void qc.invalidateQueries({ queryKey: ['comms-inbox'] });
+        setActiveCommsRoom({
+          scope: 'dm',
+          entityId: res.room.entityId,
+          title: res.room.title,
+        });
+        setCommsOpen(true);
+      } catch (err) {
+        notify('error', 'Could not open message thread', err instanceof Error ? err.message : undefined);
+      }
+    },
+    [user, qc, notify]
+  );
+
+  const startFederatedChat = useCallback(
+    async (remoteItemId: string, remoteName: string) => {
+      if (!user) {
+        setAuthOpen(true);
+        return;
+      }
+      try {
+        const res = await api.sendFederatedMessage({
+          remoteItemId,
+          body: `Hi! I'm interested in "${remoteName}" and would love to discuss a swap.`,
+        });
+        void qc.invalidateQueries({ queryKey: ['comms-inbox'] });
+        setActiveCommsRoom({
+          scope: 'federated',
+          entityId: res.room.entityId,
+          title: res.room.title,
+        });
+        setCommsOpen(true);
+        if (!res.delivered && res.deliveryError) {
+          notify('info', 'Inquiry saved locally', `Peer node unreachable right now: ${res.deliveryError}`);
+        } else {
+          notify('success', 'Inquiry sent to peer community!');
+        }
+      } catch (err) {
+        notify('error', 'Could not message community trader', err instanceof Error ? err.message : undefined);
+      }
+    },
+    [user, qc, notify]
+  );
 
   function handleCycleTheme() {
     const order: ThemePreference[] = ['system', 'light', 'dark'];
@@ -243,6 +370,11 @@ export function App() {
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
         pendingTradesCount={pendingTradesCount}
+        unreadCommsCount={unreadCommsCount}
+        onOpenComms={() => {
+          setActiveCommsRoom(null);
+          setCommsOpen(true);
+        }}
       />
 
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 focus:outline-none">
@@ -251,6 +383,8 @@ export function App() {
             user={user}
             experimentsMode={experimentsMode}
             onSelectItem={setSelectedItem}
+            onAskItem={(item) => openCommsRoom('item', item.id, `Q&A: ${item.name}`)}
+            onMessageRemoteItem={(remote) => void startFederatedChat(remote.id, remote.name)}
             onFindMatches={(item) => {
               setMatchesItemId(item.id);
               setActiveTab('matches');
@@ -308,6 +442,9 @@ export function App() {
               void qc.invalidateQueries({ queryKey: ['trades'] });
               setActiveTab('trades');
             }}
+            onMessageTrader={(targetUserId, contextItemId) =>
+              void startDirectMessage(targetUserId, contextItemId)
+            }
             onNotify={notify}
           />
         ) : null}
@@ -315,6 +452,15 @@ export function App() {
         {activeTab === 'projects' ? (
           <ProjectsView
             user={user}
+            initialProjectId={selectedProjectId}
+            onConsumeInitialProjectId={() => setSelectedProjectId(null)}
+            onOpenItem={(itemId) => {
+              void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+            }}
+            onOpenTrade={(tradeOfferId) => {
+              setSelectedTradeId(tradeOfferId);
+              setActiveTab('trades');
+            }}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -323,6 +469,12 @@ export function App() {
         {activeTab === 'trades' ? (
           <TradesView
             user={user}
+            initialTradeId={selectedTradeId}
+            onConsumeInitialTradeId={() => setSelectedTradeId(null)}
+            onOpenItem={(itemId) => {
+              void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+            }}
+            onOpenTrade={(tradeOfferId) => setSelectedTradeId(tradeOfferId)}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -381,6 +533,16 @@ export function App() {
         onItemDeleted={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
         }}
+        onRequireAuth={() => setAuthOpen(true)}
+        onMessageTrader={(targetUserId, contextItemId) => {
+          setSelectedItem(null);
+          void startDirectMessage(targetUserId, contextItemId);
+        }}
+        onOpenTrade={(tradeOfferId) => {
+          setSelectedItem(null);
+          setSelectedTradeId(tradeOfferId);
+          setActiveTab('trades');
+        }}
         onNotify={notify}
       />
 
@@ -403,6 +565,34 @@ export function App() {
         prefillTestCase={prefillTestCase}
         onClearPrefill={() => setPrefillTestCase(null)}
         onRequireAuth={() => setAuthOpen(true)}
+        onDiscussEntry={(entry) => {
+          setCollabOpen(false);
+          openCommsRoom('collab', entry.id, `Open Lab: ${entry.title}`);
+        }}
+        onNotify={notify}
+      />
+
+      <CommsDrawer
+        open={commsOpen}
+        onClose={() => setCommsOpen(false)}
+        user={user}
+        activeRoom={activeCommsRoom}
+        onSelectRoom={setActiveCommsRoom}
+        onRequireAuth={() => {
+          setCommsOpen(false);
+          setAuthOpen(true);
+        }}
+        onOpenItem={(itemId) => {
+          void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+        }}
+        onOpenTrade={(tradeOfferId) => {
+          setSelectedTradeId(tradeOfferId);
+          setActiveTab('trades');
+        }}
+        onOpenProject={(projectId) => {
+          setSelectedProjectId(projectId);
+          setActiveTab('projects');
+        }}
         onNotify={notify}
       />
 
