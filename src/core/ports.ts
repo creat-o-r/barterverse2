@@ -42,12 +42,19 @@ export interface JobRunnerPort {
   kick(): void;
 }
 
+export interface MultimodalImageInput {
+  mimeType: string;
+  base64: string;
+  name?: string;
+}
+
 export interface StructuredLLMRequest {
   system: string;
   prompt: string;
   jsonSchema: Record<string, unknown>;
   tier?: 'fast' | 'frontier';
   maxOutputTokens?: number;
+  images?: MultimodalImageInput[];
 }
 
 export interface PlatformAIPort {

@@ -242,7 +242,11 @@ async function completeByoTextInternal(
         options: { temperature: temp },
         messages: [
           { role: 'system', content: opts.system },
-          { role: 'user', content: opts.prompt },
+          {
+            role: 'user',
+            content: opts.prompt,
+            ...(opts.images?.length ? { images: opts.images.map((img) => img.base64) } : {}),
+          },
         ],
       }
     )) as { message?: { content?: string } };
@@ -261,6 +265,7 @@ async function completeByoTextInternal(
       maxTokens,
       temperature: temp,
       tier: 'frontier',
+      images: opts.images,
     });
     const data = (await fetchJsonWithSelfHealing(
       connection,
@@ -291,6 +296,7 @@ async function completeByoTextInternal(
       temperature: temp,
       maxOutputTokens: maxTokens,
       tier: 'frontier',
+      images: opts.images,
     });
     const data = await fetchJsonWithSelfHealing(
       connection,
@@ -333,6 +339,7 @@ async function completeByoTextInternal(
     tier: 'frontier',
     isNativeOpenAI,
     supportsReasoningEffort: false,
+    images: opts.images,
   });
 
   const data = await fetchJsonWithSelfHealing(

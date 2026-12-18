@@ -2,7 +2,7 @@ import { Plus, Zap } from 'lucide-react';
 import type { ItemDTO, UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import { CreateItemForm } from './CreateItemModal';
-import { QuickListView } from './QuickListView';
+import { QuickListView, type QuickListInitialImages } from './QuickListView';
 
 export type ListMode = 'quick' | 'single';
 
@@ -10,6 +10,8 @@ export interface QuickListPromptRequest {
   id: number;
   text: string;
 }
+
+export type QuickListImagesRequest = QuickListInitialImages;
 
 interface ListViewProps {
   mode: ListMode;
@@ -19,6 +21,8 @@ interface ListViewProps {
   experimentsMode?: boolean;
   initialQuickPrompt?: QuickListPromptRequest | null;
   onConsumeInitialQuickPrompt?: () => void;
+  initialQuickImages?: QuickListImagesRequest | null;
+  onConsumeInitialQuickImages?: () => void;
   initialRefineItem?: ItemDTO | null;
   onConsumeInitialRefineItem?: () => void;
   onRequireAuth: () => void;
@@ -34,6 +38,8 @@ export function ListView({
   experimentsMode = false,
   initialQuickPrompt,
   onConsumeInitialQuickPrompt,
+  initialQuickImages,
+  onConsumeInitialQuickImages,
   initialRefineItem,
   onConsumeInitialRefineItem,
   onRequireAuth,
@@ -47,7 +53,7 @@ export function ListView({
         <div>
           <h1 className="text-xl font-extrabold text-[var(--text-primary)]">List Something</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Type naturally with AI or fill out the single-item form.
+            Type naturally or drop photo(s) with AI, or fill out the single-item form.
           </p>
         </div>
 
@@ -109,6 +115,8 @@ export function ListView({
           experimentsMode={experimentsMode}
           initialPrompt={initialQuickPrompt}
           onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
+          initialImages={initialQuickImages}
+          onConsumeInitialImages={onConsumeInitialQuickImages}
           initialRefineItem={initialRefineItem}
           onConsumeInitialRefineItem={onConsumeInitialRefineItem}
           onRequireAuth={onRequireAuth}
@@ -120,6 +128,7 @@ export function ListView({
           <CreateItemForm
             user={user}
             experimentsMode={experimentsMode}
+            byoConnection={byoConnection}
             onCreated={onDone}
             onCancel={onDone}
             onNotify={onNotify}

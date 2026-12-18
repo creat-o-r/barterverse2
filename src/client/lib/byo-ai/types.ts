@@ -1,3 +1,4 @@
+import type { MultimodalImageInput } from '../../../core/ports';
 import type { AiActivityKind } from '../ai-activity';
 
 export type ByoAiProvider =
@@ -35,6 +36,7 @@ export interface ByoCompletionOptions {
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxTokens?: number;
+  images?: MultimodalImageInput[];
   activity?: {
     kind: AiActivityKind;
     label: string;

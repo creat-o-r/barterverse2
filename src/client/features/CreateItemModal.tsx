@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -14,13 +14,15 @@ import {
   type ItemKind,
   type ReturnWantDraft,
 } from '../../core/domain/types';
-import { ListingImagePicker } from '../components/ListingImagePicker';
+import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
+import type { ByoAiConnection } from '../lib/byo-ai/types';
 
 export interface CreateItemFormProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
+  byoConnection?: ByoAiConnection | null;
   onCreated: () => void;
   onCancel?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -46,9 +48,30 @@ const CATEGORIES = [
   'General',
 ];
 
+function mapCanonicalCategoryToCreateForm(cat: string): string {
+  const lower = cat.toLowerCase();
+  if (lower.includes('photo') || lower.includes('camera')) return 'Cameras & Photo';
+  if (lower.includes('music') || lower.includes('audio')) return 'Audio & Music';
+  if (lower.includes('sport') || lower.includes('cycl') || lower.includes('outdoor')) {
+    return 'Cycling & Outdoors';
+  }
+  if (lower.includes('tool') || lower.includes('diy') || lower.includes('maker')) {
+    return 'Tools & Maker';
+  }
+  if (lower.includes('home') || lower.includes('furniture') || lower.includes('studio')) {
+    return 'Home & Studio';
+  }
+  if (lower.includes('digital') || lower.includes('design') || lower.includes('service')) {
+    return 'Design & Creative';
+  }
+  if (lower.includes('electronic')) return 'Electronics';
+  return CATEGORIES.includes(cat) ? cat : 'General';
+}
+
 export function CreateItemForm({
   user,
   experimentsMode = false,
+  byoConnection: _byoConnection,
   onCreated,
   onCancel,
   onNotify,
@@ -67,6 +90,7 @@ export function CreateItemForm({
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [imageMetaByUrl, setImageMetaByUrl] = useState<Record<string, UploadedImageMeta>>({});
 
   // Specifications key/value list
   const [specs, setSpecs] = useState<Array<{ key: string; val: string }>>([]);
@@ -79,6 +103,58 @@ export function CreateItemForm({
   ]);
 
   const [submitting, setSubmitting] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
+
+  async function handleAutoFillFromPhoto() {
+    if (imageUrls.length === 0 || autoFilling) return;
+    setAutoFilling(true);
+    try {
+      const hintParts = [
+        name.trim() ? `Current title hint: ${name.trim()}` : '',
+        description.trim() ? `Notes: ${description.trim()}` : '',
+      ].filter(Boolean);
+      const res = await api.parseQuickList(hintParts.join('. '), [], {
+        images: imageUrls.map((url) => {
+          const meta = imageMetaByUrl[url];
+          return {
+            url,
+            ...(meta?.key ? { key: meta.key } : {}),
+            ...(meta?.name ? { name: meta.name } : {}),
+            ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
+          };
+        }),
+      });
+      const first = res.extractedItems?.[0];
+      if (!first) {
+        onNotify('info', 'Could not extract details from photo');
+        return;
+      }
+      setName(first.name);
+      setDescription(first.description);
+      setCategory(mapCanonicalCategoryToCreateForm(first.category));
+      setItemKind(first.itemKind);
+      setCondition(first.condition);
+      if (first.deliveryMethods?.length) {
+        setDeliveryMethods(first.deliveryMethods);
+      }
+      const specEntries = Object.entries(first.specifications ?? {}).map(([key, val]) => ({
+        key,
+        val,
+      }));
+      if (specEntries.length > 0) {
+        setSpecs(specEntries);
+      }
+      onNotify('success', 'Filled listing details from photo', first.name);
+    } catch (err) {
+      onNotify(
+        'error',
+        'Auto-fill from photo failed',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setAutoFilling(false);
+    }
+  }
 
   function toggleDelivery(method: DeliveryMethod) {
     setDeliveryMethods((prev) =>
@@ -581,13 +657,43 @@ export function CreateItemForm({
             />
           </div>
 
-          <div className="sm:col-span-2">
+          <div className="sm:col-span-2 space-y-2">
             <ListingImagePicker
               images={imageUrls}
               onChange={setImageUrls}
+              onUploadedMeta={(metaList) => {
+                setImageMetaByUrl((prev) => {
+                  const next = { ...prev };
+                  for (const m of metaList) {
+                    next[m.url] = m;
+                  }
+                  return next;
+                });
+              }}
               onNotify={onNotify}
               testIdPrefix="create-item"
             />
+            {imageUrls.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-3 py-2">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Want AI to draft the title, category, specs &amp; description from your photo?
+                </span>
+                <button
+                  type="button"
+                  data-testid="create-item-autofill-photo"
+                  disabled={autoFilling || submitting}
+                  onClick={() => void handleAutoFillFromPhoto()}
+                  className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                >
+                  {autoFilling ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                  )}
+                  <span>{autoFilling ? 'Analyzing photo…' : 'Auto-fill from Photo'}</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
 

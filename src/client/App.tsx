@@ -8,7 +8,12 @@ import { AuthModal } from './features/AuthModal';
 import { ConnectAIModal } from './features/ConnectAIModal';
 import { DiscoverView } from './features/DiscoverView';
 import { ItemDetailModal } from './features/ItemDetailModal';
-import { ListView, type ListMode, type QuickListPromptRequest } from './features/ListView';
+import {
+  ListView,
+  type ListMode,
+  type QuickListImagesRequest,
+  type QuickListPromptRequest,
+} from './features/ListView';
 import { MatchesView } from './features/MatchesView';
 import {
   OpenCollabModal,
@@ -33,6 +38,8 @@ export function App() {
   const [listMode, setListMode] = useState<ListMode>('quick');
   const quickPromptSeqRef = useRef(0);
   const [quickPromptReq, setQuickPromptReq] = useState<QuickListPromptRequest | null>(null);
+  const quickImagesSeqRef = useRef(0);
+  const [quickImagesReq, setQuickImagesReq] = useState<QuickListImagesRequest | null>(null);
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme());
   const [byoConnection, setByoConnection] = useState<ByoAiConnection | null>(() =>
     getStoredByoConnection()
@@ -197,6 +204,22 @@ export function App() {
     setActiveTab('list');
   }
 
+  function openQuickListWithImages(files: File[], initialText?: string) {
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    if (files.length === 0) return;
+    setListMode('quick');
+    quickImagesSeqRef.current += 1;
+    setQuickImagesReq({
+      id: quickImagesSeqRef.current,
+      files,
+      text: initialText?.trim() || '',
+    });
+    setActiveTab('list');
+  }
+
   return (
     <div className="min-h-dvh flex flex-col">
       <NavShell
@@ -216,6 +239,7 @@ export function App() {
         onSignOut={() => void handleSignOut()}
         onOpenSingleList={() => openList('single')}
         onStartQuickList={(promptText) => openList('quick', promptText)}
+        onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
         pendingTradesCount={pendingTradesCount}
@@ -250,6 +274,8 @@ export function App() {
             experimentsMode={experimentsMode}
             initialQuickPrompt={quickPromptReq}
             onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
+            initialQuickImages={quickImagesReq}
+            onConsumeInitialQuickImages={() => setQuickImagesReq(null)}
             initialRefineItem={quickListRefineItem}
             onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
             onRequireAuth={() => setAuthOpen(true)}

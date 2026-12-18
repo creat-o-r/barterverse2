@@ -1,3 +1,5 @@
+import type { MultimodalImageInput } from '../ports';
+
 export type PlatformProviderKey =
   | 'gemini'
   | 'openai'
@@ -28,8 +30,8 @@ export const LATEST_PLATFORM_MODELS: {
   openai: { frontier: string[]; fast: string[]; embedding: string[] };
   anthropic: { frontier: string[]; fast: string[] };
   openrouter: { frontier: string[]; fast: string[] };
-  groq: { frontier: string[]; fast: string[] };
-  cloudflare_ai: { frontier: string[]; fast: string[]; embedding: string[] };
+  groq: { frontier: string[]; fast: string[]; vision: string[] };
+  cloudflare_ai: { frontier: string[]; fast: string[]; vision: string[]; embedding: string[] };
 } = {
   gemini: {
     frontier: ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash'],
@@ -63,6 +65,7 @@ export const LATEST_PLATFORM_MODELS: {
   groq: {
     frontier: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'],
     fast: ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'],
+    vision: ['meta-llama/llama-4-scout-17b-16e-instruct'],
   },
   cloudflare_ai: {
     frontier: [
@@ -74,6 +77,10 @@ export const LATEST_PLATFORM_MODELS: {
       '@cf/qwen/qwen3-30b-a3b-fp8',
       '@cf/meta/llama-4-scout-17b-16e-instruct',
       '@cf/meta/llama-3.1-8b-instruct',
+    ],
+    vision: [
+      '@cf/meta/llama-4-scout-17b-16e-instruct',
+      '@cf/meta/llama-3.2-11b-vision-instruct',
     ],
     embedding: ['@cf/baai/bge-small-en-v1.5'],
   },
@@ -246,6 +253,7 @@ export function buildGeminiGenerateContentBody(opts: {
   temperature?: number;
   maxOutputTokens?: number;
   tier?: 'fast' | 'frontier';
+  images?: MultimodalImageInput[];
 }): Record<string, unknown> {
   const modern = isModernGeminiModel(opts.model);
   const baseTokens = opts.maxOutputTokens ?? 1400;
@@ -263,9 +271,18 @@ export function buildGeminiGenerateContentBody(opts: {
     generationConfig.responseMimeType = 'application/json';
   }
 
+  const parts: Array<Record<string, unknown>> = opts.images?.length
+    ? [
+        ...opts.images.map((img) => ({
+          inlineData: { mimeType: img.mimeType, data: img.base64 },
+        })),
+        { text: opts.prompt },
+      ]
+    : [{ text: opts.prompt }];
+
   return {
     systemInstruction: { parts: [{ text: opts.system }] },
-    contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
+    contents: [{ role: 'user', parts }],
     generationConfig,
   };
 }
@@ -291,16 +308,31 @@ export function buildAnthropicMessagesBody(opts: {
   maxTokens?: number;
   temperature?: number;
   tier?: 'fast' | 'frontier';
+  images?: MultimodalImageInput[];
 }): Record<string, unknown> {
   const modern = isModernClaudeModel(opts.model);
   const enableAdaptive = modern && opts.tier === 'frontier';
   const baseTokens = opts.maxTokens ?? 1400;
 
+  const userContent = opts.images?.length
+    ? [
+        ...opts.images.map((img) => ({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: img.mimeType,
+            data: img.base64,
+          },
+        })),
+        { type: 'text', text: opts.prompt },
+      ]
+    : opts.prompt;
+
   const body: Record<string, unknown> = {
     model: opts.model,
     max_tokens: enableAdaptive ? Math.max(2048, baseTokens) : baseTokens,
     system: opts.system,
-    messages: [{ role: 'user', content: opts.prompt }],
+    messages: [{ role: 'user', content: userContent }],
   };
 
   if (enableAdaptive) {
@@ -322,16 +354,27 @@ export function buildOpenAICompatibleBody(opts: {
   tier?: 'fast' | 'frontier';
   isNativeOpenAI?: boolean;
   supportsReasoningEffort?: boolean;
+  images?: MultimodalImageInput[];
 }): Record<string, unknown> {
   const nextGen = Boolean(opts.isNativeOpenAI && isNextGenOpenAIModel(opts.model));
   const strictReasoning = /^(?:openai\/)?o\d+/i.test(opts.model.trim());
   const baseTokens = opts.maxTokens ?? 1400;
 
+  const userContent = opts.images?.length
+    ? [
+        { type: 'text', text: opts.prompt },
+        ...opts.images.map((img) => ({
+          type: 'image_url',
+          image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+        })),
+      ]
+    : opts.prompt;
+
   const body: Record<string, unknown> = {
     model: opts.model,
     messages: [
       { role: 'system', content: opts.system },
-      { role: 'user', content: opts.prompt },
+      { role: 'user', content: userContent },
     ],
   };
 

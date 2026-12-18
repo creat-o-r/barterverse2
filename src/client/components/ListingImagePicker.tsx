@@ -2,9 +2,17 @@ import { useId, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Star, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
 
+export interface UploadedImageMeta {
+  url: string;
+  key: string;
+  name?: string;
+  mimeType?: string;
+}
+
 export interface ListingImagePickerProps {
   images: string[];
   onChange: (nextUrls: string[]) => void | Promise<void>;
+  onUploadedMeta?: (meta: UploadedImageMeta[]) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
   maxImages?: number;
   compact?: boolean;
@@ -18,6 +26,7 @@ const ACCEPTED_TYPES = 'image/png,image/jpeg,image/webp,image/gif';
 export function ListingImagePicker({
   images,
   onChange,
+  onUploadedMeta,
   onNotify,
   maxImages = 5,
   compact = false,
@@ -54,16 +63,25 @@ export function ListingImagePicker({
 
     const queue = validFiles.slice(0, slots);
     const uploadedUrls: string[] = [];
+    const uploadedMeta: UploadedImageMeta[] = [];
     setUploadProgress({ current: 1, total: queue.length });
 
     try {
       for (let i = 0; i < queue.length; i += 1) {
         setUploadProgress({ current: i + 1, total: queue.length });
-        const res = await api.uploadImage(queue[i]);
+        const file = queue[i];
+        const res = await api.uploadImage(file);
         uploadedUrls.push(res.url);
+        uploadedMeta.push({
+          url: res.url,
+          key: res.key,
+          name: file.name || undefined,
+          mimeType: file.type || undefined,
+        });
       }
 
       if (uploadedUrls.length > 0) {
+        onUploadedMeta?.(uploadedMeta);
         await onChange([...imagesRef.current, ...uploadedUrls]);
       }
 
@@ -76,6 +94,7 @@ export function ListingImagePicker({
       }
     } catch (err) {
       if (uploadedUrls.length > 0) {
+        onUploadedMeta?.(uploadedMeta);
         await onChange([...imagesRef.current, ...uploadedUrls]);
       }
       onNotify('error', 'Image upload failed', err instanceof Error ? err.message : undefined);

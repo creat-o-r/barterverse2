@@ -110,7 +110,7 @@ import {
   type CollabEntryKind,
   type CollabEntryStatus,
 } from './network/protocol';
-import type { AppPorts } from './ports';
+import type { AppPorts, MultimodalImageInput } from './ports';
 
 const ALLOWED_BYO_AI_HOSTS = new Set([
   'api.openai.com',
@@ -122,6 +122,33 @@ const ALLOWED_BYO_AI_HOSTS = new Set([
 ]);
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_VISION_BYTES = 4 * 1024 * 1024;
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function extractUploadKeyFromAttachment(att: { url: string; key?: string }): string | null {
+  const candidate = att.key?.trim();
+  if (candidate && !candidate.includes('/') && !candidate.includes('..')) {
+    return candidate;
+  }
+  const match = att.url.trim().match(/^\/api\/uploads\/([^/?#]+)$/);
+  if (!match?.[1]) return null;
+  try {
+    const decoded = decodeURIComponent(match[1]);
+    if (!decoded || decoded.includes('/') || decoded.includes('..')) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
 
 type UserRow = typeof user.$inferSelect;
 
@@ -553,20 +580,35 @@ export function createApp(ports: AppPorts) {
       .default([]),
   });
 
-  const quickListParseSchema = z.object({
-    text: z.string().min(1).max(4000),
-    history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'assistant']),
-          content: z.string().max(4000),
-        })
-      )
-      .optional(),
-    currentDrafts: z.array(quickListDraftSchema).max(10).optional(),
-    projectName: z.string().max(120).optional(),
-    projectVisibility: z.enum(['private', 'shared']).optional(),
-  });
+  const quickListParseSchema = z
+    .object({
+      text: z.string().max(4000).optional().default(''),
+      images: z
+        .array(
+          z.object({
+            url: z.string().min(1).max(2000),
+            key: z.string().max(300).optional(),
+            name: z.string().max(260).optional(),
+            mimeType: z.string().max(100).optional(),
+          })
+        )
+        .max(5)
+        .optional(),
+      history: z
+        .array(
+          z.object({
+            role: z.enum(['user', 'assistant']),
+            content: z.string().max(4000),
+          })
+        )
+        .optional(),
+      currentDrafts: z.array(quickListDraftSchema).max(10).optional(),
+      projectName: z.string().max(120).optional(),
+      projectVisibility: z.enum(['private', 'shared']).optional(),
+    })
+    .refine((d) => d.text.trim().length > 0 || (d.images && d.images.length > 0), {
+      message: 'Provide text or at least one image',
+    });
 
   const quickListCommitSchema = z.object({
     items: z.array(quickListDraftSchema).min(1).max(10),
@@ -1303,6 +1345,27 @@ export function createApp(ports: AppPorts) {
       );
 
       if (ports.ai.isAvailable()) {
+        const visionImages: MultimodalImageInput[] = [];
+        if (body.images?.length && ports.storage.get) {
+          for (const att of body.images) {
+            const key = extractUploadKeyFromAttachment(att);
+            if (!key) continue;
+            try {
+              const obj = await ports.storage.get(key);
+              if (!obj || obj.data.byteLength === 0 || obj.data.byteLength > MAX_VISION_BYTES) {
+                continue;
+              }
+              visionImages.push({
+                mimeType: att.mimeType || obj.contentType || 'image/png',
+                base64: uint8ArrayToBase64(obj.data),
+                name: att.name,
+              });
+            } catch {
+              // Skip unreadable attachment gracefully
+            }
+          }
+        }
+
         const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
           tier: 'fast',
           system: QUICK_LIST_SYSTEM_PROMPT,
@@ -1310,13 +1373,15 @@ export function createApp(ports: AppPorts) {
             text: body.text,
             history: (body.history ?? []).slice(-10),
             currentDrafts,
+            images: body.images,
             projectName: body.projectName,
             projectVisibility: body.projectVisibility,
           }),
           jsonSchema: QUICK_LIST_JSON_SCHEMA,
           maxOutputTokens: 1600,
+          ...(visionImages.length > 0 ? { images: visionImages } : {}),
         });
-        const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text);
+        const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
         if (reconciled) {
           return c.json(reconciled);
         }
@@ -1326,6 +1391,7 @@ export function createApp(ports: AppPorts) {
         parseOrRefineQuickListHeuristic(body.text, currentDrafts, {
           projectName: body.projectName,
           projectVisibility: body.projectVisibility,
+          attachedImages: body.images,
         })
       );
     })

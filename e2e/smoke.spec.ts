@@ -299,6 +299,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByTestId('nav-list-pill')).toBeVisible();
     await expect(page.getByTestId('list-single-button')).toBeVisible();
     await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
+    await expect(page.getByTestId('nav-photo-list-button')).toBeVisible();
     await expect(page.getByTestId('nav-quick-list-submit')).toBeVisible();
 
     const accountBtnBox = await page.getByTestId('account-menu-button').boundingBox();
@@ -641,6 +642,57 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(regularBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('discover-my-listings-tab')).toHaveCount(0);
 
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('auto-lists items directly from uploaded photos in Quick-List and Single Item form', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // 1. Quick-List: upload a named photo with zero text -> auto-extracts card with photo attached
+    await openQuickList(page);
+    await expect(page.getByTestId('quick-list-photo-button')).toBeVisible();
+
+    await page.getByTestId('quick-list-photo-input').setInputFiles({
+      name: 'sony-a7-camera.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+
+    await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
+    await expect(page.getByLabel('Card #1 name')).toHaveValue(/Sony A7 Camera/i);
+    await expect(
+      page.getByTestId('quick-list-card-0-image-picker').locator('img[src^="/api/uploads/"]')
+    ).toHaveCount(1);
+
+    const uniquePhotoTitle = `Auto Photo Sony ${Date.now()}`;
+    await page.getByLabel('Card #1 name').fill(uniquePhotoTitle);
+    await page.getByRole('button', { name: /Publish 1 Item/i }).click();
+
+    const publishedCard = page.locator('main article', { hasText: uniquePhotoTitle }).first();
+    await expect(publishedCard).toBeVisible();
+    await expect(publishedCard.locator('img[src^="/api/uploads/"]')).toHaveCount(1);
+
+    // 2. Single Item form: upload photo -> Auto-fill from Photo populates title and description
+    await openSingleItemForm(page);
+    await expect(page.getByTestId('create-item-autofill-photo')).toHaveCount(0);
+
+    await page.getByTestId('create-item-image-input').setInputFiles({
+      name: 'trek-gravel-bike.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+
+    const autoFillBtn = page.getByTestId('create-item-autofill-photo');
+    await expect(autoFillBtn).toBeVisible();
+    await autoFillBtn.click();
+
+    await expect(page.locator('#item-name')).toHaveValue(/Trek Gravel Bike/i);
+    await expect(page.locator('#item-category')).toHaveValue('Cycling & Outdoors');
     expect(pageErrors).toEqual([]);
   });
 });
