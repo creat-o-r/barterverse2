@@ -481,6 +481,22 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     ).toBeVisible();
     await expect(page.getByTestId('list-single-button')).toBeVisible();
     await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
+    await expect(page.getByTestId('ai-status-badge')).toBeHidden();
+
+    // Open Profile & Settings on mobile and verify inline Zero-Vault BYO-AI panel fits cleanly
+    await page.getByTestId('account-menu-button').click();
+    await page.getByTestId('account-profile-button').click();
+    const mobileProfileDialog = page.getByRole('dialog');
+    await expect(mobileProfileDialog).toBeVisible();
+    await mobileProfileDialog.getByTestId('profile-configure-ai-button').click();
+    const mobileByoPanel = mobileProfileDialog.getByTestId('profile-byo-ai-panel');
+    await expect(mobileByoPanel).toBeVisible();
+    await expect(mobileByoPanel.getByText(/Zero-Vault Client BYO-AI/i)).toBeVisible();
+    const mobileDialogOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileDialogOverflow).toBeLessThanOrEqual(375);
+    await mobileProfileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+    await expect(mobileProfileDialog).toBeHidden();
+
     const signedInMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(signedInMobileOverflow).toBeLessThanOrEqual(375);
 
@@ -805,7 +821,12 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await appearanceSection.getByRole('button', { name: 'Light' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await expect(profileDialog.getByTestId('profile-configure-ai-button')).toBeVisible();
+    const configureAiBtn = profileDialog.getByTestId('profile-configure-ai-button');
+    await expect(configureAiBtn).toBeVisible();
+    await configureAiBtn.click();
+    await expect(profileDialog.getByTestId('profile-byo-ai-panel')).toBeVisible();
+    await configureAiBtn.click();
+    await expect(profileDialog.getByTestId('profile-byo-ai-panel')).toHaveCount(0);
 
     // Raw manual lat/lng starts collapsed in a native <details>
     await expect(profileDialog.getByTestId('location-manual-coords')).not.toHaveAttribute('open', '');
