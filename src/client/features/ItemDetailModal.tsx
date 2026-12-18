@@ -9,6 +9,7 @@ import {
   Copy,
   Flag,
   Globe,
+  Loader2,
   Mail,
   MapPin,
   MessageCircle,
@@ -73,6 +74,7 @@ export function ItemDetailModal({
   const [editDescription, setEditDescription] = useState('');
   const [editDesiredSummary, setEditDesiredSummary] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
 
   useEffect(() => {
     setActivePhotoIdx(0);
@@ -285,6 +287,36 @@ export function ItemDetailModal({
       onNotify('error', 'Failed to update listing', err instanceof Error ? err.message : undefined);
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  async function handleAutoFillFromPhoto() {
+    if (!item || item.imageUrls.length === 0 || autoFilling) return;
+    setAutoFilling(true);
+    try {
+      const res = await api.parseQuickList('', [], {
+        images: item.imageUrls.map((url) => ({ url })),
+      });
+      const first = res.extractedItems?.[0];
+      if (!first) {
+        onNotify('info', 'Could not extract details from photo');
+        return;
+      }
+      setEditName(first.name);
+      setEditCategory(first.category);
+      setEditDescription(first.description);
+      if (item.itemKind === 'physical') {
+        setEditCondition(first.condition);
+      }
+      onNotify('success', 'Filled listing details from photo', first.name);
+    } catch (err) {
+      onNotify(
+        'error',
+        'Auto-fill from photo failed',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setAutoFilling(false);
     }
   }
 
@@ -636,10 +668,31 @@ export function ItemDetailModal({
             data-testid="item-detail-edit-form"
             className="bv-card p-3.5 bg-[var(--bg-subtle)]/35 space-y-3"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Edit Listing Details
               </h2>
+              {item.imageUrls.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="item-detail-autofill-photo"
+                  disabled={autoFilling || savingEdit}
+                  onClick={() => void handleAutoFillFromPhoto()}
+                  className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+                >
+                  {autoFilling ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <span>Analyzing photo…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                      <span>Auto-fill from photo</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="sm:col-span-2">

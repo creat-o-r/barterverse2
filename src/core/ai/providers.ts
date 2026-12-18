@@ -546,6 +546,7 @@ async function callCloudflareLLM(
   system: string,
   prompt: string,
   opts: {
+    jsonMode?: boolean;
     tier: 'fast' | 'frontier';
     maxOutputTokens?: number;
     overrideModel?: string;
@@ -553,7 +554,9 @@ async function callCloudflareLLM(
   }
 ): Promise<string | null> {
   const models = opts.images?.length
-    ? uniqueModels(LATEST_PLATFORM_MODELS.cloudflare_ai.vision, opts.overrideModel)
+    ? opts.tier === 'frontier'
+      ? uniqueModels(opts.overrideModel, [...LATEST_PLATFORM_MODELS.cloudflare_ai.vision].reverse())
+      : uniqueModels(LATEST_PLATFORM_MODELS.cloudflare_ai.vision, opts.overrideModel)
     : uniqueModels(opts.overrideModel, LATEST_PLATFORM_MODELS.cloudflare_ai[opts.tier]);
 
   const userContent = opts.images?.length
@@ -566,28 +569,35 @@ async function callCloudflareLLM(
       ]
     : prompt;
 
+  const basePayload: Record<string, unknown> = {
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: userContent },
+    ],
+    max_tokens: opts.maxOutputTokens ?? 1024,
+  };
+
   for (const model of models) {
-    try {
-      const out = (await cfAi.run(model, {
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: userContent },
-        ],
-        max_tokens: opts.maxOutputTokens ?? 1024,
-      })) as {
-        response?: string | Record<string, unknown>;
-        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-      };
-      if (typeof out?.response === 'string') {
-        const direct = out.response.trim();
-        if (direct) return direct;
-      } else if (out?.response && typeof out.response === 'object') {
-        return JSON.stringify(out.response);
+    const payloads = opts.jsonMode
+      ? [{ ...basePayload, response_format: { type: 'json_object' } }, basePayload]
+      : [basePayload];
+    for (const payload of payloads) {
+      try {
+        const out = (await cfAi.run(model, payload)) as {
+          response?: string | Record<string, unknown>;
+          choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+        };
+        if (typeof out?.response === 'string') {
+          const direct = out.response.trim();
+          if (direct) return direct;
+        } else if (out?.response && typeof out.response === 'object') {
+          return JSON.stringify(out.response);
+        }
+        const chatText = extractOpenAICompatibleText(out);
+        if (chatText) return chatText;
+      } catch {
+        // Retry without response_format if unsupported, then fall through to next Workers AI model
       }
-      const chatText = extractOpenAICompatibleText(out);
-      if (chatText) return chatText;
-    } catch {
-      // Try next Workers AI model
     }
   }
   return null;
@@ -719,6 +729,7 @@ export function createPlatformAI(env: PlatformAIEnv = {}): PlatformAIPort {
       const cf = env.CF_AI;
       const fn = () =>
         callCloudflareLLM(cf, system, prompt, {
+          jsonMode: opts.jsonMode,
           tier: opts.tier,
           maxOutputTokens: opts.maxOutputTokens,
           overrideModel:

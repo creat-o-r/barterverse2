@@ -80,7 +80,7 @@ export const LATEST_PLATFORM_MODELS: {
     ],
     vision: [
       '@cf/meta/llama-4-scout-17b-16e-instruct',
-      '@cf/meta/llama-3.2-11b-vision-instruct',
+      '@cf/qwen/qwen3.8-27b',
     ],
     embedding: ['@cf/baai/bge-small-en-v1.5'],
   },

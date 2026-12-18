@@ -373,6 +373,7 @@ describe('AI model registry & future-proof adapters', () => {
     expect(visionRun).toHaveBeenCalledWith(
       '@cf/meta/llama-4-scout-17b-16e-instruct',
       expect.objectContaining({
+        response_format: { type: 'json_object' },
         messages: expect.arrayContaining([
           expect.objectContaining({
             role: 'user',
@@ -384,6 +385,59 @@ describe('AI model registry & future-proof adapters', () => {
             ]),
           }),
         ]),
+      })
+    );
+  });
+
+  it('uses Qwen 3.8 27B fallback (no gated llama-3.2-11b), retries without response_format, and prefers Qwen on frontier vision', async () => {
+    expect(LATEST_PLATFORM_MODELS.cloudflare_ai.vision).toEqual([
+      '@cf/meta/llama-4-scout-17b-16e-instruct',
+      '@cf/qwen/qwen3.8-27b',
+    ]);
+    expect(LATEST_PLATFORM_MODELS.cloudflare_ai.vision).not.toContain(
+      '@cf/meta/llama-3.2-11b-vision-instruct'
+    );
+
+    const sampleImg = [{ mimeType: 'image/jpeg', base64: 'QUJDRA==' }];
+    const run = vi
+      .fn()
+      // fast tier, first payload with response_format throws -> retries same model without response_format
+      .mockRejectedValueOnce(new Error('response_format unsupported'))
+      .mockResolvedValueOnce({ response: { ok: true, tier: 'fast-retried' } });
+
+    const cfAi = createPlatformAI({ CF_AI: { run } });
+    const fastRes = await cfAi.completeJSON<{ ok: boolean; tier: string }>({
+      tier: 'fast',
+      system: 'sys',
+      prompt: 'identify',
+      jsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      images: sampleImg,
+    });
+    expect(fastRes).toEqual({ ok: true, tier: 'fast-retried' });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0][0]).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+    expect((run.mock.calls[0][1] as Record<string, unknown>).response_format).toEqual({
+      type: 'json_object',
+    });
+    expect(run.mock.calls[1][0]).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+    expect((run.mock.calls[1][1] as Record<string, unknown>).response_format).toBeUndefined();
+
+    const frontierRun = vi
+      .fn()
+      .mockResolvedValueOnce({ response: { ok: true, model: 'qwen' } });
+    const cfFrontier = createPlatformAI({ CF_AI: { run: frontierRun } });
+    const frontierRes = await cfFrontier.completeJSON<{ ok: boolean; model: string }>({
+      tier: 'frontier',
+      system: 'sys',
+      prompt: 'identify',
+      jsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      images: sampleImg,
+    });
+    expect(frontierRes).toEqual({ ok: true, model: 'qwen' });
+    expect(frontierRun).toHaveBeenCalledWith(
+      '@cf/qwen/qwen3.8-27b',
+      expect.objectContaining({
+        response_format: { type: 'json_object' },
       })
     );
   });
