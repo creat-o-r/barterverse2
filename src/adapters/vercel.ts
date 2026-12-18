@@ -60,6 +60,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           settings_reg?: string | null;
           notifications_reg?: string | null;
           push_subs_reg?: string | null;
+          comms_rooms_reg?: string | null;
+          fed_threads_reg?: string | null;
+          bridges_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
