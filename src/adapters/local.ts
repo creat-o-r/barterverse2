@@ -11,6 +11,8 @@ import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
+import { bootstrapConfiguredPeers } from '../core/network/federation';
+import type { NodeProfile } from '../core/network/protocol';
 import type {
   AppPorts,
   DbPort,
@@ -266,6 +268,12 @@ export async function createLocalTestEnvironment(opts?: {
   isDev?: boolean;
   environment?: string;
   emailDeliveryConfigured?: boolean;
+  baseUrl?: string;
+  nodeName?: string;
+  nodeProfile?: NodeProfile;
+  bootstrapPeers?: string[];
+  allowLocalPeers?: boolean;
+  nodeSigningPrivateKey?: string;
 }) {
   const { db, pg, close: closePglite } = await createPgliteDb(opts?.dataDir ?? ':memory:');
   let closed = false;
@@ -328,6 +336,17 @@ export async function createLocalTestEnvironment(opts?: {
     },
   };
 
+  const resolvedEnv = opts?.environment ?? process.env.ENVIRONMENT ?? 'development';
+  const bootstrapPeers =
+    opts?.bootstrapPeers ??
+    (process.env.BOOTSTRAP_PEERS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const resolvedProfile: NodeProfile =
+    opts?.nodeProfile ??
+    (process.env.NODE_PROFILE?.trim() === 'protocol_only' ? 'protocol_only' : 'full');
+
   const ports: AppPorts = {
     db: dbPort,
     realtime: hub,
@@ -336,17 +355,23 @@ export async function createLocalTestEnvironment(opts?: {
     ai: opts?.ai ?? createPlatformAI(process.env),
     indexHtmlTemplate: readLocalIndexHtmlTemplate,
     isDev: opts?.isDev ?? process.env.NODE_ENV !== 'production',
-    environment: opts?.environment ?? process.env.ENVIRONMENT ?? 'development',
+    environment: resolvedEnv,
     emailDeliveryConfigured:
       opts?.emailDeliveryConfigured ?? Boolean(process.env.RESEND_API_KEY?.trim()),
-    baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:5173',
+    baseUrl: opts?.baseUrl ?? process.env.BETTER_AUTH_URL ?? 'http://localhost:5173',
     authSecret: process.env.BETTER_AUTH_SECRET,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     gitSha: process.env.GIT_SHA?.trim() || undefined,
-    nodeName: process.env.NODE_NAME,
+    nodeName: opts?.nodeName ?? process.env.NODE_NAME,
     nodeRegion: process.env.NODE_REGION,
     nodeMode: process.env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
+    nodeProfile: resolvedProfile,
+    bootstrapPeers,
+    allowLocalPeers:
+      (opts?.allowLocalPeers ?? process.env.ALLOW_LOCAL_PEERS === 'true') &&
+      resolvedEnv !== 'production',
+    nodeSigningPrivateKey: opts?.nodeSigningPrivateKey ?? process.env.NODE_SIGNING_PRIVATE_KEY,
   };
   portsRef = ports;
 
@@ -355,6 +380,9 @@ export async function createLocalTestEnvironment(opts?: {
   if (opts?.autoSeed) {
     await seedDatabase(ports);
     await drainPendingJobs(ports, 50);
+  }
+  if (bootstrapPeers.length > 0) {
+    await bootstrapConfiguredPeers(ports).catch(() => undefined);
   }
 
   const close = async () => {
@@ -379,7 +407,8 @@ async function startLocalServer(): Promise<void> {
   const dataDir = process.env.PGLITE_DATA_DIR ?? '.data/pglite';
   const env = await createLocalTestEnvironment({
     dataDir,
-    autoSeed: true,
+    autoSeed: process.env.AUTO_SEED !== 'false',
+    baseUrl: process.env.BETTER_AUTH_URL ?? `http://localhost:${port}`,
   });
 
   const hostApp = new Hono();
@@ -469,7 +498,7 @@ async function startLocalServer(): Promise<void> {
   hostApp.route('/', env.app);
 
   const distClientDir = path.resolve(process.cwd(), 'dist/client');
-  if (existsSync(distClientDir)) {
+  if (env.ports.nodeProfile !== 'protocol_only' && existsSync(distClientDir)) {
     hostApp.use('/*', serveStatic({ root: './dist/client' }));
     hostApp.get('*', async (c) => {
       if (

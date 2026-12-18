@@ -13,6 +13,7 @@ import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
+import { bootstrapConfiguredPeers } from '../core/network/federation';
 import type {
   AppPorts,
   DbPort,
@@ -322,6 +323,9 @@ export async function startProductionServer(): Promise<void> {
     },
   };
 
+  const envName =
+    process.env.ENVIRONMENT ??
+    (process.env.NODE_ENV === 'production' ? 'production' : 'development');
   const ports: AppPorts = {
     db: dbPort,
     realtime,
@@ -330,9 +334,7 @@ export async function startProductionServer(): Promise<void> {
     ai: createPlatformAI(process.env),
     indexHtmlTemplate: readLocalIndexHtmlTemplate,
     isDev: process.env.NODE_ENV !== 'production',
-    environment:
-      process.env.ENVIRONMENT ??
-      (process.env.NODE_ENV === 'production' ? 'production' : 'development'),
+    environment: envName,
     emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
     baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
     authSecret: process.env.BETTER_AUTH_SECRET,
@@ -342,11 +344,23 @@ export async function startProductionServer(): Promise<void> {
     nodeName: process.env.NODE_NAME,
     nodeRegion: process.env.NODE_REGION,
     nodeMode: process.env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
+    nodeProfile:
+      process.env.NODE_PROFILE?.trim() === 'protocol_only' ? 'protocol_only' : 'full',
+    bootstrapPeers: (process.env.BOOTSTRAP_PEERS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    allowLocalPeers:
+      process.env.ALLOW_LOCAL_PEERS === 'true' && envName !== 'production',
+    nodeSigningPrivateKey: process.env.NODE_SIGNING_PRIVATE_KEY,
   };
   portsRef = ports;
 
   if (process.env.AUTO_SEED === 'true') {
     await seedDatabase(ports);
+  }
+  if (ports.bootstrapPeers && ports.bootstrapPeers.length > 0) {
+    await bootstrapConfiguredPeers(ports).catch(() => undefined);
   }
 
   const { app, auth } = createApp(ports);
@@ -435,7 +449,7 @@ export async function startProductionServer(): Promise<void> {
   hostApp.route('/', app);
 
   const distClientDir = path.resolve(process.cwd(), 'dist/client');
-  if (existsSync(distClientDir)) {
+  if (ports.nodeProfile !== 'protocol_only' && existsSync(distClientDir)) {
     hostApp.use('/*', serveStatic({ root: './dist/client' }));
     hostApp.get('*', async (c) => {
       if (

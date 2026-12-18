@@ -17,6 +17,7 @@ import {
   projectMembers,
   projects,
   ratings,
+  remoteItems,
   tradeLegs,
   tradeOffers,
   tradeParticipants,
@@ -81,7 +82,7 @@ import {
   matcherRegistry,
   rerankItemMatches,
 } from './matchers/registry';
-import { injectItemOgTags } from './og';
+import { escapeHtml, injectItemOgTags } from './og';
 import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
@@ -92,12 +93,21 @@ import {
   type RawQuickListAiResponse,
 } from './quick-list';
 import {
+  ensureNodeSigningIdentity,
+  signPortableEnvelope,
+} from './network/crypto';
+import {
+  syncAllActivePeers,
+  verifyProtocolConformance,
+} from './network/federation';
+import {
   BARTERVERSE_PROTOCOL_VERSION,
   buildNodeId,
   buildNodeManifest,
   COLLAB_ENTRY_KINDS,
   COLLAB_ENTRY_STATUSES,
   createCollabEntrySchema,
+  importPortableUserBundleSchema,
   OPEN_SOURCE_REPO_URL,
   probePeerManifest,
   PRODUCTION_DEPLOY_URL,
@@ -107,8 +117,10 @@ import {
   updateCollabEntrySchema,
   updatePeerSchema,
   validateSafePeerOrigin,
+  verifyPeerOriginSchema,
   type CollabEntryKind,
   type CollabEntryStatus,
+  type NodeProfile,
 } from './network/protocol';
 import type { AppPorts, MultimodalImageInput } from './ports';
 
@@ -461,6 +473,52 @@ export function createApp(ports: AppPorts) {
     }));
   }
 
+  const nodeProfile: NodeProfile =
+    ports.nodeProfile === 'protocol_only' ? 'protocol_only' : 'full';
+  const allowLocalPeers = Boolean(
+    ports.allowLocalPeers && ports.environment !== 'production'
+  );
+
+  async function buildCurrentNodeManifest(origin: string) {
+    const [publicItemsRow, activePeersRow, openProposalsRow, remoteItemsRow, signingIdentity] =
+      await Promise.all([
+        db
+          .select({ value: count() })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ value: count() })
+          .from(collabEntries)
+          .where(eq(collabEntries.status, 'open')),
+        db.select({ value: count() }).from(remoteItems),
+        ensureNodeSigningIdentity(ports.db, ports.nodeSigningPrivateKey),
+      ]);
+
+    return buildNodeManifest({
+      origin,
+      name: ports.nodeName,
+      region: ports.nodeRegion,
+      mode: ports.nodeMode,
+      profile: nodeProfile,
+      environment: ports.environment,
+      gitSha: ports.gitSha ?? null,
+      publicKey: signingIdentity?.publicKey ?? null,
+      keyAlgorithm: signingIdentity?.algorithm ?? null,
+      openSourceRepo: ports.openSourceRepo,
+      stats: {
+        publicItems: Number(publicItemsRow[0]?.value ?? 0),
+        activePeers: Number(activePeersRow[0]?.value ?? 0),
+        openProposals: Number(openProposalsRow[0]?.value ?? 0),
+        remoteItems: Number(remoteItemsRow[0]?.value ?? 0),
+      },
+    });
+  }
+
   const root = new Hono();
 
   root.onError((err, c) => {
@@ -471,6 +529,81 @@ export function createApp(ports: AppPorts) {
         : 500;
     return c.json({ error: err.message || 'Internal server error' }, status);
   });
+
+  if (nodeProfile === 'protocol_only') {
+    const PROTOCOL_ONLY_ALLOWED = new Set([
+      '/api/health',
+      '/.well-known/barterverse-node.json',
+      '/api/network/node',
+      '/api/network/feed',
+      '/api/network/peers',
+      '/api/network/remote-items',
+      '/api/network/verify',
+      '/api/network/sync',
+    ]);
+
+    root.get('/', async (c) => {
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const manifest = await buildCurrentNodeManifest(origin);
+      const accept = c.req.header('Accept') ?? '';
+      if (accept.includes('application/json') && !accept.includes('text/html')) {
+        return c.json(manifest);
+      }
+      return c.html(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${escapeHtml(manifest.name)} · Protocol Node (${BARTERVERSE_PROTOCOL_VERSION})</title>
+    <style>
+      body{font-family:system-ui,-apple-system,sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1.25rem;line-height:1.5;color:#111827;background:#f9fafb}
+      .card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:1.5rem}
+      code{background:#f3f4f6;padding:.15rem .4rem;border-radius:6px;font-size:.85em}
+      .pill{display:inline-block;background:#eef2ff;color:#3730a3;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:600}
+      ul{padding-left:1.2rem}
+      a{color:#2563eb;text-decoration:none}a:hover{text-decoration:underline}
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <span class="pill">${BARTERVERSE_PROTOCOL_VERSION} · protocol_only</span>
+      <h1>${escapeHtml(manifest.name)}</h1>
+      <p>Headless BarterVerse protocol node (<code>${escapeHtml(manifest.nodeId)}</code>). Active peers: <strong>${manifest.stats.activePeers}</strong> · Public items: <strong>${manifest.stats.publicItems}</strong> · Remote indexed: <strong>${manifest.stats.remoteItems ?? 0}</strong>.</p>
+      <ul>
+        <li><a href="/.well-known/barterverse-node.json">/.well-known/barterverse-node.json</a> (Node Manifest)</li>
+        <li><a href="/api/network/feed">/api/network/feed</a> (Signed Portable Feed)</li>
+        <li><a href="/api/network/peers">/api/network/peers</a> (Peer Directory)</li>
+        <li><a href="/api/network/remote-items">/api/network/remote-items</a> (Federated Cache)</li>
+        <li><a href="/api/health">/api/health</a> (Node Health)</li>
+      </ul>
+    </main>
+  </body>
+</html>`);
+    });
+
+    root.use('*', async (c, next) => {
+      const path = c.req.path;
+      const isAllowedMethod =
+        (path === '/api/network/verify' || path === '/api/network/sync'
+          ? c.req.method === 'POST'
+          : c.req.method === 'GET');
+      if (PROTOCOL_ONLY_ALLOWED.has(path) && isAllowedMethod) {
+        return next();
+      }
+      if (path.startsWith('/api/')) {
+        return c.json(
+          { error: `This node runs in protocol_only mode (${BARTERVERSE_PROTOCOL_VERSION}).` },
+          501
+        );
+      }
+      return c.json(
+        {
+          error: `This node runs in protocol_only mode (${BARTERVERSE_PROTOCOL_VERSION}). Use /.well-known/barterverse-node.json or /api/network/feed.`,
+        },
+        404
+      );
+    });
+  }
 
   // Better Auth handler
   root.all('/api/auth/*', (c) => auth.handler(c.req.raw));
@@ -735,11 +868,25 @@ export function createApp(ports: AppPorts) {
 
   const app = root
     // Health
-    .get('/api/health', (c) => {
+    .get('/api/health', async (c) => {
       const envName = ports.environment ?? (ports.isDev ? 'development' : 'production');
+      const [activePeersRow, remoteItemsRow] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active'))
+          .catch(() => [{ value: 0 }]),
+        db
+          .select({ value: count() })
+          .from(remoteItems)
+          .catch(() => [{ value: 0 }]),
+      ]);
       return c.json({
         ok: true,
         environment: envName,
+        nodeProfile,
+        activePeers: Number(activePeersRow[0]?.value ?? 0),
+        remoteItems: Number(remoteItemsRow[0]?.value ?? 0),
         gitSha: ports.gitSha ?? null,
         aiProvider: ports.ai.providerName,
         googleOAuthEnabled: Boolean(
@@ -2888,36 +3035,7 @@ export function createApp(ports: AppPorts) {
     // -------------------------------------------------------------------------
     .get('/.well-known/barterverse-node.json', async (c) => {
       const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
-      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
-        db
-          .select({ value: count() })
-          .from(items)
-          .innerJoin(user, eq(items.ownerId, user.id))
-          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
-        db
-          .select({ value: count() })
-          .from(networkPeers)
-          .where(eq(networkPeers.status, 'active')),
-        db
-          .select({ value: count() })
-          .from(collabEntries)
-          .where(eq(collabEntries.status, 'open')),
-      ]);
-
-      const manifest = buildNodeManifest({
-        origin,
-        name: ports.nodeName,
-        region: ports.nodeRegion,
-        mode: ports.nodeMode,
-        environment: ports.environment,
-        gitSha: ports.gitSha ?? null,
-        openSourceRepo: ports.openSourceRepo,
-        stats: {
-          publicItems: Number(publicItemsRow[0]?.value ?? 0),
-          activePeers: Number(activePeersRow[0]?.value ?? 0),
-          openProposals: Number(openProposalsRow[0]?.value ?? 0),
-        },
-      });
+      const manifest = await buildCurrentNodeManifest(origin);
 
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', 'public, max-age=60');
@@ -2925,36 +3043,7 @@ export function createApp(ports: AppPorts) {
     })
     .get('/api/network/node', async (c) => {
       const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
-      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
-        db
-          .select({ value: count() })
-          .from(items)
-          .innerJoin(user, eq(items.ownerId, user.id))
-          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
-        db
-          .select({ value: count() })
-          .from(networkPeers)
-          .where(eq(networkPeers.status, 'active')),
-        db
-          .select({ value: count() })
-          .from(collabEntries)
-          .where(eq(collabEntries.status, 'open')),
-      ]);
-
-      const manifest = buildNodeManifest({
-        origin,
-        name: ports.nodeName,
-        region: ports.nodeRegion,
-        mode: ports.nodeMode,
-        environment: ports.environment,
-        gitSha: ports.gitSha ?? null,
-        openSourceRepo: ports.openSourceRepo,
-        stats: {
-          publicItems: Number(publicItemsRow[0]?.value ?? 0),
-          activePeers: Number(activePeersRow[0]?.value ?? 0),
-          openProposals: Number(openProposalsRow[0]?.value ?? 0),
-        },
-      });
+      const manifest = await buildCurrentNodeManifest(origin);
 
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', 'public, max-age=60');
@@ -2966,7 +3055,7 @@ export function createApp(ports: AppPorts) {
       const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
       const offset = (page - 1) * limit;
 
-      const [totalRow, rows] = await Promise.all([
+      const [totalRow, rows, identity] = await Promise.all([
         db
           .select({ value: count() })
           .from(items)
@@ -2985,17 +3074,12 @@ export function createApp(ports: AppPorts) {
           .orderBy(desc(items.updatedAt))
           .limit(limit)
           .offset(offset),
+        ensureNodeSigningIdentity(ports.db, ports.nodeSigningPrivateKey),
       ]);
 
-      c.header('Access-Control-Allow-Origin', '*');
-      return c.json({
-        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
-        originNode: origin,
-        page,
-        limit,
-        total: Number(totalRow[0]?.value ?? 0),
-        items: rows.map((r) =>
-          toPortableItemEnvelope(
+      const signedItems = await Promise.all(
+        rows.map(async (r) => {
+          const envelope = toPortableItemEnvelope(
             r.item,
             {
               name: r.ownerName,
@@ -3003,8 +3087,24 @@ export function createApp(ports: AppPorts) {
               tradesCompleted: r.ownerTradesCompleted,
             },
             origin
-          )
-        ),
+          );
+          if (identity) {
+            envelope.signature = await signPortableEnvelope(envelope, identity.privateKey);
+          }
+          return envelope;
+        })
+      );
+
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.json({
+        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
+        originNode: origin,
+        publicKey: identity?.publicKey ?? null,
+        keyAlgorithm: identity?.algorithm ?? null,
+        page,
+        limit,
+        total: Number(totalRow[0]?.value ?? 0),
+        items: signedItems,
       });
     })
     .get('/api/network/peers', async (c) => {
@@ -3026,9 +3126,14 @@ export function createApp(ports: AppPorts) {
           name: r.peer.name,
           protocolVersion: r.peer.protocolVersion,
           region: r.peer.region,
+          profile: r.peer.profile ?? 'full',
+          publicKey: r.peer.publicKey ?? null,
           status: r.peer.status,
           capabilities: r.peer.capabilitiesJson ?? [],
           lastSeenAt: toIsoString(r.peer.lastSeenAt),
+          lastSyncedAt: toIsoString(r.peer.lastSyncedAt),
+          lastSyncError: r.peer.lastSyncError ?? null,
+          syncedItemsCount: r.peer.syncedItemsCount ?? 0,
           addedByUserId: r.peer.addedByUserId,
           addedByName: r.addedByName ?? null,
           createdAt: toIsoString(r.peer.createdAt)!,
@@ -3040,7 +3145,7 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
 
       const body = c.req.valid('json');
-      const originCheck = validateSafePeerOrigin(body.origin);
+      const originCheck = validateSafePeerOrigin(body.origin, { allowLocalPeers });
       if (!originCheck.ok) {
         return c.json({ error: originCheck.error }, 400);
       }
@@ -3054,7 +3159,7 @@ export function createApp(ports: AppPorts) {
         return c.json({ error: 'Peer node origin is already registered' }, 409);
       }
 
-      const probe = await probePeerManifest(originCheck.origin);
+      const probe = await probePeerManifest(originCheck.origin, fetch, { allowLocalPeers });
       const status = me.role === 'admin' && probe.reachable ? 'active' : 'proposed';
       const now = new Date();
 
@@ -3066,6 +3171,8 @@ export function createApp(ports: AppPorts) {
           name: body.name?.trim() || probe.name || originCheck.hostname,
           protocolVersion: probe.protocolVersion ?? BARTERVERSE_PROTOCOL_VERSION,
           region: body.region?.trim() || probe.region || null,
+          profile: probe.profile ?? 'full',
+          publicKey: probe.publicKey ?? null,
           status,
           capabilitiesJson: probe.capabilities ?? [],
           lastSeenAt: probe.reachable ? now : null,
@@ -3073,6 +3180,11 @@ export function createApp(ports: AppPorts) {
           createdAt: now,
         })
         .returning();
+
+      if (status === 'active') {
+        await ports.jobs.enqueue('sync_peer_feeds', { peerId: created.id });
+        ports.jobs.kick();
+      }
 
       return c.json(
         {
@@ -3083,9 +3195,14 @@ export function createApp(ports: AppPorts) {
             name: created.name,
             protocolVersion: created.protocolVersion,
             region: created.region,
+            profile: created.profile ?? 'full',
+            publicKey: created.publicKey ?? null,
             status: created.status,
             capabilities: created.capabilitiesJson ?? [],
             lastSeenAt: toIsoString(created.lastSeenAt),
+            lastSyncedAt: toIsoString(created.lastSyncedAt),
+            lastSyncError: created.lastSyncError ?? null,
+            syncedItemsCount: created.syncedItemsCount ?? 0,
             addedByUserId: created.addedByUserId,
             addedByName: me.name,
             createdAt: toIsoString(created.createdAt)!,
@@ -3115,6 +3232,11 @@ export function createApp(ports: AppPorts) {
         .returning();
       if (!updated) return c.json({ error: 'Peer node not found' }, 404);
 
+      if (updated.status === 'active') {
+        await ports.jobs.enqueue('sync_peer_feeds', { peerId: updated.id });
+        ports.jobs.kick();
+      }
+
       return c.json({
         peer: {
           id: updated.id,
@@ -3123,9 +3245,14 @@ export function createApp(ports: AppPorts) {
           name: updated.name,
           protocolVersion: updated.protocolVersion,
           region: updated.region,
+          profile: updated.profile ?? 'full',
+          publicKey: updated.publicKey ?? null,
           status: updated.status,
           capabilities: updated.capabilitiesJson ?? [],
           lastSeenAt: toIsoString(updated.lastSeenAt),
+          lastSyncedAt: toIsoString(updated.lastSyncedAt),
+          lastSyncError: updated.lastSyncError ?? null,
+          syncedItemsCount: updated.syncedItemsCount ?? 0,
           addedByUserId: updated.addedByUserId,
           createdAt: toIsoString(updated.createdAt)!,
         },
@@ -3143,6 +3270,111 @@ export function createApp(ports: AppPorts) {
         .returning({ id: networkPeers.id });
       if (!deleted) return c.json({ error: 'Peer node not found' }, 404);
       return c.json({ ok: true, id: deleted.id });
+    })
+    .post('/api/network/verify', zValidator('json', verifyPeerOriginSchema), async (c) => {
+      const body = c.req.valid('json');
+      const report = await verifyProtocolConformance(body.origin, { allowLocalPeers });
+      return c.json(report);
+    })
+    .post('/api/network/sync', async (c) => {
+      const me = await getSessionUser(c);
+      const canTriggerWithoutAdmin = Boolean(ports.isDev || allowLocalPeers);
+      if (!me && !canTriggerWithoutAdmin) {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      if (me && me.role !== 'admin' && !canTriggerWithoutAdmin) {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      const summary = await syncAllActivePeers(ports);
+      return c.json(summary);
+    })
+    .get('/api/network/remote-items', async (c) => {
+      const q = (c.req.query('q') ?? '').trim();
+      const intent = (c.req.query('intent') ?? '').trim();
+      const category = (c.req.query('category') ?? '').trim();
+      const itemKind = (c.req.query('itemKind') ?? '').trim();
+      const peerOrigin = (c.req.query('peerOrigin') ?? '').trim();
+      const page = Math.max(1, Number(c.req.query('page') ?? 1) || 1);
+      const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
+      const offset = (page - 1) * limit;
+
+      const conditions = [eq(networkPeers.status, 'active')];
+      if (intent && (ITEM_INTENTS as readonly string[]).includes(intent)) {
+        conditions.push(eq(remoteItems.intent, intent as ItemIntent));
+      }
+      if (itemKind && (ITEM_KINDS as readonly string[]).includes(itemKind)) {
+        conditions.push(eq(remoteItems.itemKind, itemKind as ItemKind));
+      }
+      if (category) {
+        conditions.push(sql`lower(${remoteItems.category}) = lower(${category})`);
+      }
+      if (peerOrigin) {
+        conditions.push(eq(remoteItems.originNode, peerOrigin.replace(/\/+$/, '')));
+      }
+      if (q) {
+        const pattern = `%${q}%`;
+        conditions.push(
+          sql`(${remoteItems.name} ILIKE ${pattern} OR ${remoteItems.description} ILIKE ${pattern} OR ${remoteItems.category} ILIKE ${pattern})`
+        );
+      }
+
+      const whereClause = and(...conditions);
+      const [totalRow, rows] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(remoteItems)
+          .innerJoin(networkPeers, eq(remoteItems.peerId, networkPeers.id))
+          .where(whereClause),
+        db
+          .select({
+            remote: remoteItems,
+            peerName: networkPeers.name,
+            peerProfile: networkPeers.profile,
+          })
+          .from(remoteItems)
+          .innerJoin(networkPeers, eq(remoteItems.peerId, networkPeers.id))
+          .where(whereClause)
+          .orderBy(desc(remoteItems.remoteUpdatedAt))
+          .limit(limit)
+          .offset(offset),
+      ]);
+
+      const total = Number(totalRow[0]?.value ?? 0);
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.json({
+        items: rows.map((r) => ({
+          id: r.remote.id,
+          peerId: r.remote.peerId,
+          peerName: r.peerName,
+          peerProfile: r.peerProfile ?? 'full',
+          originNode: r.remote.originNode,
+          canonicalUri: r.remote.canonicalUri,
+          remoteItemId: r.remote.remoteItemId,
+          intent: r.remote.intent,
+          itemKind: r.remote.itemKind,
+          flexibility: r.remote.flexibility,
+          condition: r.remote.condition,
+          category: r.remote.category,
+          name: r.remote.name,
+          description: r.remote.description,
+          imageUrls: r.remote.imageUrls ?? [],
+          specifications: r.remote.specifications ?? {},
+          deliveryMethods: r.remote.deliveryMethods ?? ['public_meetup'],
+          displayArea: r.remote.displayArea ?? null,
+          desiredCategories: r.remote.desiredCategories ?? [],
+          desiredSummary: r.remote.desiredSummary ?? null,
+          ownerHandle: r.remote.ownerHandle,
+          ownerRatingAvg: r.remote.ownerRatingAvg,
+          ownerTradesCompleted: r.remote.ownerTradesCompleted,
+          signatureVerified: r.remote.signatureVerified,
+          remoteUpdatedAt: toIsoString(r.remote.remoteUpdatedAt)!,
+          syncedAt: toIsoString(r.remote.syncedAt)!,
+        })),
+        total,
+        page,
+        limit,
+        hasMore: offset + rows.length < total,
+      });
     })
     .get('/api/network/export/me', async (c) => {
       const me = await getSessionUser(c);
@@ -3201,6 +3433,157 @@ export function createApp(ports: AppPorts) {
 
       c.header('Content-Disposition', 'attachment; filename="barterverse-portable-export.json"');
       return c.json(exportBundle);
+    })
+    .post('/api/network/import/me', zValidator('json', importPortableUserBundleSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      let importedLocations = 0;
+      let importedProjects = 0;
+      let importedItems = 0;
+      let skippedItems = 0;
+
+      if (body.applyProfileSettings && body.profile) {
+        const nextPrefs = body.profile.preferences
+          ? { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}), ...body.profile.preferences }
+          : me.preferences;
+        const nextLogistics = body.profile.logisticsPreferences
+          ? {
+              ...DEFAULT_LOGISTICS_PREFERENCES,
+              ...(me.logisticsPreferences ?? {}),
+              ...body.profile.logisticsPreferences,
+            }
+          : me.logisticsPreferences;
+
+        await db
+          .update(user)
+          .set({
+            ...(body.profile.name ? { name: body.profile.name.trim() } : {}),
+            ...(body.profile.bio !== undefined ? { bio: body.profile.bio.trim() } : {}),
+            ...(body.profile.privacy ? { privacy: body.profile.privacy } : {}),
+            ...(body.profile.preferredMatcherStrategy
+              ? { preferredMatcherStrategy: body.profile.preferredMatcherStrategy }
+              : {}),
+            preferences: nextPrefs,
+            logisticsPreferences: nextLogistics,
+            updatedAt: new Date(),
+          })
+          .where(eq(user.id, me.id));
+      }
+
+      const existingLocs = await db
+        .select({ label: userLocations.label, displayArea: userLocations.displayArea, isDefault: userLocations.isDefault })
+        .from(userLocations)
+        .where(eq(userLocations.userId, me.id));
+      const locKeys = new Set(
+        existingLocs.map((l) => `${l.label.toLowerCase()}::${l.displayArea.toLowerCase()}`)
+      );
+      let hasDefaultLoc = existingLocs.some((l) => l.isDefault);
+
+      for (const loc of body.locations) {
+        const key = `${loc.label.trim().toLowerCase()}::${loc.displayArea.trim().toLowerCase()}`;
+        if (locKeys.has(key)) continue;
+        locKeys.add(key);
+        const makeDefault = Boolean(loc.isDefault && !hasDefaultLoc);
+        if (makeDefault) hasDefaultLoc = true;
+        await db.insert(userLocations).values({
+          userId: me.id,
+          label: loc.label.trim(),
+          lat: loc.lat,
+          lng: loc.lng,
+          displayArea: loc.displayArea.trim(),
+          isDefault: makeDefault,
+        });
+        importedLocations++;
+      }
+
+      const existingProjects = await db
+        .select({ name: projects.name })
+        .from(projects)
+        .where(eq(projects.ownerId, me.id));
+      const projNames = new Set(existingProjects.map((p) => p.name.trim().toLowerCase()));
+
+      for (const proj of body.projects) {
+        const normName = proj.name.trim().toLowerCase();
+        if (projNames.has(normName)) continue;
+        projNames.add(normName);
+        const [insertedProj] = await db
+          .insert(projects)
+          .values({
+            ownerId: me.id,
+            name: proj.name.trim(),
+            description: proj.description.trim(),
+            visibility: proj.visibility,
+          })
+          .returning();
+        await db
+          .insert(projectMembers)
+          .values({
+            projectId: insertedProj.id,
+            userId: me.id,
+            role: 'owner',
+          })
+          .onConflictDoNothing();
+        importedProjects++;
+      }
+
+      const existingItems = await db
+        .select({
+          intent: items.intent,
+          name: items.name,
+          category: items.category,
+        })
+        .from(items)
+        .where(eq(items.ownerId, me.id));
+      const itemKeys = new Set(
+        existingItems.map(
+          (i) => `${i.intent}::${i.name.trim().toLowerCase()}::${i.category.trim().toLowerCase()}`
+        )
+      );
+
+      for (const rawItem of body.items) {
+        if (rawItem.status === 'archived' || rawItem.status === 'traded') {
+          skippedItems++;
+          continue;
+        }
+        const key = `${rawItem.intent}::${rawItem.name.trim().toLowerCase()}::${rawItem.category.trim().toLowerCase()}`;
+        if (itemKeys.has(key)) {
+          skippedItems++;
+          continue;
+        }
+        itemKeys.add(key);
+
+        await createItemWithReturnWants(ports, me.id, {
+          intent: rawItem.intent,
+          itemKind: rawItem.itemKind,
+          flexibility: rawItem.flexibility,
+          condition: rawItem.condition,
+          category: rawItem.category,
+          name: rawItem.name,
+          description: rawItem.description,
+          imageUrls: [],
+          specifications: rawItem.specifications,
+          estimatedValueTier: rawItem.estimatedValueTier,
+          displayArea: rawItem.displayArea ?? null,
+          deliveryMethods:
+            rawItem.deliveryMethods && rawItem.deliveryMethods.length > 0
+              ? rawItem.deliveryMethods
+              : ['public_meetup'],
+          desiredCategories: rawItem.desiredCategories,
+          desiredSummary: rawItem.desiredSummary ?? null,
+          returnWants: [],
+        });
+        importedItems++;
+      }
+
+      return c.json({
+        ok: true,
+        importedLocations,
+        importedProjects,
+        importedItems,
+        skippedItems,
+      });
     })
 
     // -------------------------------------------------------------------------

@@ -154,6 +154,7 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
     queryKey: ['trade-messages', activeTradeId],
     queryFn: () => api.getTradeMessages(activeTradeId),
     enabled: Boolean(user && activeTradeId),
+    refetchInterval: user && activeTradeId && !wsConnected ? 4000 : false,
   });
 
   useEffect(() => {

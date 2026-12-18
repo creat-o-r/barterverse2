@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowRight,
   Camera,
+  ExternalLink,
   Filter,
   Gift,
   Globe,
@@ -12,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Wrench,
   Zap,
@@ -27,7 +29,13 @@ import {
   type ItemKind,
 } from '../../core/domain/types';
 import { TrustBadge } from '../components/TrustBadge';
-import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '../lib/api';
+import {
+  api,
+  type ItemDTO,
+  type ItemsFilterParams,
+  type RemoteItemDTO,
+  type UserProfileDTO,
+} from '../lib/api';
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
@@ -98,6 +106,7 @@ export function DiscoverView({
 }: DiscoverViewProps) {
   const [searchInput, setSearchInput] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [includeFederated, setIncludeFederated] = useState(false);
   const [filters, setFilters] = useState<ItemsFilterParams>({
     q: '',
     intent: '',
@@ -132,6 +141,29 @@ export function DiscoverView({
     queryFn: () => api.listItems({ ownerId: user!.id, limit: 50 }),
     enabled: Boolean(isMyListings && user?.id),
   });
+
+  const remoteQuery = useQuery({
+    queryKey: [
+      'remote-items',
+      {
+        q: effectiveFilters.q,
+        intent: effectiveFilters.intent,
+        category: effectiveFilters.category,
+        itemKind: effectiveFilters.itemKind,
+      },
+    ],
+    queryFn: () =>
+      api.listRemoteItems({
+        q: effectiveFilters.q,
+        intent: effectiveFilters.intent,
+        category: effectiveFilters.category,
+        itemKind: effectiveFilters.itemKind,
+        limit: 12,
+      }),
+    enabled: includeFederated && !isMyListings,
+  });
+
+  const remoteItems: RemoteItemDTO[] = remoteQuery.data?.items ?? [];
 
   function applySearch(e: React.FormEvent) {
     e.preventDefault();
@@ -511,6 +543,20 @@ export function DiscoverView({
                 My Items
               </button>
             ) : null}
+            <button
+              type="button"
+              data-testid="toggle-federated-network"
+              aria-pressed={includeFederated}
+              onClick={() => setIncludeFederated((v) => !v)}
+              className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                includeFederated
+                  ? 'bg-[var(--accent-indigo)] text-white'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Include federated network</span>
+            </button>
           </div>
         )}
 
@@ -1045,6 +1091,136 @@ export function DiscoverView({
               Next
             </button>
           </div>
+        </div>
+      ) : null}
+
+      {/* Federated Network Listings */}
+      {includeFederated && !isMyListings ? (
+        <div className="space-y-3 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+              <Globe className="w-4 h-4 text-[var(--accent-indigo)]" />
+              <span>Federated Network Listings ({remoteQuery.data?.total ?? remoteItems.length})</span>
+            </h2>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Synced from active barterverse/0.1 peer nodes
+            </span>
+          </div>
+
+          {remoteQuery.isLoading ? (
+            <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
+              Loading federated peer listings…
+            </div>
+          ) : remoteItems.length === 0 ? (
+            <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
+              No synced peer listings yet. Add and sync an active peer in Open Lab → Network.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {remoteItems.map((remote) => {
+                const badge = intentBadge(remote.intent);
+                const BadgeIcon = badge.Icon;
+                let originHost = remote.originNode;
+                try {
+                  originHost = new URL(remote.originNode).host;
+                } catch {
+                  // Keep string fallback
+                }
+                return (
+                  <article
+                    key={remote.id}
+                    data-testid="federated-item-card"
+                    className="bv-card overflow-hidden flex flex-col justify-between"
+                  >
+                    <div>
+                      {remote.imageUrls[0] ? (
+                        <div className="aspect-[16/9] w-full overflow-hidden bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
+                          <img
+                            src={remote.imageUrls[0]}
+                            alt={remote.name}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                        </div>
+                      ) : null}
+                      <div className="p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                              style={{ backgroundColor: badge.bg, color: badge.fg }}
+                            >
+                              <BadgeIcon className="w-3 h-3" />
+                              {badge.label}
+                            </span>
+                            <span className="rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-indigo)]">
+                              Federated · {originHost}
+                            </span>
+                            {remote.signatureVerified ? (
+                              <span
+                                title="Ed25519 signature verified"
+                                className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-emerald-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-emerald)]"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                Verified
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                            {remote.category}
+                          </span>
+                        </div>
+
+                        <h3 className="text-base font-bold text-[var(--text-primary)] line-clamp-1">
+                          {remote.name}
+                        </h3>
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                          {remote.description}
+                        </p>
+                        {remote.desiredSummary ? (
+                          <p className="text-[11px] rounded-lg px-2.5 py-1.5 bg-[var(--bg-subtle)] text-[var(--text-secondary)] line-clamp-1">
+                            <strong className="text-[var(--text-primary)]">Takes in return:</strong>{' '}
+                            {remote.desiredSummary}
+                          </p>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                          {remote.displayArea ? (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3 h-3" />
+                              {remote.displayArea}
+                            </span>
+                          ) : null}
+                          <span>· {remote.condition.replace('_', ' ')}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {remote.ownerHandle}
+                        </span>
+                        <TrustBadge
+                          tradesCompleted={remote.ownerTradesCompleted}
+                          ratingAvg={remote.ownerRatingAvg}
+                          compact
+                        />
+                      </div>
+                      <a
+                        href={remote.canonicalUri}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open on origin node</span>
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : null}
     </section>
