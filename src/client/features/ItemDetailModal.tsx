@@ -1263,16 +1263,18 @@ export function ItemDetailModal({
                       <select
                         id="detail-edit-status"
                         value={editStatus}
-                        disabled={item.status === 'pending' || item.status === 'traded'}
+                        disabled={currentItem.status === 'pending' || currentItem.status === 'traded'}
                         onChange={(e) => setEditStatus(e.target.value as ItemStatus)}
                         className="bv-select text-xs"
                       >
                         <option value="available">available</option>
                         <option value="archived">archived</option>
-                        {item.status === 'pending' ? (
+                        {currentItem.status === 'pending' ? (
                           <option value="pending">pending (in trade)</option>
                         ) : null}
-                        {item.status === 'traded' ? <option value="traded">traded</option> : null}
+                        {currentItem.status === 'traded' ? (
+                          <option value="traded">traded</option>
+                        ) : null}
                       </select>
                     </div>
                     <div>
@@ -1689,7 +1691,7 @@ export function ItemDetailModal({
                   <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
                     Pickup &amp; Exchange Logistics
                   </h2>
-                  {isOwn && !editing && item.itemKind !== 'digital' ? (
+                  {isOwn && !editing && currentItem.itemKind !== 'digital' ? (
                     <button
                       type="button"
                       data-testid="item-detail-change-locations"
@@ -1700,14 +1702,14 @@ export function ItemDetailModal({
                     </button>
                   ) : null}
                 </div>
-                {item.itemKind === 'digital' ? (
+                {currentItem.itemKind === 'digital' ? (
                   <p className="text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
                     <Globe className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
                     <span>Remote / Digital delivery</span>
                   </p>
                 ) : (
                   (() => {
-                    const displayLocs = itemToEditLocations(item);
+                    const displayLocs = itemToEditLocations(currentItem);
                     if (displayLocs.length === 0) {
                       return (
                         <p className="text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
@@ -2160,10 +2162,10 @@ export function ItemDetailModal({
                         data-testid="item-detail-filter-trader"
                         onClick={() =>
                           onFilterByTrader({
-                            id: item.ownerId,
-                            name: item.ownerName,
-                            ratingAvg: item.ownerRatingAvg,
-                            tradesCompleted: item.ownerTradesCompleted,
+                            id: currentItem.ownerId,
+                            name: currentItem.ownerName,
+                            ratingAvg: currentItem.ownerRatingAvg,
+                            tradesCompleted: currentItem.ownerTradesCompleted,
                           })
                         }
                         className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"

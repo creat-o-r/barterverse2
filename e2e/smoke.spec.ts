@@ -988,6 +988,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.locator('main article', { hasText: 'Alice Chen' }).first()).toBeVisible();
 
     // Filter from inside Item Detail modal -> View trader listings
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCard).toBeVisible();
     await benCard.getByRole('button', { name: 'Details' }).click();

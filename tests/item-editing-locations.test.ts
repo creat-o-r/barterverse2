@@ -359,6 +359,8 @@ describe('Listing Editing & Multi-Location Support', () => {
       ownerPreferences: DEFAULT_USER_PREFERENCES,
       ownerLogistics: { ...DEFAULT_LOGISTICS_PREFERENCES, locationSensitive: true, maxDistanceKm: 5 },
       intent: 'want',
+      listingScope: 'specific',
+      parentItemId: null,
       itemKind: 'physical',
       flexibility: 'category',
       condition: 'not_applicable',
