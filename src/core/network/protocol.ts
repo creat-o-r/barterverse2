@@ -45,75 +45,75 @@ export interface GrowthRoleDefinition {
 export const GROWTH_ROLE_CATALOG: readonly GrowthRoleDefinition[] = [
   {
     key: 'pool_captain',
-    title: 'Atomic Swap Pool Captain',
-    loopLabel: 'Niche Pool Liquidity',
+    title: 'Pool Organizer',
+    loopLabel: 'Shared Pools',
     summary:
-      'Own a focused Shared Project swap pool (e.g., Indie Skill-Swap, Audio Gear, Camera Lenses) and keep both offers and linked return-wants balanced so matches trigger daily.',
+      'Start and look after a shared project pool around one topic (such as camera gear, music equipment, or web skills) so members have enough listings to find matches.',
     suggestedAction:
-      'Create or adopt a Shared Project pool, seed 5+ crisp listings with return-wants, and invite fellow niche enthusiasts.',
-    targetMetric: '15+ listings & 5 matches in pool',
+      'Create or pick a shared project pool, add a few clear offers with what you want in return, and invite others interested in that topic.',
+    targetMetric: '15+ listings & 5 swaps in a pool',
     shareTemplate:
-      'I am hosting a pure-barter Swap Pool on BarterVerse! Drop one skill or gear item you can offer and what you want in return — AI finds direct swaps and 3-way loops with zero cash.',
+      'I set up a shared swap pool on BarterVerse. Post something you can offer and what you would take in return to find direct or 3-way trades without cash.',
   },
   {
     key: 'cycle_scout',
-    title: 'Missing-Link 3-Way Cycle Scout',
-    loopLabel: '3-Way Cycle Recruitment',
+    title: '3-Way Match Helper',
+    loopLabel: '3-Way Swaps',
     summary:
-      'Spot near-complete 2-hop chains (A -> B -> ?) and recruit the missing third trader from niche Discords, forums, or local chats to close the 3-way barter loop.',
+      'Look for 2-person trade chains that just need one more item or skill to complete a 3-way swap, and help invite someone who fits.',
     suggestedAction:
-      'Check Matches & 3-Way Swaps for 2-hop chains and post a targeted "1 trader away from closing this swap" callout.',
-    targetMetric: '3+ closed 3-way barter loops',
+      'Check Matches & 3-Way Swaps for open chains and share a short note in a relevant group asking if anyone has the missing item.',
+    targetMetric: 'Help complete 3 three-way swaps',
     shareTemplate:
-      'We are 1 trader away from closing a 3-way zero-cash swap on BarterVerse! Have the missing item or skill and want what is in our loop? Hop in to complete the triangle.',
+      'We have two sides of a 3-way trade lined up on BarterVerse and just need one more person to complete it. Take a look if you have what we are looking for.',
   },
   {
     key: 'gift_catalyst',
-    title: 'Gift-It-Forward Catalyst',
-    loopLabel: 'Gift-It-Forward Trojan Horse',
+    title: 'Gift Host',
+    loopLabel: 'Gift It Forward',
     summary:
-      'Seed high-appeal free gifts (spare gear, templates, 30-min critiques, books) that earn instant high-priority matches and nudge recipients to list one item back.',
+      'Post useful free items or small favors to help newcomers get started, and encourage recipients to list something spare of their own when they can.',
     suggestedAction:
-      'List 2-3 useful Gift It Forward items in an active pool and prompt each claimant to drop a 1-sentence Quick-List listing.',
-    targetMetric: '10+ gifts claimed -> follow-on listings',
+      'List 2 or 3 helpful Gift It Forward items in a shared pool and remind recipients they can add an item in one sentence with Quick-List.',
+    targetMetric: '10 gifts shared with the community',
     shareTemplate:
-      'Free Gift-It-Forward drop on BarterVerse (zero cash, pure community trust). Claim what helps you, and pass along one unused item or skill via 1-sentence Quick-List!',
+      'Sharing a few free Gift It Forward items on BarterVerse. Feel free to claim one if you can use it, and list something spare of your own if you want to pass it on.',
   },
   {
     key: 'story_chronicler',
-    title: 'Trade-Up & Loop Storyteller',
-    loopLabel: 'Zero-Cash Trade-Up Content',
+    title: 'Swap Story Writer',
+    loopLabel: 'Completed Swaps',
     summary:
-      'Document real multi-hop trade-up journeys and 3-way swaps into crisp threads, short clips, and recap cards that turn spectators into listers.',
+      'Share short, honest recaps of completed trades and 3-way swaps so people can see how non-cash trading works in practice.',
     suggestedAction:
-      'Pick a starting item in a Shared Pool, track each pure-barter hop, and share the chain recap publicly.',
-    targetMetric: '3+ published swap/loop stories',
+      'Follow up on a completed trade (with everyone’s permission) and post a brief recap with a link to the pool.',
+    targetMetric: '3 completed swap recaps shared',
     shareTemplate:
-      'Zero-cash trade-up diary: tracking how far one spare item travels through BarterVerse 2-way and 3-way AI swap loops. Join the pool to become our next hop!',
+      'Here is how a recent multi-person trade came together on BarterVerse without any cash changing hands. Feel free to browse the pool or add what you have.',
   },
   {
     key: 'campus_host',
-    title: '48-Hour Swap Sprint Host',
-    loopLabel: 'Hyper-Local Swap Sprint',
+    title: 'Local Swap Host',
+    loopLabel: 'Local Meetups',
     summary:
-      'Run a time-boxed weekend or campus Swap Sprint where neighbors, makers, or students batch-list items Friday and confirm local handoffs Sunday.',
+      'Organize a weekend swap for a neighborhood, campus, makerspace, or club where members list items ahead of time and meet locally to exchange.',
     suggestedAction:
-      'Pick a 48-hour window and neighborhood/campus, coordinate Quick-List onboarding, and host a safe public meetup spot.',
-    targetMetric: '20+ traders in a 48h sprint',
+      'Pick a weekend and a public meetup spot, ask participants to list items by Friday, and review matches together on Saturday.',
+    targetMetric: '20 neighbors or members participating',
     shareTemplate:
-      '48-Hour Local Swap Sprint this weekend! Drop 3 items or skills into BarterVerse Quick-List by Friday night, let AI map direct and 3-way matches Saturday, and swap locally Sunday.',
+      'Organizing a local swap this weekend on BarterVerse. List a few items or skills by Friday so we can match trades on Saturday and hand off in person on Sunday.',
   },
   {
     key: 'community_ambassador',
-    title: 'Community & Peer Node Connector',
-    loopLabel: 'Federated Community Bridge',
+    title: 'Community Connector',
+    loopLabel: 'Partner Groups',
     summary:
-      'Bridge external hobby clubs, maker spaces, Buy Nothing groups, or federated BarterVerse peer nodes so listings and cycles span multiple communities.',
+      'Connect hobby clubs, repair cafes, neighborhood groups, or other BarterVerse community hubs so members have more people to trade with.',
     suggestedAction:
-      'Introduce 2 community organizers to Shared Pools or propose a verified HTTPS peer node in the Network tab.',
-    targetMetric: '2+ partner communities or active peers',
+      'Introduce a local group organizer to Shared Pools, or connect another community hub in the Network tab.',
+    targetMetric: '2 partner groups or connected hubs',
     shareTemplate:
-      'Our community is running open, portable swaps on BarterVerse (barterverse/0.1). Bring your club or neighborhood pool and keep full data portability.',
+      'Our group is using BarterVerse to organize member trades and shared pools while keeping everyone’s data exportable. Happy to connect our communities if yours wants to join.',
   },
 ] as const;
 

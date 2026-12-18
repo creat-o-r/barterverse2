@@ -19,10 +19,10 @@ npm run verify   # typecheck, Vitest unit/integration suite, Vite build, Playwri
 
 ## Subtle Collaborative Design, Testing & Development
 
-Main bartering flows stay uncluttered by default. Optional collaboration tools live in the quiet **Open Lab & Network** footer (`Co-Design`, `Growth & Roles`, `Test Lab`, `Network`):
+Main bartering flows stay uncluttered by default. Optional collaboration tools live in the quiet **Open Lab & Network** footer (`Co-Design`, `Roles`, `Test Lab`, `Network`):
 
 - **Co-Design & Dev**: Propose and upvote concise design RFCs or dev ideas, or draft them directly to GitHub.
-- **Growth & Roles**: Coordinate viral swap pools, 3-way cycle recruitment, gift-it-forward drops, and Swap Sprints by claiming modular contributor roles and proposing growth campaigns.
+- **Roles (Community Roles)**: Coordinate shared swap pools, 3-way match help, Gift It Forward drops, and local swap meetups by claiming community roles and suggesting outreach ideas.
 - **Test Lab**: Run a Golden Benchmark sanity check, toggle **Optional QA Mode** (adds subtle strategy tags and `"Suggest test"` actions inside Matches), and submit collaborative test cases.
 - **Network**: Inspect this node's open manifest, propose peer nodes, and export your own account data as portable JSON.
 

@@ -234,8 +234,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await dialog.getByRole('button', { name: 'Share Proposal' }).click();
     await expect(dialog.getByText(uniqueProposal)).toBeVisible();
 
-    // Growth & Roles tab: verify flywheel pulse, seeded claims, claiming/completing/releasing a role, and growth campaigns
-    await dialog.getByRole('tab', { name: 'Growth & Roles' }).click();
+    // Community Roles tab: verify summary strip, seeded claims, claiming/completing/releasing a role, and outreach ideas
+    await dialog.getByRole('tab', { name: 'Community Roles' }).click();
     await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
     await expect(dialog.getByTestId('growth-role-card-pool_captain')).toContainText(
       'Bay Area Camera & Studio Pool'
@@ -245,24 +245,24 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(giftCard).toBeVisible();
     await giftCard.getByRole('button', { name: 'Claim Role' }).click();
     const roleFocus = `Mission Gift-It-Forward ${Date.now()}`;
-    await giftCard.getByLabel(/Focus niche \/ community/i).fill(roleFocus);
-    await giftCard.getByRole('button', { name: 'Confirm Role Claim' }).click();
+    await giftCard.getByLabel(/Group, topic, or neighborhood/i).fill(roleFocus);
+    await giftCard.getByRole('button', { name: 'Confirm Claim' }).click();
     await expect(giftCard.getByText(roleFocus)).toBeVisible();
 
-    await giftCard.getByRole('button', { name: 'Mark Milestone Done' }).click();
+    await giftCard.getByRole('button', { name: 'Mark Done' }).click();
     await expect(giftCard.getByText('completed', { exact: true })).toBeVisible();
     await giftCard.getByRole('button', { name: 'Leave Role' }).click();
     await expect(giftCard.getByText(roleFocus)).toHaveCount(0);
 
-    const campaignTitle = `Indie Skill Swap Sprint ${Date.now()}`;
-    await dialog.getByRole('button', { name: 'Propose Growth Campaign' }).click();
-    await dialog.getByLabel(/Campaign \/ Sprint Title/i).fill(campaignTitle);
+    const campaignTitle = `Indie Skill Swap Weekend ${Date.now()}`;
+    await dialog.getByRole('button', { name: 'Suggest Outreach Idea' }).click();
+    await dialog.getByLabel(/Title \*/i).fill(campaignTitle);
     await dialog
-      .getByLabel(/Playbook & Target Community/i)
-      .fill('Onboard 15 indie builders into a zero-cash skill-swap pool over 48 hours.');
-    await dialog.getByRole('button', { name: 'Share Campaign' }).click();
+      .getByLabel(/Details & group/i)
+      .fill('Invite 15 indie builders into a shared skill-swap pool over the weekend.');
+    await dialog.getByRole('button', { name: 'Share Idea' }).click();
     await expect(
-      dialog.getByRole('tabpanel', { name: 'Growth & Roles' }).getByText(campaignTitle)
+      dialog.getByRole('tabpanel', { name: 'Community Roles' }).getByText(campaignTitle)
     ).toBeVisible();
 
     const dialogText = await dialog.innerText();
@@ -283,9 +283,9 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
     await expect(page.getByRole('button', { name: 'QA on' })).toBeVisible();
 
-    // Footer Growth & Roles button opens directly onto the Growth & Roles tab
-    await page.getByRole('button', { name: 'Growth & Roles' }).click();
-    await expect(dialog.getByRole('tab', { name: 'Growth & Roles' })).toHaveAttribute(
+    // Footer Roles button opens directly onto the Community Roles tab
+    await page.getByRole('button', { name: 'Roles', exact: true }).click();
+    await expect(dialog.getByRole('tab', { name: 'Community Roles' })).toHaveAttribute(
       'aria-selected',
       'true'
     );
