@@ -10,6 +10,7 @@ import {
   FlaskConical,
   Gift,
   Lightbulb,
+  MapPin,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -32,6 +33,7 @@ import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import { runClientDeepRerank } from '../lib/byo-ai/reranker';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { TestCaseDraft } from './OpenCollabModal';
+import type { ProfileSection } from './ProfileModal';
 
 interface MatchesViewProps {
   user: UserProfileDTO | null;
@@ -40,6 +42,7 @@ interface MatchesViewProps {
   qaMode?: boolean;
   onSuggestTestCase?: (draft: TestCaseDraft) => void;
   onOpenConnectAi: () => void;
+  onOpenProfile?: (section?: ProfileSection) => void;
   onRequireAuth: () => void;
   onOpenCreateItem?: () => void;
   onOpenQuickList?: () => void;
@@ -139,6 +142,7 @@ export function MatchesView({
   qaMode = false,
   onSuggestTestCase,
   onOpenConnectAi,
+  onOpenProfile,
   onRequireAuth,
   onOpenCreateItem,
   onOpenQuickList,
@@ -422,6 +426,8 @@ export function MatchesView({
   }
 
   const advancedVisible = showAdvanced || qaMode;
+  const defaultLocation = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
+  const maxDistanceKm = user?.logisticsPreferences?.maxDistanceKm ?? 25;
 
   return (
     <section className="space-y-5">
@@ -438,6 +444,23 @@ export function MatchesView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {user && onOpenProfile ? (
+              <button
+                type="button"
+                data-testid="matches-preferences-button"
+                onClick={() => onOpenProfile(defaultLocation ? 'profile' : 'locations')}
+                title="Adjust matching score threshold, max distance & saved locations"
+                className="bv-btn bv-btn-secondary text-xs max-w-full"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {defaultLocation
+                    ? `${defaultLocation.displayArea} · ${maxDistanceKm} km`
+                    : 'Preferences & Location'}
+                </span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               disabled={deepMatching || !queryItem || visibleMatches.length === 0}

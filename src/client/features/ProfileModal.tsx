@@ -1,16 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   BellOff,
   BellRing,
   CheckCircle2,
+  Compass,
   Download,
+  Loader2,
+  LocateFixed,
   MapPin,
   Plus,
+  Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
+  Star,
   Trash2,
 } from 'lucide-react';
 import {
@@ -29,11 +35,25 @@ import {
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
 import { api, type UserProfileDTO } from '../lib/api';
+import {
+  findNearestCuratedPlace,
+  formatApproxCoords,
+  isValidLatLng,
+  LOCATION_LABEL_PRESETS,
+  mergePlaceSuggestions,
+  parseCoordinateInput,
+  roundPrivacyCoords,
+  searchCuratedPlaces,
+  type PlaceSuggestion,
+} from '../lib/locations';
+
+export type ProfileSection = 'profile' | 'locations' | 'notifications';
 
 interface ProfileModalProps {
   open: boolean;
   onClose: () => void;
   user: UserProfileDTO | null;
+  initialSection?: ProfileSection;
   onUserUpdated: () => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
   pushState?: {
@@ -60,12 +80,17 @@ export function ProfileModal({
   open,
   onClose,
   user,
+  initialSection = 'profile',
   onUserUpdated,
   onNotify,
   pushState,
   pwaState,
 }: ProfileModalProps) {
   const qc = useQueryClient();
+  const profileSectionRef = useRef<HTMLDivElement>(null);
+  const locationsSectionRef = useRef<HTMLDivElement>(null);
+  const notificationsSectionRef = useRef<HTMLDivElement>(null);
+
   const [name, setName] = useState('');
   const [bio, setBio] = useState('');
   const [privacy, setPrivacy] = useState<UserPrivacy>('public');
@@ -85,8 +110,16 @@ export function ProfileModal({
   // Add location form
   const [locLabel, setLocLabel] = useState('');
   const [locArea, setLocArea] = useState('');
-  const [locLat, setLocLat] = useState('37.7749');
-  const [locLng, setLocLng] = useState('-122.4194');
+  const [locLat, setLocLat] = useState('');
+  const [locLng, setLocLng] = useState('');
+  const [locMakeDefault, setLocMakeDefault] = useState(false);
+  const [locQuery, setLocQuery] = useState('');
+  const [remoteSuggestions, setRemoteSuggestions] = useState<PlaceSuggestion[]>([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [locStatusMsg, setLocStatusMsg] = useState('');
+  const [locError, setLocError] = useState('');
+  const [savingLocation, setSavingLocation] = useState(false);
 
   useEffect(() => {
     if (!user || !open) return;
@@ -105,7 +138,64 @@ export function ProfileModal({
       ...DEFAULT_NOTIFICATION_PREFERENCES,
       ...(user.preferences.notifications ?? {}),
     });
+    setLocMakeDefault((user.locations?.length ?? 0) === 0);
+    setLocError('');
+    setLocStatusMsg('');
   }, [user, open]);
+
+  useEffect(() => {
+    if (!open || initialSection === 'profile') return;
+    const raf = requestAnimationFrame(() => {
+      const target =
+        initialSection === 'locations'
+          ? locationsSectionRef.current
+          : notificationsSectionRef.current;
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, initialSection]);
+
+  useEffect(() => {
+    if (!open) return;
+    const q = locQuery.trim();
+    if (q.length < 3 || parseCoordinateInput(q)) {
+      setRemoteSuggestions([]);
+      setSearchingPlaces(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPlaces(true);
+    const timer = setTimeout(() => {
+      void api
+        .searchPlaces(q)
+        .then((res) => {
+          if (cancelled) return;
+          setRemoteSuggestions(
+            (res.results ?? []).map((r) => ({
+              ...r,
+              source: 'geocoder' as const,
+            }))
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteSuggestions([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingPlaces(false);
+        });
+    }, 280);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [locQuery, open]);
+
+  const parsedQueryCoords = useMemo(() => parseCoordinateInput(locQuery), [locQuery]);
+  const placeSuggestions = useMemo(() => {
+    if (!locQuery.trim() || parsedQueryCoords) return [];
+    const curated = searchCuratedPlaces(locQuery);
+    return mergePlaceSuggestions(curated, remoteSuggestions);
+  }, [locQuery, parsedQueryCoords, remoteSuggestions]);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -201,29 +291,171 @@ export function ProfileModal({
     }
   }
 
+  async function handleUseMyLocation() {
+    if (locatingGps) return;
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setLocError('Browser location is not available. Search your city or expand exact coordinates below.');
+      return;
+    }
+    setLocatingGps(true);
+    setLocError('');
+    setLocStatusMsg('Getting approximate neighborhood location…');
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const rounded = roundPrivacyCoords(pos.coords.latitude, pos.coords.longitude, 2);
+        setLocLat(String(rounded.lat));
+        setLocLng(String(rounded.lng));
+        void api
+          .reverseGeocode(rounded.lat, rounded.lng)
+          .then((res) => {
+            if (res.displayArea && res.displayArea !== 'My Neighborhood') {
+              setLocArea(res.displayArea);
+              setLocStatusMsg(`Located ${res.displayArea} (rounded to ${formatApproxCoords(rounded.lat, rounded.lng)})`);
+              return;
+            }
+            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
+            const fallbackArea = nearest?.displayArea ?? res.displayArea ?? 'My Neighborhood';
+            setLocArea(fallbackArea);
+            setLocStatusMsg(`Located ${fallbackArea} (rounded to ${formatApproxCoords(rounded.lat, rounded.lng)})`);
+          })
+          .catch(() => {
+            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
+            const fallbackArea = nearest?.displayArea ?? 'My Neighborhood';
+            setLocArea(fallbackArea);
+            setLocStatusMsg(`Located ${fallbackArea} (${formatApproxCoords(rounded.lat, rounded.lng)})`);
+          })
+          .finally(() => {
+            setLocatingGps(false);
+          });
+      },
+      (geoErr) => {
+        setLocatingGps(false);
+        setLocStatusMsg('');
+        setLocError(
+          geoErr.code === geoErr.PERMISSION_DENIED
+            ? 'Location permission was declined. Search your city/neighborhood instead.'
+            : 'Could not determine current location. Search your city/neighborhood instead.'
+        );
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 120_000 }
+    );
+  }
+
+  function handleSelectPlace(place: PlaceSuggestion) {
+    setLocArea(place.displayArea);
+    setLocLat(String(place.lat));
+    setLocLng(String(place.lng));
+    setLocQuery('');
+    setRemoteSuggestions([]);
+    setLocError('');
+    setLocStatusMsg(
+      `Selected ${place.displayArea} (${formatApproxCoords(place.lat, place.lng)})`
+    );
+    if (!locLabel.trim()) {
+      setLocLabel('Home');
+    }
+  }
+
+  async function handleUsePastedCoords() {
+    if (!parsedQueryCoords) return;
+    const { lat, lng } = parsedQueryCoords;
+    setLocLat(String(lat));
+    setLocLng(String(lng));
+    setLocQuery('');
+    setLocError('');
+    setLocStatusMsg(`Coordinates set to ${formatApproxCoords(lat, lng)}`);
+    if (!locArea.trim()) {
+      try {
+        const res = await api.reverseGeocode(lat, lng);
+        const nearest = findNearestCuratedPlace(lat, lng);
+        const area =
+          res.displayArea && res.displayArea !== 'My Neighborhood'
+            ? res.displayArea
+            : nearest?.displayArea ?? res.displayArea;
+        if (area) setLocArea(area);
+      } catch {
+        const nearest = findNearestCuratedPlace(lat, lng);
+        if (nearest) setLocArea(nearest.displayArea);
+      }
+    }
+  }
+
+  async function handleSetDefaultLocation(locId: string) {
+    try {
+      await api.updateLocation(locId, { isDefault: true });
+      await qc.invalidateQueries({ queryKey: ['my-locations'] });
+      await onUserUpdated();
+      onNotify('success', 'Default location updated');
+    } catch (err) {
+      onNotify('error', 'Could not set default location', err instanceof Error ? err.message : undefined);
+    }
+  }
+
   async function handleAddLocation(e: React.FormEvent) {
     e.preventDefault();
-    if (!locLabel.trim() || !locArea.trim()) return;
+    setLocError('');
+    const label = locLabel.trim();
+    const displayArea = locArea.trim();
+    if (!label) {
+      setLocError('Give this location a short label (e.g. Home, Work, Studio).');
+      return;
+    }
+    if (!displayArea) {
+      setLocError('Enter or search a neighborhood / city name.');
+      return;
+    }
+    const lat = Number(locLat);
+    const lng = Number(locLng);
+    if (!locLat.trim() || !locLng.trim() || !isValidLatLng(lat, lng)) {
+      setLocError(
+        'Pick a city from Search, click "Use My Location", paste coordinates, or expand "Edit exact coordinates".'
+      );
+      return;
+    }
+    setSavingLocation(true);
     try {
+      const shouldDefault = locMakeDefault || (locationsQuery.data?.locations.length ?? 0) === 0;
       await api.createLocation({
-        label: locLabel.trim(),
-        displayArea: locArea.trim(),
-        lat: Number(locLat),
-        lng: Number(locLng),
-        isDefault: (locationsQuery.data?.locations.length ?? 0) === 0,
+        label,
+        displayArea,
+        lat,
+        lng,
+        isDefault: shouldDefault,
       });
       setLocLabel('');
       setLocArea('');
+      setLocLat('');
+      setLocLng('');
+      setLocQuery('');
+      setLocMakeDefault(false);
+      setLocStatusMsg(`Saved "${label}" in ${displayArea}.`);
       await qc.invalidateQueries({ queryKey: ['my-locations'] });
       await onUserUpdated();
-      onNotify('success', 'Saved location added');
+      onNotify('success', 'Saved location added', displayArea);
     } catch (err) {
       onNotify('error', 'Could not add location', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingLocation(false);
     }
   }
 
   const locations = locationsQuery.data?.locations ?? user.locations ?? [];
   const blocks = blocksQuery.data?.blocks ?? [];
+  const parsedFormLat = Number(locLat);
+  const parsedFormLng = Number(locLng);
+  const hasResolvedCoords =
+    Boolean(locLat.trim() && locLng.trim()) && isValidLatLng(parsedFormLat, parsedFormLng);
+
+  function jumpToSection(section: ProfileSection) {
+    const target =
+      section === 'profile'
+        ? profileSectionRef.current
+        : section === 'locations'
+          ? locationsSectionRef.current
+          : notificationsSectionRef.current;
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   return (
     <ModalDialog
@@ -234,7 +466,43 @@ export function ProfileModal({
       size="lg"
     >
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-subtle)] p-3.5">
+        {/* Quick section jump bar */}
+        <div
+          role="navigation"
+          aria-label="Profile sections"
+          data-testid="profile-section-nav"
+          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-1.5"
+        >
+          <button
+            type="button"
+            onClick={() => jumpToSection('profile')}
+            className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            <span>Profile &amp; Matching</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToSection('locations')}
+            className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
+          >
+            <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            <span>Locations ({locations.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToSection('notifications')}
+            className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
+          >
+            <Bell className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            <span>Alerts &amp; App</span>
+          </button>
+        </div>
+
+        <div
+          ref={profileSectionRef}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-subtle)] p-3.5"
+        >
           <div className="flex items-center gap-3">
             <TrustBadge tradesCompleted={user.tradesCompleted} ratingAvg={user.ratingAvg} />
             {user.emailVerified ? (
@@ -443,8 +711,317 @@ export function ProfileModal({
           </div>
         </form>
 
+        {/* Saved Locations */}
+        <div
+          ref={locationsSectionRef}
+          data-testid="profile-locations-section"
+          className="border-t border-[var(--border-default)] pt-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+              <MapPin className="w-4 h-4 text-[var(--brand-primary)]" />
+              Saved Locations ({locations.length})
+            </h2>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Pick a city, use GPS (neighborhood precision), or paste map coordinates
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            {locations.map((loc) => (
+              <div
+                key={loc.id}
+                data-testid={`saved-location-row-${loc.id}`}
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                  <strong>{loc.label}</strong>
+                  {loc.isDefault ? (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-soft-fg)]">
+                      <Star className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                      Default
+                    </span>
+                  ) : null}
+                  <span className="text-[var(--text-secondary)]">
+                    — {loc.displayArea} ({formatApproxCoords(loc.lat, loc.lng)})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {!loc.isDefault ? (
+                    <button
+                      type="button"
+                      data-testid={`location-set-default-${loc.id}`}
+                      onClick={() => void handleSetDefaultLocation(loc.id)}
+                      className="bv-btn bv-btn-secondary text-[11px] py-0.5 px-2"
+                    >
+                      Set default
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void api.deleteLocation(loc.id).then(async () => {
+                        await qc.invalidateQueries({ queryKey: ['my-locations'] });
+                        await onUserUpdated();
+                      })
+                    }
+                    className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
+                    aria-label={`Delete ${loc.label}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <form
+            onSubmit={handleAddLocation}
+            data-testid="add-location-form"
+            className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3 space-y-3"
+          >
+            {/* 1. Quick GPS + Place/Coord Lookup */}
+            <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+              <div className="flex-1 min-w-0 relative">
+                <label
+                  htmlFor="loc-place-search"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Find neighborhood / city or paste coordinates / Google Maps link
+                </label>
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="loc-place-search"
+                    type="text"
+                    value={locQuery}
+                    onChange={(e) => setLocQuery(e.target.value)}
+                    placeholder="Try 'Auckland', 'Brooklyn', or paste '40.7128, -74.0060'"
+                    data-testid="location-search-input"
+                    autoComplete="off"
+                    className="bv-input text-xs pl-8"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="location-geolocate-button"
+                disabled={locatingGps}
+                onClick={() => void handleUseMyLocation()}
+                className="bv-btn bv-btn-secondary text-xs py-2 px-3 shrink-0"
+              >
+                {locatingGps ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <LocateFixed className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                )}
+                <span>{locatingGps ? 'Locating…' : 'Use My Location'}</span>
+              </button>
+            </div>
+
+            {parsedQueryCoords ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--brand-primary)]/40 bg-[var(--brand-soft)]/35 px-3 py-2">
+                <span className="text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                  <Compass className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                  <span>
+                    Detected coordinates:{' '}
+                    <strong>{formatApproxCoords(parsedQueryCoords.lat, parsedQueryCoords.lng)}</strong>
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="location-use-pasted-coords"
+                  onClick={() => void handleUsePastedCoords()}
+                  className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                >
+                  Use coordinates
+                </button>
+              </div>
+            ) : null}
+
+            {!parsedQueryCoords && (placeSuggestions.length > 0 || searchingPlaces) ? (
+              <div
+                role="region"
+                aria-label="Matching places"
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] divide-y divide-[var(--border-default)] max-h-48 overflow-y-auto"
+              >
+                {searchingPlaces && placeSuggestions.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                    Searching places…
+                  </div>
+                ) : null}
+                {placeSuggestions.map((place, idx) => (
+                  <button
+                    key={`${place.displayArea}-${place.lat}-${place.lng}-${idx}`}
+                    type="button"
+                    data-testid={`location-suggestion-${idx}`}
+                    onClick={() => handleSelectPlace(place)}
+                    className="w-full text-left px-3 py-2 hover:bg-[var(--bg-subtle)] transition-colors flex items-center justify-between gap-2 cursor-pointer border-0 bg-transparent"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-[var(--text-primary)] truncate">
+                        {place.displayArea}
+                      </span>
+                      <span className="block text-[11px] text-[var(--text-muted)] truncate">
+                        {place.subtitle}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                      {formatApproxCoords(place.lat, place.lng)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Live feedback & selected coords pill */}
+            <div aria-live="polite" className="min-h-[1rem] space-y-1">
+              {hasResolvedCoords ? (
+                <div
+                  data-testid="location-selected-preview"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-emerald-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-emerald)]"
+                >
+                  <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                  <span>
+                    Coordinates ready: {formatApproxCoords(parsedFormLat, parsedFormLng)}
+                  </span>
+                </div>
+              ) : null}
+              {locStatusMsg ? (
+                <p className="text-[11px] text-[var(--text-secondary)] m-0">{locStatusMsg}</p>
+              ) : null}
+              {locError ? (
+                <p role="alert" className="text-[11px] font-medium text-[var(--accent-rose)] m-0">
+                  {locError}
+                </p>
+              ) : null}
+            </div>
+
+            {/* 2. Label presets + Display Area */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="loc-label"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)]"
+                >
+                  Label
+                </label>
+                <input
+                  id="loc-label"
+                  type="text"
+                  value={locLabel}
+                  onChange={(e) => setLocLabel(e.target.value)}
+                  placeholder="Home, Work, Studio..."
+                  data-testid="location-label-input"
+                  className="bv-input text-xs"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {LOCATION_LABEL_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`location-preset-${preset.toLowerCase()}`}
+                      onClick={() => setLocLabel(preset)}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border cursor-pointer transition-colors ${
+                        locLabel === preset
+                          ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="loc-area"
+                  className="block text-[11px] font-semibold text-[var(--text-secondary)]"
+                >
+                  Public Neighborhood / City Name
+                </label>
+                <input
+                  id="loc-area"
+                  type="text"
+                  value={locArea}
+                  onChange={(e) => setLocArea(e.target.value)}
+                  placeholder="Shown to nearby traders (e.g. Mission District)"
+                  data-testid="location-area-input"
+                  className="bv-input text-xs"
+                />
+                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={locMakeDefault}
+                    onChange={(e) => setLocMakeDefault(e.target.checked)}
+                  />
+                  <span>Set as default location</span>
+                </label>
+              </div>
+            </div>
+
+            {/* 3. Secondary raw coordinates collapsed via <details> */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <details
+                data-testid="location-manual-coords"
+                className="text-xs text-[var(--text-secondary)]"
+              >
+                <summary className="cursor-pointer select-none font-medium text-[11px] hover:text-[var(--text-primary)]">
+                  Edit exact coordinates manually (optional)
+                </summary>
+                <div className="mt-2 grid grid-cols-2 gap-2 max-w-xs">
+                  <div>
+                    <label htmlFor="loc-lat" className="block text-[10px] font-semibold mb-0.5">
+                      Latitude
+                    </label>
+                    <input
+                      id="loc-lat"
+                      type="text"
+                      inputMode="decimal"
+                      value={locLat}
+                      onChange={(e) => setLocLat(e.target.value)}
+                      placeholder="37.7749"
+                      className="bv-input text-xs py-1"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="loc-lng" className="block text-[10px] font-semibold mb-0.5">
+                      Longitude
+                    </label>
+                    <input
+                      id="loc-lng"
+                      type="text"
+                      inputMode="decimal"
+                      value={locLng}
+                      onChange={(e) => setLocLng(e.target.value)}
+                      placeholder="-122.4194"
+                      className="bv-input text-xs py-1"
+                    />
+                  </div>
+                </div>
+              </details>
+
+              <button
+                type="submit"
+                disabled={savingLocation}
+                data-testid="location-save-button"
+                className="bv-btn bv-btn-primary text-xs py-1.5 px-3"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{savingLocation ? 'Saving…' : 'Save Location'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
         {/* Mobile App & Notifications */}
         <div
+          ref={notificationsSectionRef}
           data-testid="profile-notifications-section"
           className="border-t border-[var(--border-default)] pt-4 space-y-3"
         >
@@ -622,75 +1199,6 @@ export function ProfileModal({
               </div>
             ) : null}
           </div>
-        </div>
-
-        {/* Saved Locations */}
-        <div className="border-t border-[var(--border-default)] pt-4 space-y-3">
-          <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
-            <MapPin className="w-4 h-4 text-[var(--brand-primary)]" />
-            Saved Locations ({locations.length})
-          </h2>
-          <div className="space-y-1.5">
-            {locations.map((loc) => (
-              <div
-                key={loc.id}
-                className="rounded-lg border border-[var(--border-default)] px-3 py-2 text-xs flex items-center justify-between gap-2"
-              >
-                <span>
-                  <strong>{loc.label}</strong> — {loc.displayArea} ({loc.lat.toFixed(3)},{' '}
-                  {loc.lng.toFixed(3)})
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api.deleteLocation(loc.id).then(async () => {
-                      await qc.invalidateQueries({ queryKey: ['my-locations'] });
-                      await onUserUpdated();
-                    })
-                  }
-                  className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
-                  aria-label={`Delete ${loc.label}`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-          <form onSubmit={handleAddLocation} className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <input
-              type="text"
-              value={locLabel}
-              onChange={(e) => setLocLabel(e.target.value)}
-              placeholder="Label (Home)"
-              className="bv-input text-xs"
-            />
-            <input
-              type="text"
-              value={locArea}
-              onChange={(e) => setLocArea(e.target.value)}
-              placeholder="Neighborhood"
-              className="bv-input text-xs"
-            />
-            <input
-              type="number"
-              step="any"
-              value={locLat}
-              onChange={(e) => setLocLat(e.target.value)}
-              placeholder="Lat"
-              className="bv-input text-xs"
-            />
-            <input
-              type="number"
-              step="any"
-              value={locLng}
-              onChange={(e) => setLocLng(e.target.value)}
-              placeholder="Lng"
-              className="bv-input text-xs"
-            />
-            <button type="submit" className="bv-btn bv-btn-secondary text-xs">
-              <Plus className="w-3.5 h-3.5" /> Add
-            </button>
-          </form>
         </div>
 
         {/* Blocked Users */}

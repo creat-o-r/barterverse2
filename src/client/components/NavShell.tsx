@@ -9,11 +9,13 @@ import {
   FolderKanban,
   LogIn,
   LogOut,
+  MapPin,
   Menu,
   Monitor,
   Moon,
   Plus,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   UserCircle2,
@@ -24,6 +26,7 @@ import { AiStatusBadge } from './AiStatusBadge';
 import { NotificationBell } from './NotificationBell';
 import type { NotificationDTO } from '../../core/domain/types';
 import type { ListMode } from '../features/ListView';
+import type { ProfileSection } from '../features/ProfileModal';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { ThemePreference } from '../lib/theme';
@@ -49,7 +52,7 @@ interface NavShellProps {
   onStartQuickList: (prompt?: string) => void;
   onStartQuickListWithImages: (files: File[], prompt?: string) => void;
   onOpenConnectAi: () => void;
-  onOpenProfile: () => void;
+  onOpenProfile: (section?: ProfileSection) => void;
   pendingTradesCount: number;
   notifications: NotificationDTO[];
   unreadNotificationsCount: number;
@@ -466,6 +469,19 @@ export function NavShell({
                       })}
                     </div>
                   </div>
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hidePopoverSafe(navListRef.current as PopoverEl | null);
+                        onOpenProfile('profile');
+                      }}
+                      className="bv-btn bv-btn-secondary w-full justify-start text-xs px-2.5 py-2"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Profile, Preferences &amp; Locations</span>
+                    </button>
+                  ) : null}
                   {canInstallApp ? (
                     <button
                       type="button"
@@ -588,8 +604,19 @@ export function NavShell({
                     onNavigate={onNavigateNotification}
                     onEnablePush={onEnablePush}
                     onOpenIosGuide={onOpenIosGuide}
-                    onOpenSettings={onOpenProfile}
+                    onOpenSettings={() => onOpenProfile('notifications')}
                   />
+
+                  <button
+                    type="button"
+                    data-testid="nav-preferences-button"
+                    onClick={() => onOpenProfile('profile')}
+                    title="Profile, Matching Preferences & Locations"
+                    aria-label="Profile & Preferences"
+                    className="bv-btn bv-btn-ghost hidden sm:inline-flex p-2"
+                  >
+                    <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  </button>
 
                   <div className="relative inline-flex items-center">
                     <button
@@ -685,6 +712,32 @@ export function NavShell({
                           </div>
                         </div>
 
+                        {/* Primary Profile & Preferences shortcut */}
+                        <div className="space-y-1">
+                          <button
+                            type="button"
+                            data-testid="account-profile-button"
+                            onClick={() => {
+                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                              onOpenProfile('profile');
+                            }}
+                            className="w-full flex items-start gap-2.5 rounded-xl border border-[var(--brand-primary)]/30 bg-[var(--brand-soft)]/45 hover:bg-[var(--brand-soft)]/75 px-2.5 py-2 text-left transition-colors cursor-pointer"
+                          >
+                            <UserCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-xs font-bold text-[var(--text-primary)]">
+                                Profile &amp; Locations
+                              </span>
+                              <span className="block text-[10px] text-[var(--text-secondary)] truncate">
+                                <MapPin className="w-2.5 h-2.5 inline mr-0.5 -mt-0.5" aria-hidden="true" />
+                                {(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])
+                                  ? `${(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])?.displayArea} · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`
+                                  : `Set your location · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`}
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+
                         {/* 3-way Theme segmented control */}
                         <div className="space-y-1">
                           <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -716,18 +769,6 @@ export function NavShell({
 
                         {/* Account actions */}
                         <div className="space-y-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
-                              onOpenProfile();
-                            }}
-                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
-                          >
-                            <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>Profile &amp; Locations</span>
-                          </button>
-
                           <button
                             type="button"
                             onClick={() => {

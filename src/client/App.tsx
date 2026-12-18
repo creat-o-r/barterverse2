@@ -22,7 +22,7 @@ import {
   type CollabTab,
   type TestCaseDraft,
 } from './features/OpenCollabModal';
-import { ProfileModal } from './features/ProfileModal';
+import { ProfileModal, type ProfileSection } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
 import { TradesView } from './features/TradesView';
 import { api, type ItemDTO } from './lib/api';
@@ -52,6 +52,7 @@ export function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [connectAiOpen, setConnectAiOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileSection, setProfileSection] = useState<ProfileSection>('profile');
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
   const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
@@ -227,6 +228,7 @@ export function App() {
   const pendingTradesCount =
     tradesQuery.data?.trades.filter((t) => t.status === 'pending' || t.status === 'accepted')
       .length ?? 0;
+  const effectiveQaMode = experimentsMode && qaMode;
 
   function handleCycleTheme() {
     const order: ThemePreference[] = ['system', 'light', 'dark'];
@@ -271,18 +273,27 @@ export function App() {
   function handleToggleExperiments(enabled: boolean) {
     saveExperimentsMode(enabled);
     setExperimentsMode(enabled);
+    if (!enabled) {
+      setCollabOpen(false);
+    }
     notify(
       'info',
       enabled ? 'Experiments UI enabled' : 'Switched to Regular UI',
       enabled
-        ? 'Clearer Offers/Wants, My Listings hub, and Search-to-AI active.'
+        ? 'Open Lab (Co-Design, Roles, Test Lab, Network), clearer Offers/Wants, My Listings hub, and Search-to-AI active.'
         : undefined
     );
   }
 
   function handleOpenCollab(tab: CollabTab) {
+    if (!experimentsMode) return;
     setCollabTab(tab);
     setCollabOpen(true);
+  }
+
+  function openProfile(section: ProfileSection = 'profile') {
+    setProfileSection(section);
+    setProfileOpen(true);
   }
 
   async function refreshUserAndData() {
@@ -363,7 +374,7 @@ export function App() {
         onStartQuickList={(promptText) => openList('quick', promptText)}
         onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
         onOpenConnectAi={() => setConnectAiOpen(true)}
-        onOpenProfile={() => setProfileOpen(true)}
+        onOpenProfile={openProfile}
         pendingTradesCount={pendingTradesCount}
         notifications={notifications}
         unreadNotificationsCount={unreadNotificationsCount}
@@ -393,6 +404,7 @@ export function App() {
               setActiveTab('matches');
             }}
             onOpenCreateItem={() => openList('single')}
+            onOpenProfile={openProfile}
             onStartQuickList={(promptText) => openList('quick', promptText)}
             onRefineInQuickList={(item) => {
               setQuickListRefineItem(item);
@@ -416,6 +428,7 @@ export function App() {
             initialRefineItem={quickListRefineItem}
             onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
             onRequireAuth={() => setAuthOpen(true)}
+            onOpenLocations={() => openProfile('locations')}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
               void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
@@ -431,13 +444,15 @@ export function App() {
             user={user}
             initialItemId={matchesItemId}
             byoConnection={byoConnection}
-            qaMode={qaMode}
+            qaMode={effectiveQaMode}
             onSuggestTestCase={(draft) => {
+              if (!experimentsMode) return;
               setPrefillTestCase(draft);
               setCollabTab('test');
               setCollabOpen(true);
             }}
             onOpenConnectAi={() => setConnectAiOpen(true)}
+            onOpenProfile={openProfile}
             onRequireAuth={() => setAuthOpen(true)}
             onOpenCreateItem={() => openList('single')}
             onOpenQuickList={() => openList('quick')}
@@ -471,7 +486,7 @@ export function App() {
       </main>
 
       <CollabFooter
-        qaMode={qaMode}
+        qaMode={effectiveQaMode}
         experimentsMode={experimentsMode}
         onToggleExperiments={handleToggleExperiments}
         onOpenCollab={handleOpenCollab}
@@ -534,6 +549,7 @@ export function App() {
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         user={user}
+        initialSection={profileSection}
         onUserUpdated={refreshUserAndData}
         onNotify={notify}
         pushState={pushState}
@@ -541,7 +557,7 @@ export function App() {
       />
 
       <OpenCollabModal
-        open={collabOpen}
+        open={experimentsMode && collabOpen}
         activeTab={collabTab}
         onSelectTab={setCollabTab}
         onClose={() => setCollabOpen(false)}

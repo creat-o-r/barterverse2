@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Loader2, LocateFixed, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -18,6 +18,7 @@ import { ListingImagePicker, type UploadedImageMeta } from '../components/Listin
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
+import { findNearestCuratedPlace, roundPrivacyCoords } from '../lib/locations';
 
 export interface CreateItemFormProps {
   user: UserProfileDTO | null;
@@ -25,6 +26,7 @@ export interface CreateItemFormProps {
   byoConnection?: ByoAiConnection | null;
   onCreated: () => void;
   onCancel?: () => void;
+  onOpenLocations?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -74,8 +76,11 @@ export function CreateItemForm({
   byoConnection: _byoConnection,
   onCreated,
   onCancel,
+  onOpenLocations,
   onNotify,
 }: CreateItemFormProps) {
+  const defaultSavedLocation =
+    user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');
   const [itemKind, setItemKind] = useState<ItemKind>('physical');
   const [flexibility, setFlexibility] = useState<Flexibility>('category');
@@ -84,8 +89,10 @@ export function CreateItemForm({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
-  const [locationId, setLocationId] = useState('');
-  const [displayArea, setDisplayArea] = useState('Downtown');
+  const [locationId, setLocationId] = useState(defaultSavedLocation?.id ?? '');
+  const [displayArea, setDisplayArea] = useState(defaultSavedLocation?.displayArea ?? 'Downtown');
+  const [customCoords, setCustomCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locatingItemGps, setLocatingItemGps] = useState(false);
   const [logisticsNotes, setLogisticsNotes] = useState('');
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
@@ -202,8 +209,8 @@ export function CreateItemForm({
         imageUrls,
         specifications: specMap,
         locationId: loc ? loc.id : null,
-        lat: loc ? loc.lat : null,
-        lng: loc ? loc.lng : null,
+        lat: loc ? loc.lat : (customCoords?.lat ?? null),
+        lng: loc ? loc.lng : (customCoords?.lng ?? null),
         displayArea: loc ? loc.displayArea : displayArea.trim() || null,
         deliveryMethods,
         availableFrom: availableFrom ? new Date(availableFrom).toISOString() : null,
@@ -235,6 +242,42 @@ export function CreateItemForm({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function handleUseMyLocationForItem() {
+    if (locatingItemGps) return;
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      onNotify('info', 'Browser geolocation unavailable', 'Use Profile → Locations to pick a city.');
+      return;
+    }
+    setLocatingItemGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const rounded = roundPrivacyCoords(pos.coords.latitude, pos.coords.longitude, 2);
+        setLocationId('');
+        setCustomCoords(rounded);
+        void api
+          .reverseGeocode(rounded.lat, rounded.lng)
+          .then((res) => {
+            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
+            const resolvedArea =
+              res.displayArea && res.displayArea !== 'My Neighborhood'
+                ? res.displayArea
+                : nearest?.displayArea ?? res.displayArea ?? 'My Neighborhood';
+            setDisplayArea(resolvedArea);
+          })
+          .catch(() => {
+            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
+            if (nearest) setDisplayArea(nearest.displayArea);
+          })
+          .finally(() => setLocatingItemGps(false));
+      },
+      () => {
+        setLocatingItemGps(false);
+        onNotify('info', 'Could not read current location');
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 120_000 }
+    );
   }
 
   const returnWantsSection =
@@ -376,32 +419,78 @@ export function CreateItemForm({
         </div>
 
         <div>
-          <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-            Location / Saved Place
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)]">
+              Location / Saved Place
+            </label>
+            {onOpenLocations ? (
+              <button
+                type="button"
+                data-testid="create-item-manage-locations"
+                onClick={onOpenLocations}
+                className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline cursor-pointer border-0 bg-transparent p-0"
+              >
+                Manage locations
+              </button>
+            ) : null}
+          </div>
           {user?.locations && user.locations.length > 0 ? (
-            <select
-              id="item-area"
-              value={locationId}
-              onChange={(e) => setLocationId(e.target.value)}
-              className="bv-select"
-            >
-              <option value="">Custom ({displayArea})</option>
-              {user.locations.map((loc) => (
-                <option key={loc.id} value={loc.id}>
-                  {loc.label} — {loc.displayArea}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-1.5">
+              <select
+                id="item-area"
+                value={locationId}
+                onChange={(e) => setLocationId(e.target.value)}
+                className="bv-select"
+              >
+                <option value="">Custom ({displayArea})</option>
+                {user.locations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.label} — {loc.displayArea}
+                  </option>
+                ))}
+              </select>
+              {!locationId ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    aria-label="Custom neighborhood or city"
+                    value={displayArea}
+                    onChange={(e) => setDisplayArea(e.target.value)}
+                    placeholder="Neighborhood or city"
+                    className="bv-input text-xs flex-1"
+                  />
+                  <button
+                    type="button"
+                    disabled={locatingItemGps}
+                    onClick={handleUseMyLocationForItem}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+                  >
+                    <LocateFixed className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>{locatingItemGps ? 'Locating…' : 'Use GPS'}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           ) : (
-            <input
-              id="item-area"
-              type="text"
-              value={displayArea}
-              onChange={(e) => setDisplayArea(e.target.value)}
-              placeholder="Neighborhood or city"
-              className="bv-input"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                id="item-area"
+                type="text"
+                value={displayArea}
+                onChange={(e) => setDisplayArea(e.target.value)}
+                placeholder="Neighborhood or city"
+                className="bv-input flex-1"
+              />
+              <button
+                type="button"
+                disabled={locatingItemGps}
+                onClick={handleUseMyLocationForItem}
+                className="bv-btn bv-btn-secondary text-xs py-2 px-2.5 shrink-0"
+              >
+                <LocateFixed className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                <span>{locatingItemGps ? 'Locating…' : 'Use my location'}</span>
+              </button>
+            </div>
           )}
         </div>
       </div>

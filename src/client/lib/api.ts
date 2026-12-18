@@ -641,10 +641,35 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  updateLocation(
+    id: string,
+    payload: Partial<{
+      label: string;
+      lat: number;
+      lng: number;
+      displayArea: string;
+      isDefault: boolean;
+    }>
+  ) {
+    return request<{ location: UserLocationDTO }>(`/api/me/locations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
   deleteLocation(id: string) {
     return request<{ ok: boolean }>(`/api/me/locations/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+  searchPlaces(q: string) {
+    return request<{
+      results: Array<{ displayArea: string; subtitle: string; lat: number; lng: number }>;
+    }>(`/api/locations/search?q=${encodeURIComponent(q)}`);
+  },
+  reverseGeocode(lat: number, lng: number) {
+    return request<{ displayArea: string; lat: number; lng: number }>(
+      `/api/locations/reverse?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    );
   },
   getBlocks() {
     return request<{ blocks: UserBlockDTO[] }>('/api/me/blocks');

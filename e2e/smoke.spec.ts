@@ -214,6 +214,17 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await signInAsDemo(page, 'Alice');
 
+    // All collaborative UI (Co-Design, Roles, Test Lab, Network, QA on) stays hidden in Regular mode
+    await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-network')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Co-Design' })).toHaveCount(0);
+
+    // Switch to Experiments mode to reveal Open Lab & Network footer tools
+    await page.getByTestId('ui-mode-experiments').click();
+    await expect(page.getByTestId('footer-collab-design')).toBeVisible();
+
     await page.getByRole('button', { name: 'Co-Design' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Open Lab & Network' })).toBeVisible();
@@ -291,6 +302,14 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     );
     await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
     await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
+
+    // Switching back to Regular mode hides all collab footer tools and QA pill again
+    await page.getByTestId('ui-mode-regular').click();
+    await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-network')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'QA on' })).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });
@@ -742,6 +761,60 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await expect(page.locator('#item-name')).toHaveValue(/Trek Gravel Bike/i);
     await expect(page.locator('#item-category')).toHaveValue('Cycling & Outdoors');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('makes Profile & Preferences easy to reach and saves locations via place search or coordinates', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // Direct 1-click Profile & Preferences shortcut in top nav
+    await page.getByTestId('nav-preferences-button').click();
+    const profileDialog = page.getByRole('dialog');
+    await expect(
+      profileDialog.getByRole('heading', { name: /Trader Profile & Matching Preferences/i })
+    ).toBeVisible();
+    await expect(profileDialog.getByTestId('profile-section-nav')).toBeVisible();
+
+    // Raw manual lat/lng starts collapsed in a native <details>
+    await expect(profileDialog.getByTestId('location-manual-coords')).not.toHaveAttribute('open', '');
+
+    // Add a location via city search + quick label preset
+    await profileDialog.getByTestId('location-search-input').fill('Auckland');
+    await profileDialog.getByTestId('location-suggestion-0').click();
+    await expect(profileDialog.getByTestId('location-selected-preview')).toBeVisible();
+    await profileDialog.getByTestId('location-preset-studio').click();
+    await profileDialog.getByTestId('location-save-button').click();
+
+    const studioRow = profileDialog.locator('[data-testid^="saved-location-row-"]', {
+      hasText: 'Auckland, NZ',
+    });
+    await expect(studioRow).toBeVisible();
+    await studioRow.getByRole('button', { name: 'Set default' }).click();
+    await expect(studioRow.getByText('Default')).toBeVisible();
+
+    // Add a location by pasting coordinates directly into the search bar
+    await profileDialog.getByTestId('location-search-input').fill('40.7128, -74.0060');
+    await profileDialog.getByTestId('location-use-pasted-coords').click();
+    await profileDialog.getByTestId('location-label-input').fill('NYC Trip');
+    await profileDialog.getByTestId('location-area-input').fill('Lower Manhattan');
+    await profileDialog.getByTestId('location-save-button').click();
+    await expect(profileDialog.getByText('Lower Manhattan')).toBeVisible();
+
+    await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+    await expect(profileDialog).toBeHidden();
+
+    // Discover preference pill shows updated default location and opens Profile straight to Locations
+    const discoverPrefBtn = page.getByTestId('discover-preferences-button');
+    await expect(discoverPrefBtn).toContainText('Auckland, NZ');
+    await discoverPrefBtn.click();
+    await expect(profileDialog.getByTestId('profile-locations-section')).toBeVisible();
+    await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+
     expect(pageErrors).toEqual([]);
   });
 });
