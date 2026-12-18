@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import {
   ArrowLeftRight,
   ArrowRight,
-  Brain,
   Camera,
   Compass,
   Download,
@@ -15,7 +14,6 @@ import {
   Moon,
   Plus,
   Shield,
-  SlidersHorizontal,
   Sparkles,
   Sun,
   UserCircle2,
@@ -495,19 +493,6 @@ export function NavShell({
                       })}
                     </div>
                   </div>
-                  {user ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        hidePopoverSafe(navListRef.current as PopoverEl | null);
-                        onOpenProfile('profile');
-                      }}
-                      className="bv-btn bv-btn-secondary w-full justify-start text-xs px-2.5 py-2"
-                    >
-                      <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Profile, Preferences &amp; Locations</span>
-                    </button>
-                  ) : null}
                   {canInstallApp ? (
                     <button
                       type="button"
@@ -634,17 +619,6 @@ export function NavShell({
                     onOpenSettings={() => onOpenProfile('notifications')}
                   />
 
-                  <button
-                    type="button"
-                    data-testid="nav-preferences-button"
-                    onClick={() => onOpenProfile('profile')}
-                    title="Profile, Matching Preferences & Locations"
-                    aria-label="Profile & Preferences"
-                    className="bv-btn bv-btn-ghost hidden sm:inline-flex p-2"
-                  >
-                    <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  </button>
-
                   <div className="relative inline-flex items-center">
                     <button
                       type="button"
@@ -758,8 +732,8 @@ export function NavShell({
                               <span className="block text-[10px] text-[var(--text-secondary)] truncate">
                                 <MapPin className="w-2.5 h-2.5 inline mr-0.5 -mt-0.5" aria-hidden="true" />
                                 {(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])
-                                  ? `${(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])?.displayArea} · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`
-                                  : `Set your location · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`}
+                                  ? `Settings, theme & AI · ${(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])?.displayArea} · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`
+                                  : `Settings, theme & AI · Set location · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`}
                               </span>
                             </span>
                           </button>
@@ -806,18 +780,6 @@ export function NavShell({
                           >
                             <FolderKanban className="w-4 h-4 shrink-0" aria-hidden="true" />
                             <span>My Projects</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
-                              onOpenConnectAi();
-                            }}
-                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
-                          >
-                            <Brain className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>AI Settings</span>
                           </button>
 
                           {user.role === 'admin' ? (
