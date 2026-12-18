@@ -901,6 +901,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     // 2. Signed in -> sticky swap sidebar, related listing navigation, and 375px mobile zero-overflow
     await signInAsDemo(page, 'Alice');
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCard).toBeVisible();
     await benCard.getByRole('button', { name: 'Details' }).click();
