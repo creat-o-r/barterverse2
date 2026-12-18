@@ -152,6 +152,37 @@ export function App() {
     navigateToAppUrl(window.location.href);
   }, [navigateToAppUrl]);
 
+  const openItemDetail = useCallback((item: ItemDTO) => {
+    setSelectedItem(item);
+    const targetPath = `/items/${encodeURIComponent(item.id)}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ itemId: item.id }, '', targetPath);
+    }
+  }, []);
+
+  const closeItemDetail = useCallback(() => {
+    setSelectedItem(null);
+    if (window.location.pathname.startsWith('/items/')) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const match = window.location.pathname.match(/^\/items\/([^/]+)$/);
+      if (!match?.[1]) {
+        setSelectedItem(null);
+        return;
+      }
+      void api
+        .getItem(decodeURIComponent(match[1]))
+        .then((res) => setSelectedItem(res.item))
+        .catch(() => setSelectedItem(null));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const pwa = usePwaInstall({
     onSwMessage: (msg) => {
       if (msg.type === 'PUSH_RECEIVED') {
@@ -426,6 +457,14 @@ export function App() {
     setProfileOpen(true);
   }
 
+  function openAiSettings() {
+    if (user) {
+      openProfile('ai');
+    } else {
+      setConnectAiOpen(true);
+    }
+  }
+
   async function refreshUserAndData() {
     await qc.invalidateQueries({ queryKey: ['me'] });
     await qc.invalidateQueries({ queryKey: ['items'] });
@@ -503,7 +542,7 @@ export function App() {
         onOpenSingleList={() => openList('single')}
         onStartQuickList={(promptText) => openList('quick', promptText)}
         onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
-        onOpenConnectAi={() => setConnectAiOpen(true)}
+        onOpenConnectAi={openAiSettings}
         onOpenProfile={openProfile}
         experimentsMode={experimentsMode}
         pendingTradesCount={pendingTradesCount}
@@ -534,7 +573,7 @@ export function App() {
           <DiscoverView
             user={user}
             experimentsMode={experimentsMode}
-            onSelectItem={setSelectedItem}
+            onSelectItem={openItemDetail}
             onAskItem={(item) => openCommsRoom('item', item.id, `Q&A: ${item.name}`)}
             onMessageRemoteItem={(remote) => void startFederatedChat(remote.id, remote.name)}
             onFindMatches={(item) => {
@@ -590,7 +629,7 @@ export function App() {
               setCollabTab('test');
               setCollabOpen(true);
             }}
-            onOpenConnectAi={() => setConnectAiOpen(true)}
+            onOpenConnectAi={openAiSettings}
             onOpenProfile={openProfile}
             onRequireAuth={() => setAuthOpen(true)}
             onOpenCreateItem={() => openList('single')}
@@ -613,7 +652,7 @@ export function App() {
             initialProjectId={selectedProjectId}
             onConsumeInitialProjectId={() => setSelectedProjectId(null)}
             onOpenItem={(itemId) => {
-              void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+              void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
             }}
             onOpenTrade={(tradeOfferId) => {
               setSelectedTradeId(tradeOfferId);
@@ -634,7 +673,7 @@ export function App() {
               setTargetTradeId(null);
             }}
             onOpenItem={(itemId) => {
-              void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+              void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
             }}
             onOpenTrade={(tradeOfferId) => setSelectedTradeId(tradeOfferId)}
             onRequireAuth={() => setAuthOpen(true)}
@@ -677,10 +716,10 @@ export function App() {
 
       <ItemDetailModal
         item={selectedItem}
-        onSelectItem={setSelectedItem}
-        onClose={() => setSelectedItem(null)}
+        onClose={closeItemDetail}
         user={user}
         experimentsMode={experimentsMode}
+        onSelectItem={openItemDetail}
         onFindMatches={(item) => {
           setMatchesItemId(item.id);
           setActiveTab('matches');
@@ -703,13 +742,20 @@ export function App() {
         onItemDeleted={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
         }}
-        onRequireAuth={() => setAuthOpen(true)}
+        onRequireAuth={() => {
+          closeItemDetail();
+          setAuthOpen(true);
+        }}
+        onOpenCreateItem={() => {
+          closeItemDetail();
+          openList('single');
+        }}
         onMessageTrader={(targetUserId, contextItemId) => {
-          setSelectedItem(null);
+          closeItemDetail();
           void startDirectMessage(targetUserId, contextItemId);
         }}
         onOpenTrade={(tradeOfferId) => {
-          setSelectedItem(null);
+          closeItemDetail();
           setSelectedTradeId(tradeOfferId);
           setActiveTab('trades');
         }}
@@ -727,10 +773,7 @@ export function App() {
         onSetTheme={handleSetTheme}
         byoConnection={byoConnection}
         platformAiProvider={healthQuery.data?.aiProvider ?? null}
-        onOpenConnectAi={() => {
-          setProfileOpen(false);
-          setConnectAiOpen(true);
-        }}
+        onSaveByoConnection={handleSaveByo}
         pushState={pushState}
         pwaState={pwa}
       />
@@ -766,7 +809,7 @@ export function App() {
             setAuthOpen(true);
           }}
           onOpenItem={(itemId) => {
-            void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+            void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
           }}
           onOpenTrade={(tradeOfferId) => {
             setSelectedTradeId(tradeOfferId);

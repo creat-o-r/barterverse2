@@ -7,7 +7,8 @@ export interface ModalDialogProps {
   title: string;
   subtitle?: string;
   closedBy?: 'any' | 'closerequest' | 'none';
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
+  hideHeader?: boolean;
   headerActions?: ReactNode;
   children: ReactNode;
 }
@@ -19,6 +20,7 @@ export function ModalDialog({
   subtitle,
   closedBy = 'any',
   size = 'md',
+  hideHeader = false,
   headerActions,
   children,
 }: ModalDialogProps) {
@@ -100,36 +102,43 @@ export function ModalDialog({
   return (
     <dialog
       ref={ref}
-      aria-labelledby={titleId}
+      aria-labelledby={hideHeader ? undefined : titleId}
+      aria-label={hideHeader ? title : undefined}
       data-size={size}
       {...dialogExtraAttrs}
       className="text-left"
     >
-      <header className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4 shrink-0">
-        <div className="min-w-0">
-          <h1
-            id={titleId}
-            className="text-lg font-bold tracking-tight text-[var(--text-primary)] m-0"
-          >
-            {title}
-          </h1>
-          {subtitle ? (
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">{subtitle}</p>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {headerActions}
-          <button
-            type="button"
-            onClick={() => ref.current?.close()}
-            aria-label={`Close ${title}`}
-            className="bv-btn bv-btn-ghost p-1.5 rounded-lg"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-      <div className="overflow-y-auto px-5 py-4 flex-1">{children}</div>
+      {hideHeader ? (
+        <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{children}</div>
+      ) : (
+        <>
+          <header className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4 shrink-0">
+            <div className="min-w-0">
+              <h1
+                id={titleId}
+                className="text-lg font-bold tracking-tight text-[var(--text-primary)] m-0"
+              >
+                {title}
+              </h1>
+              {subtitle ? (
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">{subtitle}</p>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {headerActions}
+              <button
+                type="button"
+                onClick={() => ref.current?.close()}
+                aria-label={`Close ${title}`}
+                className="bv-btn bv-btn-ghost p-1.5 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+          <div className="overflow-y-auto px-5 py-4 flex-1">{children}</div>
+        </>
+      )}
     </dialog>
   );
 }

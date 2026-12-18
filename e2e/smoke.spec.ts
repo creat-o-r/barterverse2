@@ -481,6 +481,22 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     ).toBeVisible();
     await expect(page.getByTestId('list-single-button')).toBeVisible();
     await expect(page.getByTestId('nav-quick-list-input')).toBeVisible();
+    await expect(page.getByTestId('ai-status-badge')).toBeHidden();
+
+    // Open Profile & Settings on mobile and verify inline Zero-Vault BYO-AI panel fits cleanly
+    await page.getByTestId('account-menu-button').click();
+    await page.getByTestId('account-profile-button').click();
+    const mobileProfileDialog = page.getByRole('dialog');
+    await expect(mobileProfileDialog).toBeVisible();
+    await mobileProfileDialog.getByTestId('profile-configure-ai-button').click();
+    const mobileByoPanel = mobileProfileDialog.getByTestId('profile-byo-ai-panel');
+    await expect(mobileByoPanel).toBeVisible();
+    await expect(mobileByoPanel.getByText(/Zero-Vault Client BYO-AI/i)).toBeVisible();
+    const mobileDialogOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileDialogOverflow).toBeLessThanOrEqual(375);
+    await mobileProfileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+    await expect(mobileProfileDialog).toBeHidden();
+
     const signedInMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(signedInMobileOverflow).toBeLessThanOrEqual(375);
 
@@ -805,7 +821,12 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await appearanceSection.getByRole('button', { name: 'Light' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await expect(profileDialog.getByTestId('profile-configure-ai-button')).toBeVisible();
+    const configureAiBtn = profileDialog.getByTestId('profile-configure-ai-button');
+    await expect(configureAiBtn).toBeVisible();
+    await configureAiBtn.click();
+    await expect(profileDialog.getByTestId('profile-byo-ai-panel')).toBeVisible();
+    await configureAiBtn.click();
+    await expect(profileDialog.getByTestId('profile-byo-ai-panel')).toHaveCount(0);
 
     // Raw manual lat/lng starts collapsed in a native <details>
     await expect(profileDialog.getByTestId('location-manual-coords')).not.toHaveAttribute('open', '');
@@ -891,7 +912,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
       // 2. Open Details, verify inline sub-listing, add a second sub-listing, and navigate child <-> parent
       await generalCard.getByRole('button', { name: 'Details' }).click();
-      const detailDialog = alicePage.getByRole('dialog');
+      const detailDialog = alicePage.locator('dialog[data-size="full"][open]');
+      await expect(detailDialog).toBeVisible();
       await expect(detailDialog.getByTestId('detail-scope-general')).toBeVisible();
       await expect(detailDialog.getByText(subOneTitle, { exact: true })).toBeVisible();
 
@@ -916,7 +938,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       await expect(diegoGeneralCard).toBeVisible();
       await diegoGeneralCard.getByRole('button', { name: 'Details' }).click();
 
-      const diegoDialog = diegoPage.getByRole('dialog');
+      const diegoDialog = diegoPage.locator('dialog[data-size="full"][open]');
+      await expect(diegoDialog).toBeVisible();
       const scopeText = `Just the ${subOneTitle} portion`;
       await diegoDialog.locator('#partial-scope-input').fill(scopeText);
       await diegoDialog.getByTestId('send-trade-proposal-btn').click();
@@ -932,5 +955,63 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       await aliceCtx.close();
       await diegoCtx.close();
     }
+  });
+
+  test('opens listing in full-page detail view with URL sync, sticky swap sidebar, and related listings', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    // 1. Signed-out visitor opens a listing -> full-page viewport coverage + URL sync
+    const firstCard = page.locator('main article').first();
+    await expect(firstCard).toBeVisible();
+    await firstCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-topbar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-sidebar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-signin-cta')).toBeVisible();
+
+    await expect(page).toHaveURL(/\/items\/.+/);
+    const box = await detailDialog.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(1278);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(718);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
+    await expect(page).toHaveURL(/\/$/);
+
+    // 2. Signed in -> sticky swap sidebar, related listing navigation, and 375px mobile zero-overflow
+    await signInAsDemo(page, 'Alice');
+    const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCard).toBeVisible();
+    await benCard.getByRole('button', { name: 'Details' }).click();
+
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
+
+    const relatedCards = detailDialog.getByTestId('item-detail-related-card');
+    if ((await relatedCards.count()) > 0) {
+      const initialUrl = page.url();
+      await relatedCards.first().click();
+      await expect(detailDialog).toBeVisible();
+      await expect(page.url()).not.toBe(initialUrl);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileDetailOverflow = await detailDialog.evaluate((el) => {
+      const scroller = el.querySelector('.overflow-y-auto');
+      return scroller ? scroller.scrollWidth : el.scrollWidth;
+    });
+    expect(mobileDetailOverflow).toBeLessThanOrEqual(375);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
+    expect(pageErrors).toEqual([]);
   });
 });

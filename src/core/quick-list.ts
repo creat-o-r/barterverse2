@@ -92,11 +92,11 @@ export interface RawQuickListAiResponse {
 }
 
 export const QUICK_LIST_SYSTEM_PROMPT = `You are BarterVerse's Conversational Quick-List assistant.
-You extract 1 to 6 structured, ready-to-publish barter listings from messy, shorthand, or typo-filled user text, AND iteratively refine existing draft cards or loaded live listings across multi-turn chat.
+You extract 1 to 6 structured, ready-to-publish barter listings from messy, shorthand, or typo-filled user text and/or uploaded photos, AND iteratively refine existing draft cards or loaded live listings across multi-turn chat.
 
 Rules:
 1. Silently correct obvious typos and expand shorthand in "name" and "description" (for example, "xtra large" -> "XL" / "Extra Large", "brokenm" -> "broken").
-2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications, desiredCategories, desiredSummary, returnWants; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (if no card changed).
+2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications, desiredCategories, desiredSummary, returnWants; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (ONLY if currentDrafts is non-empty and no card changed).
 3. Output exact canonical enums:
    - intent: "offer_trade" | "offer_gift" | "want" (default to "offer_trade" unless the user clearly states giving away / gifting or wanting / looking for)
    - listingScope: "specific" | "general" (use "general" when the user describes an umbrella/general pool, broad ongoing service, or multi-item bundle open to partial swaps; default "specific")
@@ -109,7 +109,7 @@ Rules:
 6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
 7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
 8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).
-9. When images are attached ("attachedImages" metadata and vision inputs), visually inspect the photos to identify exact item name, brand, model, category, visible condition, specs (such as color, size, or mount), and accessories. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).
+9. When images are attached ("attachedImages" metadata and vision inputs) and currentDrafts is empty, ALWAYS visually inspect the photos and emit at least 1 concrete listing card in "extractedItems" — NEVER return an empty "extractedItems" array or action "no_change", even when userMessage has no extra notes. Always give each photographed item a specific, descriptive "name" and "description" based on what is visible (never generic placeholders like "Photographed Item"), along with brand, model, category, visible condition, specs (such as color, size, quantity, material, or mount), and accessories. If a detail is ambiguous (such as exact contents or container vs. contents), create the best-effort draft card anyway and ask a concise clarifying question in "assistantReply". When "existingDraftImages" is present during refinement of an existing card, use the vision inputs to inspect and update that card's details. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).
 10. When listingScope is "general" and the user mentions specific sub-items inside it, optionally include them in "subListings" (array of { name, category, description, condition }).`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
@@ -187,11 +187,19 @@ export function buildQuickListUserPrompt(input: {
   history?: QuickListChatTurn[];
   currentDrafts?: QuickListDraft[];
   images?: QuickListImageAttachment[];
+  existingDraftImages?: Array<{ index: number; cardNumber: number; url?: string }>;
   projectName?: string;
   projectVisibility?: 'private' | 'shared';
 }): string {
+  const trimmedText = input.text.trim();
+  const resolvedUserMessage =
+    trimmedText ||
+    (input.images?.length && (input.currentDrafts?.length ?? 0) === 0
+      ? 'Inspect the attached photo(s) and create concrete barter listing draft card(s) for the visible item(s).'
+      : input.text);
+
   return JSON.stringify({
-    userMessage: input.text,
+    userMessage: resolvedUserMessage,
     ...(input.images?.length
       ? {
           attachedImages: input.images.map((img, index) => ({
@@ -199,6 +207,9 @@ export function buildQuickListUserPrompt(input: {
             name: img.name ?? `photo-${index + 1}`,
           })),
         }
+      : {}),
+    ...(input.existingDraftImages?.length
+      ? { existingDraftImages: input.existingDraftImages }
       : {}),
     currentDrafts: (input.currentDrafts ?? []).map((draft, index) => ({
       cardNumber: index + 1,

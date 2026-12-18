@@ -39,6 +39,7 @@ import {
 } from '../../core/domain/types';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
+import { ByoAiSettingsPanel } from './ConnectAIModal';
 import { api, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import {
@@ -54,7 +55,7 @@ import {
 } from '../lib/locations';
 import type { ThemePreference } from '../lib/theme';
 
-export type ProfileSection = 'profile' | 'locations' | 'notifications' | 'appearance';
+export type ProfileSection = 'profile' | 'locations' | 'notifications' | 'appearance' | 'ai';
 
 const THEME_OPTIONS: Array<{ id: ThemePreference; label: string; icon: typeof Monitor }> = [
   { id: 'system', label: 'System', icon: Monitor },
@@ -73,6 +74,7 @@ interface ProfileModalProps {
   onSetTheme?: (pref: ThemePreference) => void;
   byoConnection?: ByoAiConnection | null;
   platformAiProvider?: string | null;
+  onSaveByoConnection?: (conn: ByoAiConnection | null) => void;
   onOpenConnectAi?: () => void;
   pushState?: {
     permission: NotificationPermission;
@@ -105,6 +107,7 @@ export function ProfileModal({
   onSetTheme,
   byoConnection,
   platformAiProvider,
+  onSaveByoConnection,
   onOpenConnectAi,
   pushState,
   pwaState,
@@ -114,6 +117,8 @@ export function ProfileModal({
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const notificationsSectionRef = useRef<HTMLDivElement>(null);
   const appearanceSectionRef = useRef<HTMLDivElement>(null);
+  const aiSectionRef = useRef<HTMLDivElement>(null);
+  const [showByoConfig, setShowByoConfig] = useState(false);
 
   const [name, setName] = useState('');
   const [bio, setBio] = useState('');
@@ -168,14 +173,18 @@ export function ProfileModal({
   }, [user, open]);
 
   useEffect(() => {
-    if (!open || initialSection === 'profile') return;
+    if (!open) return;
+    setShowByoConfig(initialSection === 'ai');
+    if (initialSection === 'profile') return;
     const raf = requestAnimationFrame(() => {
       const target =
         initialSection === 'locations'
           ? locationsSectionRef.current
           : initialSection === 'appearance'
             ? appearanceSectionRef.current
-            : notificationsSectionRef.current;
+            : initialSection === 'ai'
+              ? aiSectionRef.current
+              : notificationsSectionRef.current;
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(raf);
@@ -474,6 +483,9 @@ export function ProfileModal({
     Boolean(locLat.trim() && locLng.trim()) && isValidLatLng(parsedFormLat, parsedFormLng);
 
   function jumpToSection(section: ProfileSection) {
+    if (section === 'ai') {
+      setShowByoConfig(true);
+    }
     const target =
       section === 'profile'
         ? profileSectionRef.current
@@ -481,8 +493,12 @@ export function ProfileModal({
           ? locationsSectionRef.current
           : section === 'appearance'
             ? appearanceSectionRef.current
-            : notificationsSectionRef.current;
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            : section === 'ai'
+              ? aiSectionRef.current
+              : notificationsSectionRef.current;
+    requestAnimationFrame(() => {
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   }
 
   return (
@@ -531,7 +547,15 @@ export function ProfileModal({
             className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
           >
             <Palette className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-            <span>Theme &amp; AI</span>
+            <span>Theme</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToSection('ai')}
+            className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
+          >
+            <Brain className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            <span>AI</span>
           </button>
         </div>
 
@@ -1277,27 +1301,67 @@ export function ProfileModal({
               </div>
             </div>
 
-            <div className="rounded-xl bg-[var(--bg-subtle)] p-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="block text-[11px] font-semibold text-[var(--text-secondary)]">
-                  AI Provider
-                </span>
-                <span className="block text-xs font-bold text-[var(--text-primary)] truncate mt-0.5">
-                  {byoConnection
-                    ? `BYO-AI: ${byoConnection.label} (${byoConnection.model})`
-                    : `Platform AI (${platformAiProvider || 'Standard'})`}
-                </span>
+            <div
+              ref={aiSectionRef}
+              data-testid="profile-ai-section"
+              className={
+                showByoConfig && onSaveByoConnection
+                  ? 'sm:col-span-2 rounded-xl bg-[var(--bg-subtle)] p-3 space-y-3'
+                  : 'rounded-xl bg-[var(--bg-subtle)] p-3 flex flex-wrap items-center justify-between gap-2'
+              }
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                    AI Provider
+                  </span>
+                  <span className="block text-xs font-bold text-[var(--text-primary)] truncate mt-0.5">
+                    {byoConnection
+                      ? `BYO-AI: ${byoConnection.label} (${byoConnection.model})`
+                      : `Platform AI (${platformAiProvider || 'Standard'})`}
+                  </span>
+                </div>
+                {onSaveByoConnection ? (
+                  <button
+                    type="button"
+                    data-testid="profile-configure-ai-button"
+                    aria-expanded={showByoConfig}
+                    onClick={() => setShowByoConfig((prev) => !prev)}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+                  >
+                    <Brain className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>{showByoConfig ? 'Hide AI setup' : 'Configure AI'}</span>
+                  </button>
+                ) : onOpenConnectAi ? (
+                  <button
+                    type="button"
+                    data-testid="profile-configure-ai-button"
+                    onClick={onOpenConnectAi}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+                  >
+                    <Brain className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Configure AI</span>
+                  </button>
+                ) : null}
               </div>
-              {onOpenConnectAi ? (
-                <button
-                  type="button"
-                  data-testid="profile-configure-ai-button"
-                  onClick={onOpenConnectAi}
-                  className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+
+              {showByoConfig && onSaveByoConnection ? (
+                <div
+                  data-testid="profile-byo-ai-panel"
+                  className="border-t border-[var(--border-default)] pt-3 space-y-2"
                 >
-                  <Brain className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                  <span>Configure AI</span>
-                </button>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    <strong>Zero-Vault Client BYO-AI:</strong> Keys &amp; OAuth tokens stay strictly
+                    in your browser (<code>localStorage</code>).
+                  </p>
+                  <ByoAiSettingsPanel
+                    active={open && showByoConfig}
+                    connection={byoConnection ?? null}
+                    onSaveConnection={onSaveByoConnection}
+                    onNotify={onNotify}
+                    onDone={() => setShowByoConfig(false)}
+                  />
+                </div>
               ) : null}
             </div>
           </div>

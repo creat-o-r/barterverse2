@@ -26,6 +26,15 @@ import {
   type NanoAvailabilityResult,
 } from '../lib/byo-ai/types';
 
+export interface ByoAiSettingsPanelProps {
+  active: boolean;
+  connection: ByoAiConnection | null;
+  onSaveConnection: (conn: ByoAiConnection | null) => void;
+  onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+  onCancel?: () => void;
+  onDone?: () => void;
+}
+
 interface ConnectAIModalProps {
   open: boolean;
   onClose: () => void;
@@ -47,13 +56,14 @@ const PROVIDER_ORDER: ByoAiProvider[] = [
   'groq_key',
 ];
 
-export function ConnectAIModal({
-  open,
-  onClose,
+export function ByoAiSettingsPanel({
+  active,
   connection,
   onSaveConnection,
   onNotify,
-}: ConnectAIModalProps) {
+  onCancel,
+  onDone,
+}: ByoAiSettingsPanelProps) {
   const [selected, setSelected] = useState<ByoAiProvider>(
     connection?.provider ?? 'openrouter_pkce'
   );
@@ -73,12 +83,13 @@ export function ConnectAIModal({
   const [discoverySource, setDiscoverySource] = useState<'live' | 'fallback' | null>(null);
   const [discoveryNote, setDiscoveryNote] = useState<string | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
-  const datalistId = useId();
+  const idPrefix = useId();
+  const datalistId = `${idPrefix}-models`;
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     void checkNanoAvailability().then(setNanoStatus);
-  }, [open]);
+  }, [active]);
 
   async function refreshModelsFor(
     provider: ByoAiProvider,
@@ -111,7 +122,7 @@ export function ConnectAIModal({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     const providerMeta = BYO_PROVIDER_META[selected];
     const hasCreds =
       selected === 'openrouter_pkce' ||
@@ -126,7 +137,7 @@ export function ConnectAIModal({
       setDiscoveryNote(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, selected]);
+  }, [active, selected]);
 
   function handleSelectProvider(provider: ByoAiProvider) {
     setSelected(provider);
@@ -145,8 +156,6 @@ export function ConnectAIModal({
     setBusy(true);
     setTestResult(null);
     const meta = BYO_PROVIDER_META[selected];
-  const modelSuggestions = discoveredModels?.length ? discoveredModels : meta.suggestedModels;
-  const chipModels = modelSuggestions.slice(0, 8);
     try {
       if (selected === 'openrouter_pkce') {
         await startOpenRouterPkce(model.trim() || meta.defaultModel);
@@ -173,7 +182,7 @@ export function ConnectAIModal({
         const conn = await connectPuterPopup(model.trim() || meta.defaultModel);
         onSaveConnection(conn);
         onNotify('success', 'Connected Puter.js', `Active model: ${conn.model}`);
-        onClose();
+        onDone?.();
         return;
       }
       if (selected === 'chrome_nano') {
@@ -191,7 +200,7 @@ export function ConnectAIModal({
         };
         onSaveConnection(conn);
         onNotify('success', 'Chrome Gemini Nano enabled', status.reason);
-        onClose();
+        onDone?.();
         return;
       }
       if (selected === 'ollama_local') {
@@ -205,7 +214,7 @@ export function ConnectAIModal({
         };
         onSaveConnection(conn);
         onNotify('success', 'Local Ollama saved', `${conn.endpointUrl} (${conn.model})`);
-        onClose();
+        onDone?.();
         return;
       }
 
@@ -223,7 +232,7 @@ export function ConnectAIModal({
       };
       onSaveConnection(conn);
       onNotify('success', `${meta.shortName} connected`, 'Stored strictly in browser localStorage.');
-      onClose();
+      onDone?.();
     } catch (err) {
       setTestResult({
         ok: false,
@@ -250,13 +259,6 @@ export function ConnectAIModal({
   const chipModels = modelSuggestions.slice(0, 8);
 
   return (
-    <ModalDialog
-      open={open}
-      onClose={onClose}
-      title="Zero-Vault Client BYO-AI"
-      subtitle="Keys & OAuth tokens live strictly in your browser (localStorage). Server stores zero user keys."
-      size="lg"
-    >
       <div className="space-y-5">
         {connection ? (
           <div
@@ -367,7 +369,7 @@ export function ConnectAIModal({
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label
-                  htmlFor="byo-model"
+                  htmlFor={`${idPrefix}-model`}
                   className="block text-xs font-semibold text-[var(--text-secondary)]"
                 >
                   Model ID (any newer or custom ID accepted)
@@ -394,7 +396,7 @@ export function ConnectAIModal({
                 ) : null}
               </div>
               <input
-                id="byo-model"
+                id={`${idPrefix}-model`}
                 type="text"
                 list={datalistId}
                 value={model}
@@ -450,13 +452,13 @@ export function ConnectAIModal({
             {selected === 'ollama_local' ? (
               <div>
                 <label
-                  htmlFor="ollama-url"
+                  htmlFor={`${idPrefix}-ollama-url`}
                   className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
                 >
                   Ollama Endpoint
                 </label>
                 <input
-                  id="ollama-url"
+                  id={`${idPrefix}-ollama-url`}
                   type="url"
                   value={endpointUrl}
                   onChange={(e) => setEndpointUrl(e.target.value)}
@@ -469,7 +471,7 @@ export function ConnectAIModal({
             {(selected === 'chatgpt_oauth' || selected === 'huggingface_oauth') ? (
               <div>
                 <label
-                  htmlFor="oauth-client-id"
+                  htmlFor={`${idPrefix}-oauth-client-id`}
                   className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
                 >
                   {selected === 'huggingface_oauth'
@@ -477,7 +479,7 @@ export function ConnectAIModal({
                     : 'OpenAI Dynamic Client ID (optional override)'}
                 </label>
                 <input
-                  id="oauth-client-id"
+                  id={`${idPrefix}-oauth-client-id`}
                   type="text"
                   value={oauthClientId}
                   onChange={(e) => setOauthClientId(e.target.value)}
@@ -494,13 +496,13 @@ export function ConnectAIModal({
             {meta.authKind === 'apikey' ? (
               <div>
                 <label
-                  htmlFor="byo-api-key"
+                  htmlFor={`${idPrefix}-api-key`}
                   className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
                 >
                   API Key (stored only in browser localStorage)
                 </label>
                 <input
-                  id="byo-api-key"
+                  id={`${idPrefix}-api-key`}
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
@@ -553,9 +555,11 @@ export function ConnectAIModal({
             ) : null}
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button type="button" onClick={onClose} className="bv-btn bv-btn-secondary">
-                Cancel
-              </button>
+              {onCancel ? (
+                <button type="button" onClick={onCancel} className="bv-btn bv-btn-secondary">
+                  Cancel
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={busy}
@@ -579,6 +583,32 @@ export function ConnectAIModal({
           </div>
         </div>
       </div>
+  );
+}
+
+export function ConnectAIModal({
+  open,
+  onClose,
+  connection,
+  onSaveConnection,
+  onNotify,
+}: ConnectAIModalProps) {
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="Zero-Vault Client BYO-AI"
+      subtitle="Keys & OAuth tokens live strictly in your browser (localStorage). Server stores zero user keys."
+      size="lg"
+    >
+      <ByoAiSettingsPanel
+        active={open}
+        connection={connection}
+        onSaveConnection={onSaveConnection}
+        onNotify={onNotify}
+        onCancel={onClose}
+        onDone={onClose}
+      />
     </ModalDialog>
   );
 }

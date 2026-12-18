@@ -1957,6 +1957,8 @@ export function createApp(ports: AppPorts) {
 
       if (ports.ai.isAvailable()) {
         const visionImages: MultimodalImageInput[] = [];
+        const existingDraftImages: Array<{ index: number; cardNumber: number; url?: string }> = [];
+
         if (body.images?.length && ports.storage.get) {
           for (const att of body.images) {
             const key = extractUploadKeyFromAttachment(att);
@@ -1975,26 +1977,61 @@ export function createApp(ports: AppPorts) {
               // Skip unreadable attachment gracefully
             }
           }
+        } else if (currentDrafts.length > 0 && ports.storage.get) {
+          const seenKeys = new Set<string>();
+          for (let draftIdx = 0; draftIdx < currentDrafts.length && visionImages.length < 5; draftIdx += 1) {
+            const draft = currentDrafts[draftIdx];
+            for (const url of draft.imageUrls ?? []) {
+              if (visionImages.length >= 5) break;
+              const key = extractUploadKeyFromAttachment({ url });
+              if (!key || seenKeys.has(key)) continue;
+              seenKeys.add(key);
+              try {
+                const obj = await ports.storage.get(key);
+                if (!obj || obj.data.byteLength === 0 || obj.data.byteLength > MAX_VISION_BYTES) {
+                  continue;
+                }
+                visionImages.push({
+                  mimeType: obj.contentType || 'image/png',
+                  base64: uint8ArrayToBase64(obj.data),
+                });
+                existingDraftImages.push({
+                  index: visionImages.length - 1,
+                  cardNumber: draftIdx + 1,
+                  url,
+                });
+              } catch {
+                // Skip unreadable draft image gracefully
+              }
+            }
+          }
         }
 
-        const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
-          tier: 'fast',
-          system: QUICK_LIST_SYSTEM_PROMPT,
-          prompt: buildQuickListUserPrompt({
-            text: body.text,
-            history: (body.history ?? []).slice(-10),
-            currentDrafts,
-            images: body.images,
-            projectName: body.projectName,
-            projectVisibility: body.projectVisibility,
-          }),
-          jsonSchema: QUICK_LIST_JSON_SCHEMA,
-          maxOutputTokens: 1600,
-          ...(visionImages.length > 0 ? { images: visionImages } : {}),
+        const userPrompt = buildQuickListUserPrompt({
+          text: body.text,
+          history: (body.history ?? []).slice(-10),
+          currentDrafts,
+          images: body.images,
+          ...(existingDraftImages.length > 0 ? { existingDraftImages } : {}),
+          projectName: body.projectName,
+          projectVisibility: body.projectVisibility,
         });
-        const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
-        if (reconciled) {
-          return c.json(reconciled);
+
+        const tiers: Array<'fast' | 'frontier'> =
+          visionImages.length > 0 ? ['fast', 'frontier'] : ['fast'];
+        for (const tier of tiers) {
+          const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
+            tier,
+            system: QUICK_LIST_SYSTEM_PROMPT,
+            prompt: userPrompt,
+            jsonSchema: QUICK_LIST_JSON_SCHEMA,
+            maxOutputTokens: 1600,
+            ...(visionImages.length > 0 ? { images: visionImages } : {}),
+          });
+          const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
+          if (reconciled) {
+            return c.json(reconciled);
+          }
         }
       }
 
