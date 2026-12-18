@@ -247,4 +247,82 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
     );
     expect(tooManyRes.status).toBe(400);
   });
+
+  it('orders photographed listings first with photosFirst=true and filters with hasImages=true', async () => {
+    const cookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    const form = new FormData();
+    form.append('file', new Blob([tinyPng], { type: 'image/png' }), 'photo.png');
+    const uploadRes = await env.app.fetch(
+      new Request('http://localhost/api/uploads', {
+        method: 'POST',
+        headers: { cookie },
+        body: form,
+      })
+    );
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { url: string };
+
+    const photoItemRes = await env.app.fetch(
+      new Request('http://localhost/api/items', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          intent: 'offer_trade',
+          itemKind: 'physical',
+          category: 'Electronics',
+          name: 'Photographed Synth Module',
+          description: 'Has crisp photos for testing photosFirst ordering.',
+          imageUrls: [uploaded.url],
+        }),
+      })
+    );
+    expect(photoItemRes.status).toBe(201);
+
+    // Create a newer text-only item afterwards
+    const textItemRes = await env.app.fetch(
+      new Request('http://localhost/api/items', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          intent: 'want',
+          itemKind: 'physical',
+          category: 'Electronics',
+          name: 'Newer Text-Only Want',
+          description: 'Created after the photo listing with no images.',
+          imageUrls: [],
+        }),
+      })
+    );
+    expect(textItemRes.status).toBe(201);
+
+    const photosFirstRes = await env.app.fetch(
+      new Request('http://localhost/api/items?sort=newest&photosFirst=true&limit=20')
+    );
+    expect(photosFirstRes.status).toBe(200);
+    const pfBody = (await photosFirstRes.json()) as {
+      items: Array<{ name: string; imageUrls: string[] }>;
+    };
+    expect(pfBody.items.length).toBeGreaterThan(1);
+    expect(pfBody.items[0].imageUrls.length).toBeGreaterThan(0);
+
+    // All photographed items must precede all text-only items
+    const firstTextIdx = pfBody.items.findIndex((i) => i.imageUrls.length === 0);
+    expect(firstTextIdx).toBeGreaterThan(0);
+    expect(pfBody.items.slice(firstTextIdx).every((i) => i.imageUrls.length === 0)).toBe(true);
+
+    const hasImagesRes = await env.app.fetch(
+      new Request('http://localhost/api/items?hasImages=true&limit=20')
+    );
+    expect(hasImagesRes.status).toBe(200);
+    const hiBody = (await hasImagesRes.json()) as {
+      items: Array<{ imageUrls: string[] }>;
+    };
+    expect(hiBody.items.length).toBeGreaterThan(0);
+    expect(hiBody.items.every((i) => i.imageUrls.length > 0)).toBe(true);
+  });
 });

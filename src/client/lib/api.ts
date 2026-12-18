@@ -127,6 +127,8 @@ export interface ItemsFilterParams {
   deliveryMethod?: DeliveryMethod | '';
   minScore?: number | null;
   sort?: 'best_match' | 'newest' | 'closest' | 'highest_rated';
+  hasImages?: boolean;
+  photosFirst?: boolean;
   page?: number;
   limit?: number;
   ownerId?: string;
@@ -550,6 +552,8 @@ export const api = {
       deliveryMethod: filters.deliveryMethod,
       minScore: filters.minScore,
       sort: filters.sort,
+      hasImages: filters.hasImages ? 'true' : undefined,
+      photosFirst: filters.photosFirst ? 'true' : undefined,
       page: filters.page,
       limit: filters.limit,
       ownerId: filters.ownerId,

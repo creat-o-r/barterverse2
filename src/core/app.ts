@@ -460,6 +460,18 @@ export function createApp(ports: AppPorts) {
     sort: z
       .enum(['newest', 'closest', 'rating', 'highest_rated', 'best_match'])
       .optional(),
+    hasImages: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) =>
+        v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined
+      ),
+    photosFirst: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) =>
+        v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined
+      ),
     ownerId: z.string().optional(),
     status: z.enum(ITEM_STATUSES).optional(),
     page: z.coerce.number().int().min(1).default(1),
@@ -928,6 +940,14 @@ export function createApp(ports: AppPorts) {
         whereClauses.push(`jsonb_exists(i.delivery_methods, ${addParam(delivery)})`);
       }
 
+      const hasImagesSql =
+        "(jsonb_typeof(i.image_urls) = 'array' AND jsonb_array_length(i.image_urls) > 0)";
+      if (query.hasImages === true) {
+        whereClauses.push(hasImagesSql);
+      } else if (query.hasImages === false) {
+        whereClauses.push(`NOT ${hasImagesSql}`);
+      }
+
       if (me) {
         const viewerParam = addParam(me.id);
         whereClauses.push(
@@ -979,6 +999,9 @@ export function createApp(ports: AppPorts) {
         orderBySql = 'u.rating_avg DESC, u.trades_completed DESC, i.created_at DESC';
       } else if (query.sort === 'best_match' && query.q && query.q.trim().length > 0) {
         orderBySql = 'text_rank DESC, i.created_at DESC';
+      }
+      if (query.photosFirst === true) {
+        orderBySql = `(CASE WHEN ${hasImagesSql} THEN 1 ELSE 0 END) DESC, ${orderBySql}`;
       }
 
       const offset = (query.page - 1) * query.limit;
