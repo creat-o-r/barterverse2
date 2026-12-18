@@ -408,10 +408,10 @@ export function ProfileModal({
           res.displayArea && res.displayArea !== 'My Neighborhood'
             ? res.displayArea
             : nearest?.displayArea ?? res.displayArea;
-        if (area) setLocArea(area);
+        if (area) setLocArea((prev) => (prev.trim() ? prev : area));
       } catch {
         const nearest = findNearestCuratedPlace(lat, lng);
-        if (nearest) setLocArea(nearest.displayArea);
+        if (nearest) setLocArea((prev) => (prev.trim() ? prev : nearest.displayArea));
       }
     }
   }
