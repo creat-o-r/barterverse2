@@ -27,7 +27,10 @@ ANTHROPIC_API_KEY=
 # GEMINI_MODEL_FAST=gemini-4-hydrogen
 # CF_AI_MODEL_FRONTIER=@cf/meta/llama-4-scout-17b-16e-instruct
 
-# Optional Open Decentralized Node Identity
+# Optional Open Decentralized Node Identity & Federation
 # NODE_NAME=BarterVerse Community Node
 # NODE_REGION=global-edge
 # NODE_MODE=standalone
+# NODE_PROFILE=full
+# BOOTSTRAP_PEERS=
+# NODE_SIGNING_PRIVATE_KEY=

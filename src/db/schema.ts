@@ -34,6 +34,7 @@ import {
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  NodeProfile,
   PeerStatus,
 } from '../core/network/protocol';
 
@@ -548,6 +549,12 @@ export const collabVotes = pgTable(
   (t) => [uniqueIndex('collab_votes_entry_user_uniq').on(t.entryId, t.userId)]
 );
 
+export const nodeSettings = pgTable('node_settings', {
+  key: text('key').primaryKey(),
+  valueJson: jsonb('value_json').$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const networkPeers = pgTable(
   'network_peers',
   {
@@ -557,11 +564,56 @@ export const networkPeers = pgTable(
     name: text('name').notNull(),
     protocolVersion: text('protocol_version').notNull().default('barterverse/0.1'),
     region: text('region'),
+    profile: text('profile').$type<NodeProfile>().notNull().default('full'),
+    publicKey: text('public_key'),
     status: text('status').$type<PeerStatus>().notNull().default('proposed'),
     capabilitiesJson: jsonb('capabilities_json').$type<string[]>().notNull().default([]),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    lastSyncError: text('last_sync_error'),
+    syncedItemsCount: integer('synced_items_count').notNull().default(0),
     addedByUserId: text('added_by_user_id').references(() => user.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('network_peers_status_idx').on(t.status, t.createdAt)]
+);
+
+export const remoteItems = pgTable(
+  'remote_items',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    peerId: text('peer_id')
+      .notNull()
+      .references(() => networkPeers.id, { onDelete: 'cascade' }),
+    originNode: text('origin_node').notNull(),
+    canonicalUri: text('canonical_uri').notNull().unique(),
+    remoteItemId: text('remote_item_id').notNull(),
+    intent: text('intent').$type<ItemIntent>().notNull(),
+    itemKind: text('item_kind').$type<ItemKind>().notNull().default('physical'),
+    flexibility: text('flexibility').$type<Flexibility>().notNull().default('category'),
+    condition: text('condition').$type<ItemCondition>().notNull().default('good'),
+    category: text('category').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    imageUrls: jsonb('image_urls').$type<string[]>().notNull().default([]),
+    specifications: jsonb('specifications').$type<Record<string, string>>().notNull().default({}),
+    estimatedValueTier: integer('estimated_value_tier').notNull().default(3),
+    deliveryMethods: jsonb('delivery_methods')
+      .$type<DeliveryMethod[]>()
+      .notNull()
+      .default(['public_meetup']),
+    displayArea: text('display_area'),
+    desiredCategories: jsonb('desired_categories').$type<string[]>().notNull().default([]),
+    desiredSummary: text('desired_summary'),
+    ownerHandle: text('owner_handle').notNull(),
+    ownerRatingAvg: doublePrecision('owner_rating_avg').notNull().default(0),
+    ownerTradesCompleted: integer('owner_trades_completed').notNull().default(0),
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    remoteUpdatedAt: timestamp('remote_updated_at', { withTimezone: true }).notNull().defaultNow(),
+    syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('remote_items_peer_updated_idx').on(t.peerId, t.remoteUpdatedAt),
+    index('remote_items_intent_cat_idx').on(t.intent, t.category),
+  ]
 );

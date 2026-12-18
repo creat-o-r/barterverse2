@@ -387,6 +387,12 @@ const BOOTSTRAP_STATEMENTS: string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "collab_votes_entry_user_uniq" ON "collab_votes" ("entry_id", "user_id");`,
 
+  `CREATE TABLE IF NOT EXISTS "node_settings" (
+    "key" text PRIMARY KEY NOT NULL,
+    "value_json" jsonb NOT NULL,
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+
   `CREATE TABLE IF NOT EXISTS "network_peers" (
     "id" text PRIMARY KEY NOT NULL,
     "origin" text NOT NULL UNIQUE,
@@ -394,13 +400,53 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "name" text NOT NULL,
     "protocol_version" text NOT NULL DEFAULT 'barterverse/0.1',
     "region" text,
+    "profile" text NOT NULL DEFAULT 'full',
+    "public_key" text,
     "status" text NOT NULL DEFAULT 'proposed',
     "capabilities_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
     "last_seen_at" timestamptz,
+    "last_synced_at" timestamptz,
+    "last_sync_error" text,
+    "synced_items_count" integer NOT NULL DEFAULT 0,
     "added_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
     "created_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "profile" text NOT NULL DEFAULT 'full';`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "public_key" text;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "last_synced_at" timestamptz;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "last_sync_error" text;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "synced_items_count" integer NOT NULL DEFAULT 0;`,
   `CREATE INDEX IF NOT EXISTS "network_peers_status_idx" ON "network_peers" ("status", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "remote_items" (
+    "id" text PRIMARY KEY NOT NULL,
+    "peer_id" text NOT NULL REFERENCES "network_peers"("id") ON DELETE CASCADE,
+    "origin_node" text NOT NULL,
+    "canonical_uri" text NOT NULL UNIQUE,
+    "remote_item_id" text NOT NULL,
+    "intent" text NOT NULL,
+    "item_kind" text NOT NULL DEFAULT 'physical',
+    "flexibility" text NOT NULL DEFAULT 'category',
+    "condition" text NOT NULL DEFAULT 'good',
+    "category" text NOT NULL,
+    "name" text NOT NULL,
+    "description" text NOT NULL,
+    "image_urls" jsonb NOT NULL DEFAULT '[]'::jsonb,
+    "specifications" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "estimated_value_tier" integer NOT NULL DEFAULT 3,
+    "delivery_methods" jsonb NOT NULL DEFAULT '["public_meetup"]'::jsonb,
+    "display_area" text,
+    "desired_categories" jsonb NOT NULL DEFAULT '[]'::jsonb,
+    "desired_summary" text,
+    "owner_handle" text NOT NULL,
+    "owner_rating_avg" double precision NOT NULL DEFAULT 0,
+    "owner_trades_completed" integer NOT NULL DEFAULT 0,
+    "signature_verified" boolean NOT NULL DEFAULT false,
+    "remote_updated_at" timestamptz NOT NULL DEFAULT now(),
+    "synced_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "remote_items_peer_updated_idx" ON "remote_items" ("peer_id", "remote_updated_at");`,
+  `CREATE INDEX IF NOT EXISTS "remote_items_intent_cat_idx" ON "remote_items" ("intent", "category");`,
 ];
 
 export async function bootstrapDatabase(execSql: (stmt: string) => Promise<void>): Promise<void> {

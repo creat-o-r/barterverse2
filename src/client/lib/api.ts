@@ -27,8 +27,10 @@ import type {
   CollabEntryKind,
   CollabEntryStatus,
   NodeManifest,
+  NodeProfile,
   PeerStatus,
   PortableItemEnvelope,
+  ProtocolConformanceReport,
 } from '../../core/network/protocol';
 import type { QuickListImageAttachment } from '../../core/quick-list';
 import {
@@ -369,9 +371,14 @@ export interface NetworkPeerDTO {
   name: string;
   protocolVersion: string;
   region: string | null;
+  profile?: NodeProfile;
+  publicKey?: string | null;
   status: PeerStatus;
   capabilities: string[];
   lastSeenAt: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncError?: string | null;
+  syncedItemsCount?: number;
   addedByUserId: string | null;
   addedByName?: string | null;
   createdAt: string;
@@ -380,10 +387,57 @@ export interface NetworkPeerDTO {
 export interface NetworkFeedResponse {
   protocolVersion: string;
   originNode: string;
+  publicKey?: string | null;
+  keyAlgorithm?: 'Ed25519' | null;
   page: number;
   limit: number;
   total: number;
   items: PortableItemEnvelope[];
+}
+
+export interface RemoteItemDTO {
+  id: string;
+  peerId: string;
+  peerName: string;
+  peerProfile: NodeProfile;
+  originNode: string;
+  canonicalUri: string;
+  remoteItemId: string;
+  intent: ItemIntent;
+  itemKind: ItemKind;
+  flexibility: Flexibility;
+  condition: ItemCondition;
+  category: string;
+  name: string;
+  description: string;
+  imageUrls: string[];
+  specifications: Record<string, string>;
+  deliveryMethods: DeliveryMethod[];
+  displayArea: string | null;
+  desiredCategories: string[];
+  desiredSummary: string | null;
+  ownerHandle: string;
+  ownerRatingAvg: number;
+  ownerTradesCompleted: number;
+  signatureVerified: boolean;
+  remoteUpdatedAt: string;
+  syncedAt: string;
+}
+
+export interface RemoteItemsListResponse {
+  items: RemoteItemDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface ImportMyDataResponse {
+  ok: boolean;
+  importedLocations: number;
+  importedProjects: number;
+  importedItems: number;
+  skippedItems: number;
 }
 
 export class ApiError extends Error {
@@ -999,8 +1053,53 @@ export const api = {
       method: 'DELETE',
     });
   },
+  verifyProtocolPeer(origin: string) {
+    return request<ProtocolConformanceReport>('/api/network/verify', {
+      method: 'POST',
+      body: JSON.stringify({ origin }),
+    });
+  },
+  syncNetworkPeers() {
+    return request<{
+      syncedPeers: number;
+      upsertedItems: number;
+      rejectedItems: number;
+      errors: string[];
+    }>('/api/network/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listRemoteItems(
+    filters: {
+      q?: string;
+      intent?: ItemIntent | '';
+      category?: string;
+      itemKind?: ItemKind | '';
+      peerOrigin?: string;
+      page?: number;
+      limit?: number;
+    } = {}
+  ) {
+    const qs = buildQuery({
+      q: filters.q,
+      intent: filters.intent,
+      category: filters.category,
+      itemKind: filters.itemKind,
+      peerOrigin: filters.peerOrigin,
+      page: filters.page,
+      limit: filters.limit,
+    });
+    return request<RemoteItemsListResponse>(`/api/network/remote-items${qs}`);
+  },
   getExportMeUrl() {
     return '/api/network/export/me';
+  },
+  importMyData(bundle: unknown) {
+    return request<ImportMyDataResponse>('/api/network/import/me', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
+    });
   },
   getCollabSummary(runCheck = false) {
     return request<CollabSummaryDTO>(`/api/collab/summary${runCheck ? '?runCheck=1' : ''}`);

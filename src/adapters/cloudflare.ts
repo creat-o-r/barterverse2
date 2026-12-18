@@ -7,6 +7,7 @@ import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
+import { bootstrapConfiguredPeers } from '../core/network/federation';
 import type {
   AppPorts,
   DbPort,
@@ -61,6 +62,9 @@ export interface WorkerEnv {
   NODE_NAME?: string;
   NODE_REGION?: string;
   NODE_MODE?: string;
+  NODE_PROFILE?: string;
+  BOOTSTRAP_PEERS?: string;
+  NODE_SIGNING_PRIVATE_KEY?: string;
 }
 
 interface RoomMessageRow {
@@ -84,6 +88,8 @@ interface WsAttachment {
 
 let bootstrappedConnection: string | null = null;
 let bootstrapPromise: Promise<void> | null = null;
+let bootstrapPeersKey: string | null = null;
+let bootstrapPeersPromise: Promise<void> | null = null;
 let stagingSeedChecked = false;
 let stagingSeedPromise: Promise<void> | null = null;
 
@@ -97,12 +103,35 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       SELECT
         to_regclass('public.items') AS items_reg,
         to_regclass('public.collab_entries') AS collab_reg,
-        to_regclass('public.network_peers') AS peers_reg
+        to_regclass('public.network_peers') AS peers_reg,
+        to_regclass('public.remote_items') AS remote_reg,
+        to_regclass('public.node_settings') AS settings_reg,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'network_peers'
+            AND column_name = 'last_synced_at'
+        ) AS has_sync_col
     `);
     const row = check.rows?.[0] as
-      | { items_reg?: string | null; collab_reg?: string | null; peers_reg?: string | null }
+      | {
+          items_reg?: string | null;
+          collab_reg?: string | null;
+          peers_reg?: string | null;
+          remote_reg?: string | null;
+          settings_reg?: string | null;
+          has_sync_col?: boolean;
+        }
       | undefined;
-    if (!row?.items_reg || !row?.collab_reg || !row?.peers_reg) {
+    if (
+      !row?.items_reg ||
+      !row?.collab_reg ||
+      !row?.peers_reg ||
+      !row?.remote_reg ||
+      !row?.settings_reg ||
+      !row?.has_sync_col
+    ) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
       });
@@ -587,7 +616,7 @@ async function createWorkerPorts(
           },
         }
       : {}),
-    baseUrl: env.BETTER_AUTH_URL ?? origin,
+    baseUrl: env.BETTER_AUTH_URL?.trim() || origin,
     authSecret: env.BETTER_AUTH_SECRET,
     googleClientId: env.GOOGLE_CLIENT_ID,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET,
@@ -595,8 +624,28 @@ async function createWorkerPorts(
     nodeName: env.NODE_NAME,
     nodeRegion: env.NODE_REGION,
     nodeMode: env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
+    nodeProfile: env.NODE_PROFILE?.trim() === 'protocol_only' ? 'protocol_only' : 'full',
+    bootstrapPeers: (env.BOOTSTRAP_PEERS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    allowLocalPeers: false,
+    nodeSigningPrivateKey: env.NODE_SIGNING_PRIVATE_KEY,
   };
   portsRef = ports;
+
+  if (ports.bootstrapPeers && ports.bootstrapPeers.length > 0) {
+    const pKey = `${connStr}:${ports.bootstrapPeers.join(',')}`;
+    if (bootstrapPeersKey !== pKey) {
+      bootstrapPeersKey = pKey;
+      bootstrapPeersPromise = bootstrapConfiguredPeers(ports)
+        .then(() => undefined)
+        .catch(() => undefined);
+    }
+    if (bootstrapPeersPromise) {
+      await bootstrapPeersPromise;
+    }
+  }
 
   // Auto-seed strictly in staging (never production) if demo users are not yet present
   if (environment === 'staging' && !stagingSeedChecked) {
@@ -670,6 +719,7 @@ export default {
       if (
         url.pathname.startsWith('/api/') ||
         url.pathname.startsWith('/.well-known/') ||
+        (ports.nodeProfile === 'protocol_only' && url.pathname === '/') ||
         isItemHtmlRequest
       ) {
         return await app.fetch(request, env, ctx);
@@ -684,7 +734,10 @@ export default {
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     const { ports, closePoolAfterBackground } = await createWorkerPorts(env, ctx);
     ctx.waitUntil(
-      drainPendingJobs(ports, 25)
+      (async () => {
+        await ports.jobs.enqueue('sync_peer_feeds', { scheduled: true });
+        await drainPendingJobs(ports, 25);
+      })()
         .catch((err) => {
           console.error('[cloudflare] scheduled job drain error:', err);
         })
