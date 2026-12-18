@@ -426,6 +426,14 @@ export function App() {
     setProfileOpen(true);
   }
 
+  function openAiSettings() {
+    if (user) {
+      openProfile('ai');
+    } else {
+      setConnectAiOpen(true);
+    }
+  }
+
   async function refreshUserAndData() {
     await qc.invalidateQueries({ queryKey: ['me'] });
     await qc.invalidateQueries({ queryKey: ['items'] });
@@ -503,7 +511,7 @@ export function App() {
         onOpenSingleList={() => openList('single')}
         onStartQuickList={(promptText) => openList('quick', promptText)}
         onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
-        onOpenConnectAi={() => setConnectAiOpen(true)}
+        onOpenConnectAi={openAiSettings}
         onOpenProfile={openProfile}
         experimentsMode={experimentsMode}
         pendingTradesCount={pendingTradesCount}
@@ -590,7 +598,7 @@ export function App() {
               setCollabTab('test');
               setCollabOpen(true);
             }}
-            onOpenConnectAi={() => setConnectAiOpen(true)}
+            onOpenConnectAi={openAiSettings}
             onOpenProfile={openProfile}
             onRequireAuth={() => setAuthOpen(true)}
             onOpenCreateItem={() => openList('single')}
@@ -726,10 +734,7 @@ export function App() {
         onSetTheme={handleSetTheme}
         byoConnection={byoConnection}
         platformAiProvider={healthQuery.data?.aiProvider ?? null}
-        onOpenConnectAi={() => {
-          setProfileOpen(false);
-          setConnectAiOpen(true);
-        }}
+        onSaveByoConnection={handleSaveByo}
         pushState={pushState}
         pwaState={pwa}
       />
