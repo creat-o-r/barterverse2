@@ -1192,7 +1192,7 @@ export function OpenCollabModal({
                     {manifest?.nodeId ?? 'bv-node'} · {manifest?.protocolVersion ?? 'barterverse/0.1'} ·{' '}
                     {manifest?.mode ?? 'standalone'}
                     {typeof manifest?.stats?.remoteItems === 'number'
-                      ? ` · ${manifest.stats.remoteItems} remote indexed`
+                      ? ` · ${manifest.stats.remoteItems} shared from peers`
                       : ''}
                     {manifest?.gitSha ? ` · sha ${manifest.gitSha.slice(0, 7)}` : ''}
                   </p>
@@ -1529,8 +1529,8 @@ export function OpenCollabModal({
 
             {peers.length === 0 ? (
               <p className="text-xs text-[var(--text-muted)] text-center py-2">
-                Running standalone. Propose an HTTPS BarterVerse peer above to join the federated
-                directory.
+                Running standalone. Connect another BarterVerse community hub above to share listings
+                across communities.
               </p>
             ) : (
               <div className="space-y-2">

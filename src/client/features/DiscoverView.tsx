@@ -555,7 +555,7 @@ export function DiscoverView({
               }`}
             >
               <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Include federated network</span>
+              <span>Other communities</span>
             </button>
           </div>
         )}
@@ -1094,26 +1094,27 @@ export function DiscoverView({
         </div>
       ) : null}
 
-      {/* Federated Network Listings */}
+      {/* From Other Communities */}
       {includeFederated && !isMyListings ? (
         <div className="space-y-3 pt-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
               <Globe className="w-4 h-4 text-[var(--accent-indigo)]" />
-              <span>Federated Network Listings ({remoteQuery.data?.total ?? remoteItems.length})</span>
+              <span>From Other Communities ({remoteQuery.data?.total ?? remoteItems.length})</span>
             </h2>
             <span className="text-[11px] text-[var(--text-muted)]">
-              Synced from active barterverse/0.1 peer nodes
+              Shared listings from connected BarterVerse communities
             </span>
           </div>
 
           {remoteQuery.isLoading ? (
             <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
-              Loading federated peer listings…
+              Loading listings from other communities…
             </div>
           ) : remoteItems.length === 0 ? (
             <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
-              No synced peer listings yet. Add and sync an active peer in Open Lab → Network.
+              No listings from other communities yet. Connect another community hub in Open Lab →
+              Network.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1154,7 +1155,7 @@ export function DiscoverView({
                               {badge.label}
                             </span>
                             <span className="rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-indigo)]">
-                              Federated · {originHost}
+                              From {remote.peerName || originHost}
                             </span>
                             {remote.signatureVerified ? (
                               <span
@@ -1210,10 +1211,11 @@ export function DiscoverView({
                         href={remote.canonicalUri}
                         target="_blank"
                         rel="noreferrer"
+                        title={`Open on ${originHost}`}
                         className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
                       >
                         <ExternalLink className="w-3 h-3" />
-                        <span>Open on origin node</span>
+                        <span>View listing</span>
                       </a>
                     </div>
                   </article>
