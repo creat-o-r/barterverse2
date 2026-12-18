@@ -4,6 +4,15 @@ import type { CommsMessageDTO, CommsRoomScope } from '../comms/types';
 export const ITEM_INTENTS = ['offer_trade', 'offer_gift', 'want'] as const;
 export type ItemIntent = (typeof ITEM_INTENTS)[number];
 
+export const LISTING_SCOPES = ['specific', 'general'] as const;
+export type ListingScope = (typeof LISTING_SCOPES)[number];
+
+export const MATCH_SCOPES = ['exact', 'sub_listing', 'partial'] as const;
+export type MatchScope = (typeof MATCH_SCOPES)[number];
+
+export const PROPOSAL_KINDS = ['full', 'partial'] as const;
+export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
+
 export const ITEM_KINDS = ['physical', 'service', 'digital'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -205,8 +214,22 @@ export const returnWantDraftSchema = z.object({
 });
 export type ReturnWantDraft = z.infer<typeof returnWantDraftSchema>;
 
+export const subListingDraftSchema = z.object({
+  name: z.string().min(2).max(180),
+  category: z.string().min(1).max(80).optional(),
+  description: z.string().max(4000).optional(),
+  itemKind: z.enum(ITEM_KINDS).optional(),
+  flexibility: z.enum(FLEXIBILITIES).optional(),
+  condition: z.enum(ITEM_CONDITIONS).optional(),
+  specifications: z.record(z.string(), z.string()).default({}),
+  estimatedValueTier: z.number().int().min(1).max(5).optional(),
+});
+export type SubListingDraft = z.input<typeof subListingDraftSchema>;
+
 export const createItemSchema = z.object({
   intent: z.enum(ITEM_INTENTS),
+  listingScope: z.enum(LISTING_SCOPES).default('specific'),
+  parentItemId: z.string().optional().nullable(),
   itemKind: z.enum(ITEM_KINDS).default('physical'),
   flexibility: z.enum(FLEXIBILITIES).default('category'),
   condition: z.enum(ITEM_CONDITIONS).default('good'),
@@ -229,10 +252,11 @@ export const createItemSchema = z.object({
   desiredCategories: z.array(z.string().max(80)).max(10).default([]),
   desiredSummary: z.string().max(1000).optional().nullable(),
   returnWants: z.array(returnWantDraftSchema).max(5).default([]),
+  subListings: z.array(subListingDraftSchema).max(10).default([]),
   projectId: z.string().optional().nullable(),
 });
-export type CreateItemInput = z.infer<typeof createItemSchema>;
-export type NormalizedCreateItemInput = Omit<CreateItemInput, 'estimatedValueTier'> & {
+export type CreateItemInput = z.input<typeof createItemSchema>;
+export type NormalizedCreateItemInput = Omit<z.infer<typeof createItemSchema>, 'estimatedValueTier'> & {
   estimatedValueTier: number;
 };
 
@@ -290,6 +314,10 @@ export interface MatchItemSummary {
   ownerRatingAvg: number;
   ownerTradesCompleted: number;
   intent: ItemIntent;
+  listingScope: ListingScope;
+  parentItemId: string | null;
+  parentItemName?: string | null;
+  subListingCount?: number;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -314,6 +342,8 @@ export interface MatchResultCard {
   strategyVersion: string;
   source: 'cached_edge' | 'live_strategy' | 'user_override';
   badge: 'instant' | 'ai_verified' | 'byo_ai';
+  matchScope?: MatchScope;
+  matchScopeNote?: string;
   signals: EdgeSignals;
   finalScore: number;
   isGiftOverride: boolean;
@@ -353,6 +383,8 @@ export interface GoldenFixtureItemSpec {
   id: string;
   ownerId: string;
   intent: ItemIntent;
+  listingScope?: ListingScope;
+  parentItemId?: string | null;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;

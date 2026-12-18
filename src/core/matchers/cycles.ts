@@ -3,6 +3,7 @@ import {
   type CycleHop,
   type CycleProposal,
   type ItemIntent,
+  type ListingScope,
   type MatchItemSummary,
 } from '../domain/types';
 import type { DbPort } from '../ports';
@@ -25,6 +26,8 @@ export interface GraphEdge {
 export interface CycleNodeItem {
   summary: MatchItemSummary;
   intent: ItemIntent;
+  listingScope: ListingScope;
+  parentItemId: string | null;
   estimatedValueTier: number;
   linkedOfferId: string | null;
   openToThirdParty: boolean;
@@ -50,6 +53,8 @@ export function candidateToCycleNodeItem(
   return {
     summary: toMatchItemSummary(rec, distanceKm),
     intent: rec.intent,
+    listingScope: rec.listingScope ?? 'specific',
+    parentItemId: rec.parentItemId ?? null,
     estimatedValueTier: rec.estimatedValueTier,
     linkedOfferId: rec.linkedOfferId,
     openToThirdParty: rec.openToThirdPartyOverride ?? rec.ownerPreferences.openToThirdParty,
@@ -88,8 +93,13 @@ export function solveCyclesFromGraph(
     if (fromIt.summary.status !== 'available' || toIt.summary.status !== 'available') return false;
     if (fromIt.intent !== 'offer_trade' && fromIt.intent !== 'offer_gift') return false;
 
-    // Hop-level value tier parity (unless gift)
-    if (fromIt.intent !== 'offer_gift' && toIt.intent !== 'offer_gift') {
+    // Hop-level value tier parity (unless gift or general listing)
+    if (
+      fromIt.intent !== 'offer_gift' &&
+      toIt.intent !== 'offer_gift' &&
+      fromIt.listingScope !== 'general' &&
+      toIt.listingScope !== 'general'
+    ) {
       if (Math.abs(fromIt.estimatedValueTier - toIt.estimatedValueTier) > 1) {
         return false;
       }
@@ -129,8 +139,12 @@ export function solveCyclesFromGraph(
       const toIt = itemsById.get(e.toItemId)!;
       const nextFromIt = itemsById.get(next.fromItemId)!;
 
-      // If want is linked to a specific offer, ensure that offer is what's being traded out
-      if (toIt.linkedOfferId && toIt.linkedOfferId !== next.fromItemId) {
+      // If want is linked to a specific offer, ensure that offer (or its sub-listing) is what's being traded out
+      if (
+        toIt.linkedOfferId &&
+        toIt.linkedOfferId !== next.fromItemId &&
+        toIt.linkedOfferId !== nextFromIt.parentItemId
+      ) {
         return null;
       }
 
@@ -138,8 +152,13 @@ export function solveCyclesFromGraph(
         return null;
       }
 
-      // Zero-drift value conservation per participant: |received - given| <= 1
-      if (fromIt.intent !== 'offer_gift' && nextFromIt.intent !== 'offer_gift') {
+      // Zero-drift value conservation per participant: |received - given| <= 1 (unless gift or general)
+      if (
+        fromIt.intent !== 'offer_gift' &&
+        nextFromIt.intent !== 'offer_gift' &&
+        fromIt.listingScope !== 'general' &&
+        nextFromIt.listingScope !== 'general'
+      ) {
         if (Math.abs(fromIt.estimatedValueTier - nextFromIt.estimatedValueTier) > 1) {
           return null;
         }
@@ -327,6 +346,8 @@ export async function findCyclesForItem(
       ownerRatingAvg: Number(row.owner_rating_avg ?? 0),
       ownerTradesCompleted: Number(row.owner_trades_completed ?? 0),
       intent: row.intent as ItemIntent,
+      listingScope: (row.listing_scope as ListingScope) ?? 'specific',
+      parentItemId: row.parent_item_id == null ? null : String(row.parent_item_id),
       itemKind: row.item_kind as MatchItemSummary['itemKind'],
       flexibility: row.flexibility as MatchItemSummary['flexibility'],
       condition: row.condition as MatchItemSummary['condition'],
@@ -350,6 +371,8 @@ export async function findCyclesForItem(
     itemsById.set(summary.id, {
       summary,
       intent: summary.intent,
+      listingScope: summary.listingScope,
+      parentItemId: summary.parentItemId,
       estimatedValueTier: summary.estimatedValueTier,
       linkedOfferId: row.linked_offer_id == null ? null : String(row.linked_offer_id),
       openToThirdParty: Boolean(prefs.openToThirdParty ?? true),

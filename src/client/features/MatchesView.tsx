@@ -184,6 +184,7 @@ export function MatchesView({
   const [loadingExplainId, setLoadingExplainId] = useState<string | null>(null);
   const [deepMatching, setDeepMatching] = useState(false);
   const [proposingKey, setProposingKey] = useState<string | null>(null);
+  const [partialScopes, setPartialScopes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!user) return;
@@ -395,11 +396,18 @@ export function MatchesView({
       }
 
       const cand = card.candidateItem;
+      const customScope = partialScopes[cand.id]?.trim() || null;
+      const isPartialProposal =
+        card.matchScope === 'partial' ||
+        queryItem.listingScope === 'general' ||
+        cand.listingScope === 'general';
       const legs: Array<{
         fromUserId: string;
         toUserId: string;
         itemId: string;
         wantItemId?: string | null;
+        isPartial?: boolean;
+        specifiedScope?: string | null;
       }> = [];
 
       if (card.isGiftOverride || cand.intent === 'offer_gift') {
@@ -407,6 +415,8 @@ export function MatchesView({
           fromUserId: cand.ownerId,
           toUserId: user.id,
           itemId: cand.id,
+          isPartial: cand.listingScope === 'general',
+          specifiedScope: cand.listingScope === 'general' ? customScope : null,
         });
       } else if (queryItem.intent === 'want') {
         legs.push({
@@ -414,12 +424,15 @@ export function MatchesView({
           toUserId: user.id,
           itemId: cand.id,
           wantItemId: queryItem.id,
+          isPartial: cand.listingScope === 'general',
+          specifiedScope: cand.listingScope === 'general' ? customScope : null,
         });
         if (card.reciprocalItem) {
           legs.push({
             fromUserId: user.id,
             toUserId: cand.ownerId,
             itemId: card.reciprocalItem.id,
+            isPartial: card.reciprocalItem.listingScope === 'general',
           });
         }
       } else {
@@ -428,6 +441,8 @@ export function MatchesView({
           toUserId: cand.ownerId,
           itemId: queryItem.id,
           wantItemId: cand.id,
+          isPartial: queryItem.listingScope === 'general',
+          specifiedScope: queryItem.listingScope === 'general' ? customScope : null,
         });
         const returnItem = cand.intent === 'want' ? card.reciprocalItem : cand;
         if (returnItem) {
@@ -436,6 +451,8 @@ export function MatchesView({
             toUserId: user.id,
             itemId: returnItem.id,
             wantItemId: queryItem.id,
+            isPartial: returnItem.listingScope === 'general',
+            specifiedScope: returnItem.listingScope === 'general' ? customScope : null,
           });
         }
       }
@@ -443,8 +460,11 @@ export function MatchesView({
       await api.createTrade({
         title: card.isGiftOverride
           ? `Gift: ${cand.name}`
-          : `Swap: ${queryItem.name} ↔ ${cand.name}`,
+          : isPartialProposal
+            ? `Partial Swap: ${queryItem.name} ↔ ${cand.name}`
+            : `Swap: ${queryItem.name} ↔ ${cand.name}`,
         notes: card.signals.bundleAdjustment?.note ?? '',
+        proposalKind: isPartialProposal ? 'partial' : 'full',
         cycleDepth: 2,
         legs,
       });
@@ -623,6 +643,11 @@ export function MatchesView({
               ) : (
                 myItems.map((item) => (
                   <option key={item.id} value={item.id}>
+                    {item.listingScope === 'general'
+                      ? '[General] '
+                      : item.parentItemId
+                        ? '↳ '
+                        : ''}
                     {intentTag(item.intent)} · {item.name}
                   </option>
                 ))
@@ -658,6 +683,25 @@ export function MatchesView({
             </button>
           </div>
         </div>
+
+        {/* Quick sub-listing switcher when matching a general listing */}
+        {queryItem?.listingScope === 'general' && queryItem.subListings && queryItem.subListings.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1">
+            <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+              Explore sub-listings:
+            </span>
+            {queryItem.subListings.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setSelectedItemId(sub.id)}
+                className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5 rounded-full"
+              >
+                ↳ {sub.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         {/* Collapsible Advanced Matcher Options */}
         {advancedVisible ? (
@@ -857,6 +901,22 @@ export function MatchesView({
                           </span>
                         ) : null}
 
+                        {card.matchScope === 'partial' ? (
+                          <span
+                            className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold"
+                            style={{
+                              backgroundColor: 'var(--accent-indigo-soft)',
+                              color: 'var(--accent-indigo)',
+                            }}
+                          >
+                            Partial Match
+                          </span>
+                        ) : card.matchScope === 'sub_listing' ? (
+                          <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                            Sub-Listing
+                          </span>
+                        ) : null}
+
                         {card.badge === 'byo_ai' ? (
                           <span
                             className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
@@ -969,6 +1029,11 @@ export function MatchesView({
                         <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">
                           {cand.description}
                         </p>
+                        {card.matchScopeNote ? (
+                          <p className="text-[11px] text-[var(--accent-indigo)] mt-1 font-medium">
+                            {card.matchScopeNote}
+                          </p>
+                        ) : null}
                         <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
                           {onSelectTrader ? (
                             <button
@@ -1017,6 +1082,27 @@ export function MatchesView({
                           <span className="font-bold">Heads up: </span>
                           <span>{card.signals.dealbreakers.join('; ')}</span>
                         </div>
+                      </div>
+                    ) : null}
+
+                    {card.matchScope === 'partial' && !card.isGiftOverride ? (
+                      <div>
+                        <label
+                          htmlFor={`match-partial-scope-${cand.id}`}
+                          className="sr-only"
+                        >
+                          Partial offer scope (optional)
+                        </label>
+                        <input
+                          id={`match-partial-scope-${cand.id}`}
+                          type="text"
+                          value={partialScopes[cand.id] ?? ''}
+                          onChange={(e) =>
+                            setPartialScopes((p) => ({ ...p, [cand.id]: e.target.value }))
+                          }
+                          placeholder="Partial offer scope (optional, e.g. softbox only)"
+                          className="bv-input text-xs"
+                        />
                       </div>
                     ) : null}
 
@@ -1159,7 +1245,9 @@ export function MatchesView({
                             ? 'Sending…'
                             : card.isGiftOverride
                               ? 'Claim Gift'
-                              : 'Propose Swap'}
+                              : card.matchScope === 'partial'
+                                ? 'Propose Partial Swap'
+                                : 'Propose Swap'}
                         </span>
                       </button>
                     </div>

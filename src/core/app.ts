@@ -75,6 +75,7 @@ import {
   deleteProjectWithGuard,
   resolveItemLocations,
   validateAndNormalizeItemInput,
+  validateParentAttachment,
 } from './domain/guards';
 import {
   acceptTrade,
@@ -96,9 +97,12 @@ import {
   ITEM_KINDS,
   itemLocationSchema,
   ITEM_STATUSES,
+  LISTING_SCOPES,
   MATCHER_EXECUTION_MODES,
   MOTIVATIONS,
   OUTCOME_EVENT_TYPES,
+  PROPOSAL_KINDS,
+  subListingDraftSchema,
   TRADE_TIMINGS,
   USER_PRIVACIES,
   type CreateItemInput,
@@ -111,6 +115,7 @@ import {
   type ItemIntent,
   type ItemKind,
   type ItemLocationEntry,
+  type ListingScope,
   type OutcomeEventType,
 } from './domain/types';
 import { fitWeightsAndCalibration, approveWeightProposal, rollbackWeightProposal } from './learning/fitter';
@@ -303,7 +308,14 @@ function normalizeSerializedLocations(
 function serializeItemRow(
   row: typeof items.$inferSelect,
   owner?: { name: string; ratingAvg: number; tradesCompleted: number } | null,
-  extras?: { distanceKm?: number | null; linkedReturnWants?: unknown[] }
+  extras?: {
+    distanceKm?: number | null;
+    linkedReturnWants?: unknown[];
+    parentItemName?: string | null;
+    subListingCount?: number;
+    parentItem?: unknown | null;
+    subListings?: unknown[];
+  }
 ) {
   return {
     id: row.id,
@@ -312,6 +324,12 @@ function serializeItemRow(
     ownerRatingAvg: owner?.ratingAvg ?? 0,
     ownerTradesCompleted: owner?.tradesCompleted ?? 0,
     intent: row.intent,
+    listingScope: row.listingScope ?? 'specific',
+    parentItemId: row.parentItemId ?? null,
+    parentItemName: extras?.parentItemName ?? null,
+    ...(extras?.subListingCount !== undefined ? { subListingCount: extras.subListingCount } : {}),
+    ...(extras?.parentItem !== undefined ? { parentItem: extras.parentItem } : {}),
+    ...(extras?.subListings !== undefined ? { subListings: extras.subListings } : {}),
     itemKind: row.itemKind,
     flexibility: row.flexibility,
     condition: row.condition,
@@ -466,7 +484,12 @@ export function createApp(ports: AppPorts) {
     );
     const itemIds = Array.from(
       new Set(
-        legs.flatMap((l) => (l.wantItemId ? [l.itemId, l.wantItemId] : [l.itemId]))
+        legs.flatMap((l) => {
+          const ids = [l.itemId];
+          if (l.wantItemId) ids.push(l.wantItemId);
+          if (l.subItemId) ids.push(l.subItemId);
+          return ids;
+        })
       )
     );
 
@@ -481,6 +504,8 @@ export function createApp(ports: AppPorts) {
               name: items.name,
               imageUrls: items.imageUrls,
               intent: items.intent,
+              listingScope: items.listingScope,
+              parentItemId: items.parentItemId,
             })
             .from(items)
             .where(inArray(items.id, itemIds))
@@ -497,6 +522,7 @@ export function createApp(ports: AppPorts) {
       title: o.title,
       notes: o.notes,
       status: o.status,
+      proposalKind: o.proposalKind ?? 'full',
       cycleDepth: o.cycleDepth,
       expiresAt: toIsoString(o.expiresAt)!,
       createdAt: toIsoString(o.createdAt)!,
@@ -507,6 +533,7 @@ export function createApp(ports: AppPorts) {
         .map((l) => {
           const item = itemById.get(l.itemId);
           const want = l.wantItemId ? itemById.get(l.wantItemId) : undefined;
+          const sub = l.subItemId ? itemById.get(l.subItemId) : undefined;
           return {
             id: l.id,
             tradeOfferId: l.tradeOfferId,
@@ -518,8 +545,14 @@ export function createApp(ports: AppPorts) {
             itemName: item?.name ?? 'Item',
             itemImageUrl: item?.imageUrls?.[0] ?? null,
             itemIntent: item?.intent,
+            itemListingScope: item?.listingScope ?? 'specific',
+            itemParentItemId: item?.parentItemId ?? null,
             wantItemId: l.wantItemId,
             wantItemName: want?.name ?? null,
+            isPartial: l.isPartial ?? false,
+            specifiedScope: l.specifiedScope ?? null,
+            subItemId: l.subItemId ?? null,
+            subItemName: sub?.name ?? null,
           };
         }),
       participants: participants
@@ -705,6 +738,14 @@ export function createApp(ports: AppPorts) {
   const itemsQuerySchema = z.object({
     q: z.string().optional(),
     intent: z.enum(ITEM_INTENTS).optional(),
+    listingScope: z.enum(LISTING_SCOPES).optional(),
+    parentItemId: z.string().optional(),
+    topLevelOnly: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) =>
+        v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined
+      ),
     category: z.string().optional(),
     itemKind: z.enum(ITEM_KINDS).optional(),
     condition: z.enum(ITEM_CONDITIONS).optional(),
@@ -819,6 +860,8 @@ export function createApp(ports: AppPorts) {
     clientId: z.string().optional(),
     existingItemId: z.string().optional().nullable(),
     intent: z.enum(ITEM_INTENTS),
+    listingScope: z.enum(LISTING_SCOPES).default('specific'),
+    parentItemId: z.string().optional().nullable(),
     itemKind: z.enum(ITEM_KINDS).default('physical'),
     flexibility: z.enum(FLEXIBILITIES).default('category'),
     condition: z.enum(ITEM_CONDITIONS).default('good'),
@@ -843,6 +886,7 @@ export function createApp(ports: AppPorts) {
         })
       )
       .default([]),
+    subListings: z.array(subListingDraftSchema).max(10).default([]),
   });
 
   const quickListParseSchema = z
@@ -945,6 +989,7 @@ export function createApp(ports: AppPorts) {
   const proposeTradeSchema = z.object({
     title: z.string().min(1).max(160),
     notes: z.string().max(2000).optional(),
+    proposalKind: z.enum(PROPOSAL_KINDS).optional(),
     cycleDepth: z.number().int().min(2).max(5).optional(),
     expiresInHours: z.number().int().min(1).max(720).optional(),
     legs: z
@@ -954,6 +999,9 @@ export function createApp(ports: AppPorts) {
           toUserId: z.string().min(1),
           itemId: z.string().min(1),
           wantItemId: z.string().nullable().optional(),
+          isPartial: z.boolean().optional(),
+          specifiedScope: z.string().max(500).nullable().optional(),
+          subItemId: z.string().nullable().optional(),
         })
       )
       .min(1)
@@ -1523,6 +1571,15 @@ export function createApp(ports: AppPorts) {
       if (query.intent) {
         whereClauses.push(`i.intent = ${addParam(query.intent)}`);
       }
+      if (query.listingScope) {
+        whereClauses.push(`i.listing_scope = ${addParam(query.listingScope)}`);
+      }
+      if (query.parentItemId) {
+        whereClauses.push(`i.parent_item_id = ${addParam(query.parentItemId)}`);
+      }
+      if (query.topLevelOnly === true) {
+        whereClauses.push('i.parent_item_id IS NULL');
+      }
       if (query.category) {
         whereClauses.push(`lower(i.category) = lower(${addParam(query.category.trim())})`);
       }
@@ -1625,6 +1682,10 @@ export function createApp(ports: AppPorts) {
         owner_rating_avg: number;
         owner_trades_completed: number;
         intent: ItemIntent;
+        listing_scope: ListingScope;
+        parent_item_id: string | null;
+        parent_item_name: string | null;
+        sub_listing_count: number | string;
         item_kind: ItemKind;
         flexibility: Flexibility;
         condition: ItemCondition;
@@ -1656,12 +1717,14 @@ export function createApp(ports: AppPorts) {
 
       const rows = await ports.db.rawQuery<ItemRawRow>(
         `SELECT
-           i.id, i.owner_id, i.intent, i.item_kind, i.flexibility, i.condition, i.status,
+           i.id, i.owner_id, i.intent, i.listing_scope, i.parent_item_id, i.item_kind, i.flexibility, i.condition, i.status,
            i.category, i.name, i.description, i.image_urls, i.specifications,
            i.estimated_value_tier, i.location_id, i.lat, i.lng, i.display_area, i.locations,
            i.delivery_methods, i.available_from, i.available_until, i.fixed_date,
            i.logistics_notes, i.desired_categories, i.desired_summary, i.linked_offer_id,
            i.created_at, i.updated_at,
+           p.name AS parent_item_name,
+           (SELECT COUNT(*)::int FROM items sub WHERE sub.parent_item_id = i.id AND sub.status = 'available') AS sub_listing_count,
            u.name AS owner_name,
            u.rating_avg AS owner_rating_avg,
            u.trades_completed AS owner_trades_completed,
@@ -1670,6 +1733,7 @@ export function createApp(ports: AppPorts) {
            COUNT(*) OVER() AS total_count
          FROM items i
          INNER JOIN "user" u ON u.id = i.owner_id
+         LEFT JOIN items p ON p.id = i.parent_item_id
          ${whereSql}
          ORDER BY ${orderBySql}
          LIMIT ${limitP} OFFSET ${offsetP}`,
@@ -1684,6 +1748,10 @@ export function createApp(ports: AppPorts) {
         ownerRatingAvg: Number(r.owner_rating_avg ?? 0),
         ownerTradesCompleted: Number(r.owner_trades_completed ?? 0),
         intent: r.intent,
+        listingScope: r.listing_scope ?? 'specific',
+        parentItemId: r.parent_item_id ?? null,
+        parentItemName: r.parent_item_name ?? null,
+        subListingCount: Number(r.sub_listing_count ?? 0),
         itemKind: r.item_kind,
         flexibility: r.flexibility,
         condition: r.condition,
@@ -1825,10 +1893,28 @@ export function createApp(ports: AppPorts) {
 
       if (!row) return c.json({ error: 'Item not found' }, 404);
 
-      const linkedWants = await db
-        .select()
-        .from(items)
-        .where(eq(items.linkedOfferId, id));
+      const [linkedWants, subRows, parentRow] = await Promise.all([
+        db.select().from(items).where(eq(items.linkedOfferId, id)),
+        db
+          .select()
+          .from(items)
+          .where(eq(items.parentItemId, id))
+          .orderBy(desc(items.createdAt)),
+        row.item.parentItemId
+          ? db
+              .select({
+                item: items,
+                ownerName: user.name,
+                ownerRatingAvg: user.ratingAvg,
+                ownerTradesCompleted: user.tradesCompleted,
+              })
+              .from(items)
+              .innerJoin(user, eq(items.ownerId, user.id))
+              .where(eq(items.id, row.item.parentItemId))
+              .limit(1)
+              .then((r) => r[0] ?? null)
+          : Promise.resolve(null),
+      ]);
 
       const ownerInfo = {
         name: row.ownerName,
@@ -1836,9 +1922,23 @@ export function createApp(ports: AppPorts) {
         tradesCompleted: row.ownerTradesCompleted,
       };
 
+      const serializedParent = parentRow
+        ? serializeItemRow(parentRow.item, {
+            name: parentRow.ownerName,
+            ratingAvg: parentRow.ownerRatingAvg,
+            tradesCompleted: parentRow.ownerTradesCompleted,
+          })
+        : null;
+
       return c.json({
         item: serializeItemRow(row.item, ownerInfo, {
           linkedReturnWants: linkedWants.map((w) => serializeItemRow(w, ownerInfo)),
+          parentItemName: serializedParent?.name ?? null,
+          parentItem: serializedParent,
+          subListingCount: subRows.filter((s) => s.status === 'available').length,
+          subListings: subRows.map((s) =>
+            serializeItemRow(s, ownerInfo, { parentItemName: row.item.name })
+          ),
         }),
       });
     })
@@ -1847,7 +1947,11 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
       try {
-        const { item, spawnedWants } = await createItemWithReturnWants(ports, me.id, body);
+        const { item, spawnedWants, spawnedSubListings } = await createItemWithReturnWants(
+          ports,
+          me.id,
+          body
+        );
         const ownerInfo = {
           name: me.name,
           ratingAvg: me.ratingAvg,
@@ -1855,14 +1959,91 @@ export function createApp(ports: AppPorts) {
         };
         return c.json(
           {
-            item: serializeItemRow(item, ownerInfo),
+            item: serializeItemRow(item, ownerInfo, {
+              subListingCount: spawnedSubListings.length,
+              subListings: spawnedSubListings.map((s) =>
+                serializeItemRow(s, ownerInfo, { parentItemName: item.name })
+              ),
+            }),
             createdReturnWants: spawnedWants.map((w) => serializeItemRow(w, ownerInfo)),
+            createdSubListings: spawnedSubListings.map((s) =>
+              serializeItemRow(s, ownerInfo, { parentItemName: item.name })
+            ),
           },
           201
         );
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : 'Invalid item payload' },
+          400
+        );
+      }
+    })
+    .post('/api/items/:id/sub-listings', zValidator('json', subListingDraftSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const parentId = c.req.param('id');
+      const draft = c.req.valid('json');
+
+      const [parent] = await db.select().from(items).where(eq(items.id, parentId)).limit(1);
+      if (!parent) return c.json({ error: 'Parent listing not found' }, 404);
+      if (parent.ownerId !== me.id && me.role !== 'admin') {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      if (parent.listingScope !== 'general') {
+        return c.json({ error: 'Sub-listings can only be added to a general listing' }, 400);
+      }
+
+      try {
+        const itemKind = draft.itemKind ?? parent.itemKind;
+        const { item } = await createItemWithReturnWants(ports, parent.ownerId, {
+          intent: parent.intent,
+          listingScope: 'specific',
+          parentItemId: parent.id,
+          itemKind,
+          flexibility: draft.flexibility ?? parent.flexibility,
+          condition:
+            itemKind === 'physical' ? (draft.condition ?? parent.condition) : 'not_applicable',
+          category: (draft.category ?? parent.category).trim(),
+          name: draft.name.trim(),
+          description:
+            draft.description?.trim() ||
+            `${draft.name.trim()} (specified sub-listing of ${parent.name})`,
+          imageUrls: [],
+          specifications: draft.specifications ?? {},
+          estimatedValueTier: draft.estimatedValueTier,
+          locationId: parent.locationId,
+          lat: parent.lat,
+          lng: parent.lng,
+          displayArea: parent.displayArea,
+          deliveryMethods: parent.deliveryMethods?.length
+            ? parent.deliveryMethods
+            : ['public_meetup'],
+          availableFrom: parent.availableFrom ? parent.availableFrom.toISOString() : null,
+          availableUntil: parent.availableUntil ? parent.availableUntil.toISOString() : null,
+          fixedDate: parent.fixedDate ? parent.fixedDate.toISOString() : null,
+          logisticsNotes: parent.logisticsNotes,
+          desiredCategories: parent.intent === 'offer_gift' ? [] : (parent.desiredCategories ?? []),
+          desiredSummary: parent.intent === 'offer_gift' ? null : parent.desiredSummary,
+          returnWants: [],
+          subListings: [],
+          projectId: null,
+        });
+        const ownerInfo = {
+          name: me.name,
+          ratingAvg: me.ratingAvg,
+          tradesCompleted: me.tradesCompleted,
+        };
+        return c.json(
+          {
+            item: serializeItemRow(item, ownerInfo, { parentItemName: parent.name }),
+            parentItem: serializeItemRow(parent, ownerInfo),
+          },
+          201
+        );
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : 'Invalid sub-listing payload' },
           400
         );
       }
@@ -1904,7 +2085,49 @@ export function createApp(ports: AppPorts) {
 
       const nextIntent = patch.intent ?? existing.intent;
       const nextItemKind = patch.itemKind ?? existing.itemKind;
-      const nextFlexibility = nextIntent === 'offer_gift' ? 'any' : (patch.flexibility ?? existing.flexibility);
+      const nextFlexibility =
+        nextIntent === 'offer_gift' ? 'any' : (patch.flexibility ?? existing.flexibility);
+      const nextListingScope = patch.listingScope ?? existing.listingScope;
+      const nextParentItemId =
+        nextListingScope === 'general'
+          ? null
+          : patch.parentItemId !== undefined
+            ? patch.parentItemId?.trim() || null
+            : existing.parentItemId;
+
+      if (existing.listingScope === 'general' && nextListingScope === 'specific') {
+        const [childRow] = await db
+          .select({ total: count() })
+          .from(items)
+          .where(eq(items.parentItemId, id));
+        if (Number(childRow?.total ?? 0) > 0) {
+          return c.json(
+            { error: 'Cannot switch a general listing to specific while sub-listings are attached' },
+            409
+          );
+        }
+      }
+
+      if (patch.listingScope === 'general' && patch.parentItemId) {
+        return c.json({ error: 'General listings cannot be nested under a parent listing' }, 400);
+      }
+
+      if (nextParentItemId) {
+        try {
+          await validateParentAttachment(db, {
+            ownerId: existing.ownerId,
+            itemId: existing.id,
+            listingScope: nextListingScope,
+            intent: nextIntent,
+            parentItemId: nextParentItemId,
+          });
+        } catch (err) {
+          return c.json(
+            { error: err instanceof Error ? err.message : 'Invalid parent listing attachment' },
+            400
+          );
+        }
+      }
       const nextName = patch.name?.trim() ?? existing.name;
       const nextCategory = patch.category?.trim() ?? existing.category;
       const nextDescription = patch.description?.trim() ?? existing.description;
@@ -1988,6 +2211,8 @@ export function createApp(ports: AppPorts) {
         .update(items)
         .set({
           intent: nextIntent,
+          listingScope: nextListingScope,
+          parentItemId: nextParentItemId,
           itemKind: nextItemKind,
           flexibility: nextFlexibility,
           condition: nextCondition,
@@ -2087,6 +2312,8 @@ export function createApp(ports: AppPorts) {
 
       if (ports.ai.isAvailable()) {
         const visionImages: MultimodalImageInput[] = [];
+        const existingDraftImages: Array<{ index: number; cardNumber: number; url?: string }> = [];
+
         if (body.images?.length && ports.storage.get) {
           for (const att of body.images) {
             const key = extractUploadKeyFromAttachment(att);
@@ -2105,26 +2332,61 @@ export function createApp(ports: AppPorts) {
               // Skip unreadable attachment gracefully
             }
           }
+        } else if (currentDrafts.length > 0 && ports.storage.get) {
+          const seenKeys = new Set<string>();
+          for (let draftIdx = 0; draftIdx < currentDrafts.length && visionImages.length < 5; draftIdx += 1) {
+            const draft = currentDrafts[draftIdx];
+            for (const url of draft.imageUrls ?? []) {
+              if (visionImages.length >= 5) break;
+              const key = extractUploadKeyFromAttachment({ url });
+              if (!key || seenKeys.has(key)) continue;
+              seenKeys.add(key);
+              try {
+                const obj = await ports.storage.get(key);
+                if (!obj || obj.data.byteLength === 0 || obj.data.byteLength > MAX_VISION_BYTES) {
+                  continue;
+                }
+                visionImages.push({
+                  mimeType: obj.contentType || 'image/png',
+                  base64: uint8ArrayToBase64(obj.data),
+                });
+                existingDraftImages.push({
+                  index: visionImages.length - 1,
+                  cardNumber: draftIdx + 1,
+                  url,
+                });
+              } catch {
+                // Skip unreadable draft image gracefully
+              }
+            }
+          }
         }
 
-        const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
-          tier: 'fast',
-          system: QUICK_LIST_SYSTEM_PROMPT,
-          prompt: buildQuickListUserPrompt({
-            text: body.text,
-            history: (body.history ?? []).slice(-10),
-            currentDrafts,
-            images: body.images,
-            projectName: body.projectName,
-            projectVisibility: body.projectVisibility,
-          }),
-          jsonSchema: QUICK_LIST_JSON_SCHEMA,
-          maxOutputTokens: 1600,
-          ...(visionImages.length > 0 ? { images: visionImages } : {}),
+        const userPrompt = buildQuickListUserPrompt({
+          text: body.text,
+          history: (body.history ?? []).slice(-10),
+          currentDrafts,
+          images: body.images,
+          ...(existingDraftImages.length > 0 ? { existingDraftImages } : {}),
+          projectName: body.projectName,
+          projectVisibility: body.projectVisibility,
         });
-        const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
-        if (reconciled) {
-          return c.json(reconciled);
+
+        const tiers: Array<'fast' | 'frontier'> =
+          visionImages.length > 0 ? ['fast', 'frontier'] : ['fast'];
+        for (const tier of tiers) {
+          const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
+            tier,
+            system: QUICK_LIST_SYSTEM_PROMPT,
+            prompt: userPrompt,
+            jsonSchema: QUICK_LIST_JSON_SCHEMA,
+            maxOutputTokens: 1600,
+            ...(visionImages.length > 0 ? { images: visionImages } : {}),
+          });
+          const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
+          if (reconciled) {
+            return c.json(reconciled);
+          }
         }
       }
 
@@ -2176,6 +2438,11 @@ export function createApp(ports: AppPorts) {
         const existing = draft.existingItemId ? existingRowsMap.get(draft.existingItemId) : undefined;
         const input: CreateItemInput = {
           intent: draft.intent,
+          listingScope: draft.listingScope ?? existing?.listingScope ?? 'specific',
+          parentItemId:
+            (draft.listingScope ?? existing?.listingScope ?? 'specific') === 'general'
+              ? null
+              : (draft.parentItemId ?? existing?.parentItemId ?? null),
           itemKind: draft.itemKind,
           flexibility: draft.flexibility,
           condition: draft.condition,
@@ -2205,16 +2472,48 @@ export function createApp(ports: AppPorts) {
             flexibility: w.flexibility ?? 'category',
             estimatedValueTier: w.estimatedValueTier,
           })),
+          subListings: (draft.listingScope ?? 'specific') === 'general' ? (draft.subListings ?? []) : [],
           projectId: null,
         };
+        let normalizedInput;
         try {
-          const { normalized } = validateAndNormalizeItemInput(input);
-          prepared.push({ existing, input: normalized });
+          normalizedInput = validateAndNormalizeItemInput(input).normalized;
+          prepared.push({ existing, input: normalizedInput });
         } catch (err) {
           return c.json(
             { error: err instanceof Error ? err.message : 'Invalid Quick-List item payload' },
             400
           );
+        }
+        if (existing) {
+          if (existing.listingScope === 'general' && normalizedInput.listingScope === 'specific') {
+            const [childRow] = await db
+              .select({ total: count() })
+              .from(items)
+              .where(eq(items.parentItemId, existing.id));
+            if (Number(childRow?.total ?? 0) > 0) {
+              return c.json(
+                { error: 'Cannot switch a general listing to specific while sub-listings are attached' },
+                409
+              );
+            }
+          }
+          if (normalizedInput.parentItemId) {
+            try {
+              await validateParentAttachment(db, {
+                ownerId: existing.ownerId,
+                itemId: existing.id,
+                listingScope: normalizedInput.listingScope,
+                intent: normalizedInput.intent,
+                parentItemId: normalizedInput.parentItemId,
+              });
+            } catch (err) {
+              return c.json(
+                { error: err instanceof Error ? err.message : 'Invalid parent listing attachment' },
+                400
+              );
+            }
+          }
         }
       }
 
@@ -2303,6 +2602,8 @@ export function createApp(ports: AppPorts) {
           .update(items)
           .set({
             intent: normalized.intent,
+            listingScope: normalized.listingScope,
+            parentItemId: normalized.parentItemId,
             itemKind: normalized.itemKind,
             flexibility: normalized.flexibility,
             condition: normalized.condition,
@@ -2392,6 +2693,70 @@ export function createApp(ports: AppPorts) {
               })
               .returning();
             await ports.jobs.enqueue('materialize_edges', { itemId: spawned.id });
+          }
+        }
+
+        if (normalized.listingScope === 'general' && normalized.subListings.length > 0) {
+          const existingSubs = await db
+            .select({ name: items.name })
+            .from(items)
+            .where(eq(items.parentItemId, existing.id));
+          const existingSubNames = new Set(existingSubs.map((s) => s.name.trim().toLowerCase()));
+
+          for (const subDraft of normalized.subListings) {
+            const subKey = subDraft.name.trim().toLowerCase();
+            if (existingSubNames.has(subKey)) continue;
+            existingSubNames.add(subKey);
+            const subKind = subDraft.itemKind ?? normalized.itemKind;
+            const subCondition =
+              subKind === 'physical' ? (subDraft.condition ?? normalized.condition) : 'not_applicable';
+            const subCategory = (subDraft.category ?? normalized.category).trim();
+            const subName = subDraft.name.trim();
+            const subDesc = (
+              subDraft.description?.trim() || `${subName} (specified sub-listing of ${updated.name})`
+            ).slice(0, 4000);
+            const subText = buildItemEmbeddingText({
+              name: subName,
+              category: subCategory,
+              description: subDesc,
+              specifications: subDraft.specifications ?? {},
+              condition: subCondition,
+            });
+            const sVecs = await ports.ai.embed([subText]).catch(() => []);
+            const subEmbedding =
+              Array.isArray(sVecs[0]) && sVecs[0].length === 384
+                ? sVecs[0]
+                : embedTextDeterministic(subText);
+            const [spawnedSub] = await db
+              .insert(items)
+              .values({
+                ownerId: me.id,
+                intent: normalized.intent,
+                listingScope: 'specific',
+                parentItemId: updated.id,
+                itemKind: subKind,
+                flexibility: subDraft.flexibility ?? normalized.flexibility,
+                condition: subCondition,
+                status: 'available',
+                category: subCategory,
+                name: subName,
+                description: subDesc,
+                imageUrls: [],
+                specifications: subDraft.specifications ?? {},
+                estimatedValueTier: subDraft.estimatedValueTier ?? normalized.estimatedValueTier,
+                locationId: existing.locationId,
+                lat: existing.lat,
+                lng: existing.lng,
+                displayArea: existing.displayArea,
+                deliveryMethods: normalized.deliveryMethods,
+                desiredCategories: normalized.desiredCategories,
+                desiredSummary: normalized.desiredSummary ?? null,
+                linkedOfferId: null,
+                embedding: subEmbedding,
+                desiredEmbedding: nextDesiredEmbedding,
+              })
+              .returning();
+            await ports.jobs.enqueue('materialize_edges', { itemId: spawnedSub.id });
           }
         }
 
@@ -2519,11 +2884,27 @@ export function createApp(ports: AppPorts) {
         minScore: query.minScore,
       });
 
+      const subListings =
+        itemRow.item.listingScope === 'general'
+          ? await db
+              .select()
+              .from(items)
+              .where(eq(items.parentItemId, itemId))
+              .orderBy(desc(items.createdAt))
+          : [];
+
+      const ownerInfo = {
+        name: itemRow.ownerName,
+        ratingAvg: itemRow.ownerRatingAvg,
+        tradesCompleted: itemRow.ownerTradesCompleted,
+      };
+
       return c.json({
-        queryItem: serializeItemRow(itemRow.item, {
-          name: itemRow.ownerName,
-          ratingAvg: itemRow.ownerRatingAvg,
-          tradesCompleted: itemRow.ownerTradesCompleted,
+        queryItem: serializeItemRow(itemRow.item, ownerInfo, {
+          subListingCount: subListings.filter((s) => s.status === 'available').length,
+          subListings: subListings.map((s) =>
+            serializeItemRow(s, ownerInfo, { parentItemName: itemRow.item.name })
+          ),
         }),
         strategyId: res.strategyUsed,
         compareStrategyId: res.compareStrategyId ?? null,

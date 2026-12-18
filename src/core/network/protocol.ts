@@ -5,6 +5,7 @@ import type {
   ItemCondition,
   ItemIntent,
   ItemKind,
+  ListingScope,
 } from '../domain/types';
 
 export const BARTERVERSE_PROTOCOL_VERSION = 'barterverse/0.1';
@@ -292,6 +293,8 @@ export interface PortableItemEnvelope {
   originNode: string;
   itemId: string;
   intent: ItemIntent;
+  listingScope?: ListingScope;
+  parentItemId?: string | null;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -510,6 +513,8 @@ export function toPortableItemEnvelope(
   item: {
     id: string;
     intent: ItemIntent;
+    listingScope?: ListingScope;
+    parentItemId?: string | null;
     itemKind: ItemKind;
     flexibility: Flexibility;
     condition: ItemCondition;
@@ -542,6 +547,8 @@ export function toPortableItemEnvelope(
     originNode: cleanOrigin,
     itemId: item.id,
     intent: item.intent,
+    listingScope: item.listingScope ?? 'specific',
+    parentItemId: item.parentItemId ?? null,
     itemKind: item.itemKind,
     flexibility: item.flexibility,
     condition: item.condition,

@@ -9,6 +9,7 @@ import {
   type ItemKind,
   type ItemLocationEntry,
   type ItemStatus,
+  type ListingScope,
   type LogisticsPreferences,
   type MatchItemSummary,
   type UserPreferences,
@@ -24,6 +25,10 @@ export interface CandidateItemRecord {
   ownerPreferences: UserPreferences;
   ownerLogistics: LogisticsPreferences;
   intent: ItemIntent;
+  listingScope: ListingScope;
+  parentItemId: string | null;
+  parentItemName?: string | null;
+  subListingCount?: number;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -309,6 +314,10 @@ export function toMatchItemSummary(
     ownerRatingAvg: item.ownerRatingAvg,
     ownerTradesCompleted: item.ownerTradesCompleted,
     intent: item.intent,
+    listingScope: item.listingScope ?? 'specific',
+    parentItemId: item.parentItemId ?? null,
+    parentItemName: item.parentItemName ?? null,
+    subListingCount: item.subListingCount ?? 0,
     itemKind: item.itemKind,
     flexibility: item.flexibility,
     condition: item.condition,
@@ -354,6 +363,10 @@ function rowToCandidateRecord(row: Record<string, unknown>): CandidateItemRecord
       ...parseJsonSafe<Partial<LogisticsPreferences>>(row.owner_logistics, {}),
     },
     intent: row.intent as ItemIntent,
+    listingScope: (row.listing_scope as ListingScope) ?? 'specific',
+    parentItemId: row.parent_item_id == null ? null : String(row.parent_item_id),
+    parentItemName: row.parent_item_name == null ? null : String(row.parent_item_name),
+    subListingCount: row.sub_listing_count == null ? 0 : Number(row.sub_listing_count),
     itemKind: row.item_kind as ItemKind,
     flexibility: row.flexibility as Flexibility,
     condition: row.condition as ItemCondition,
@@ -388,6 +401,8 @@ export async function loadCandidateItemById(
   const rows = await db.rawQuery(
     `SELECT
        i.*,
+       p.name AS parent_item_name,
+       (SELECT COUNT(*)::int FROM items sub WHERE sub.parent_item_id = i.id AND sub.status = 'available') AS sub_listing_count,
        u.name AS owner_name,
        u.rating_avg AS owner_rating_avg,
        u.trades_completed AS owner_trades_completed,
@@ -395,6 +410,7 @@ export async function loadCandidateItemById(
        u.logistics_preferences AS owner_logistics
      FROM items i
      JOIN "user" u ON u.id = i.owner_id
+     LEFT JOIN items p ON p.id = i.parent_item_id
      WHERE i.id = $1
      LIMIT 1`,
     [itemId]
@@ -452,6 +468,8 @@ export async function stage1And2Recall(
     eligible AS (
       SELECT
         i.*,
+        p.name AS parent_item_name,
+        (SELECT COUNT(*)::int FROM items sub WHERE sub.parent_item_id = i.id AND sub.status = 'available') AS sub_listing_count,
         u.name AS owner_name,
         u.rating_avg AS owner_rating_avg,
         u.trades_completed AS owner_trades_completed,
@@ -465,6 +483,7 @@ export async function stage1And2Recall(
         END AS dist_km
       FROM items i
       JOIN "user" u ON u.id = i.owner_id
+      LEFT JOIN items p ON p.id = i.parent_item_id
       WHERE i.id <> $1
         AND i.owner_id <> $3
         AND i.status = 'available'

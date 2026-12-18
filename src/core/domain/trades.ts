@@ -11,6 +11,26 @@ import {
 } from '../../db/schema';
 import { safeNotifyUsers } from '../notifications/service';
 import type { AppPorts } from '../ports';
+import type { ProposalKind } from './types';
+
+function computeExclusiveItemIds(
+  legs: Array<{
+    itemId: string;
+    isPartial: boolean;
+    subItemId: string | null;
+    listingScope?: string | null;
+  }>
+): string[] {
+  const exclusive = new Set<string>();
+  for (const leg of legs) {
+    if (leg.subItemId) {
+      exclusive.add(leg.subItemId);
+    } else if (!leg.isPartial && leg.listingScope !== 'general') {
+      exclusive.add(leg.itemId);
+    }
+  }
+  return Array.from(exclusive).sort();
+}
 
 class TradeConflictError extends Error {
   constructor(
@@ -51,6 +71,7 @@ export async function proposeTrade(
   input: {
     title: string;
     notes?: string;
+    proposalKind?: ProposalKind;
     cycleDepth?: number;
     expiresInHours?: number;
     legs: Array<{
@@ -58,6 +79,9 @@ export async function proposeTrade(
       toUserId: string;
       itemId: string;
       wantItemId?: string | null;
+      isPartial?: boolean;
+      specifiedScope?: string | null;
+      subItemId?: string | null;
     }>;
   }
 ): Promise<{ ok: boolean; status: number; trade?: any; error?: string }> {
@@ -139,17 +163,40 @@ export async function proposeTrade(
   }
 
   // Verify every leg item is available and owned by leg.fromUserId
+  const subItemIds = Array.from(
+    new Set(input.legs.map((l) => l.subItemId).filter((id): id is string => Boolean(id)))
+  );
+  const wantItemIds = Array.from(
+    new Set(input.legs.map((l) => l.wantItemId).filter((id): id is string => Boolean(id)))
+  );
+  const allReferencedIds = Array.from(new Set([...itemIds, ...subItemIds, ...wantItemIds]));
+
   const legItems = await db
     .select({
       id: items.id,
       ownerId: items.ownerId,
       status: items.status,
       intent: items.intent,
+      listingScope: items.listingScope,
+      parentItemId: items.parentItemId,
     })
     .from(items)
-    .where(inArray(items.id, itemIds));
+    .where(inArray(items.id, allReferencedIds));
 
   const itemById = new Map(legItems.map((i) => [i.id, i]));
+  let hasAnyPartialLeg = false;
+  let hasGeneralWant = false;
+
+  const resolvedLegs: Array<{
+    fromUserId: string;
+    toUserId: string;
+    itemId: string;
+    wantItemId: string | null;
+    isPartial: boolean;
+    specifiedScope: string | null;
+    subItemId: string | null;
+  }> = [];
+
   for (const leg of input.legs) {
     const item = itemById.get(leg.itemId);
     if (!item) {
@@ -169,7 +216,66 @@ export async function proposeTrade(
         error: `Item ${leg.itemId} is currently ${item.status} and unavailable for trade`,
       };
     }
+
+    const subItemId = leg.subItemId?.trim() || null;
+    if (subItemId) {
+      const subItem = itemById.get(subItemId);
+      if (!subItem) {
+        return { ok: false, status: 404, error: `Sub-listing ${subItemId} not found` };
+      }
+      if (subItem.ownerId !== leg.fromUserId) {
+        return { ok: false, status: 403, error: `Sub-listing ${subItemId} is not owned by ${leg.fromUserId}` };
+      }
+      if (subItem.parentItemId !== leg.itemId) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Sub-listing ${subItemId} does not belong to general listing ${leg.itemId}`,
+        };
+      }
+      if (subItem.status !== 'available') {
+        return {
+          ok: false,
+          status: 409,
+          error: `Sub-listing ${subItemId} is currently ${subItem.status} and unavailable for trade`,
+        };
+      }
+    }
+
+    const wantItemId = leg.wantItemId?.trim() || null;
+    if (wantItemId) {
+      const wantItem = itemById.get(wantItemId);
+      if (!wantItem) {
+        return { ok: false, status: 404, error: `Target listing ${wantItemId} not found` };
+      }
+      if (wantItem.status !== 'available') {
+        return {
+          ok: false,
+          status: 409,
+          error: `Target listing ${wantItemId} is currently ${wantItem.status} and unavailable`,
+        };
+      }
+      if (wantItem.listingScope === 'general') {
+        hasGeneralWant = true;
+      }
+    }
+
+    const effectiveIsPartial = Boolean(leg.isPartial) || item.listingScope === 'general';
+    if (effectiveIsPartial) hasAnyPartialLeg = true;
+
+    resolvedLegs.push({
+      fromUserId: leg.fromUserId,
+      toUserId: leg.toUserId,
+      itemId: leg.itemId,
+      wantItemId,
+      isPartial: effectiveIsPartial,
+      specifiedScope: leg.specifiedScope?.trim() || null,
+      subItemId,
+    });
   }
+
+  const effectiveProposalKind: ProposalKind =
+    input.proposalKind === 'partial' || hasAnyPartialLeg || hasGeneralWant ? 'partial' : 'full';
 
   const now = new Date();
   const expiresInHours = Math.max(1, input.expiresInHours ?? 72);
@@ -184,6 +290,7 @@ export async function proposeTrade(
         title: input.title.trim(),
         notes: (input.notes ?? '').trim(),
         status: 'pending',
+        proposalKind: effectiveProposalKind,
         cycleDepth,
         expiresAt,
         createdAt: now,
@@ -194,12 +301,15 @@ export async function proposeTrade(
     const insertedLegs = await tx
       .insert(tradeLegs)
       .values(
-        input.legs.map((l) => ({
+        resolvedLegs.map((l) => ({
           tradeOfferId: offer.id,
           fromUserId: l.fromUserId,
           toUserId: l.toUserId,
           itemId: l.itemId,
-          wantItemId: l.wantItemId ?? null,
+          wantItemId: l.wantItemId,
+          isPartial: l.isPartial,
+          specifiedScope: l.specifiedScope,
+          subItemId: l.subItemId,
         }))
       )
       .returning();
@@ -336,18 +446,23 @@ export async function acceptTrade(
         .from(tradeLegs)
         .where(eq(tradeLegs.tradeOfferId, tradeOfferId));
 
-      const sortedItemIds = Array.from(new Set(legs.map((l) => l.itemId))).sort();
+      const sortedItemIds = Array.from(
+        new Set([
+          ...legs.map((l) => l.itemId),
+          ...legs.map((l) => l.subItemId).filter((id): id is string => Boolean(id)),
+        ])
+      ).sort();
       if (sortedItemIds.length === 0) {
         throw new TradeConflictError(409, 'Trade offer has no item legs to lock');
       }
 
       const lockRes = await tx.execute(
-        sql`SELECT id, status FROM items WHERE id IN (${sql.join(
+        sql`SELECT id, status, listing_scope FROM items WHERE id IN (${sql.join(
           sortedItemIds.map((id) => sql`${id}`),
           sql`, `
         )}) ORDER BY id FOR UPDATE`
       );
-      const lockedRows = extractRows<{ id: string; status: string }>(lockRes);
+      const lockedRows = extractRows<{ id: string; status: string; listing_scope: string }>(lockRes);
 
       if (lockedRows.length !== sortedItemIds.length) {
         throw new TradeConflictError(409, 'One or more items in this trade no longer exist');
@@ -360,37 +475,57 @@ export async function acceptTrade(
         );
       }
 
-      await tx
-        .update(items)
-        .set({ status: 'pending', updatedAt: now })
-        .where(inArray(items.id, sortedItemIds));
+      const scopeByItemId = new Map(lockedRows.map((r) => [r.id, r.listing_scope]));
+      const exclusiveItemIds = computeExclusiveItemIds(
+        legs.map((l) => ({
+          itemId: l.itemId,
+          isPartial: l.isPartial,
+          subItemId: l.subItemId,
+          listingScope: scopeByItemId.get(l.itemId),
+        }))
+      );
+
+      if (exclusiveItemIds.length > 0) {
+        await tx
+          .update(items)
+          .set({ status: 'pending', updatedAt: now })
+          .where(inArray(items.id, exclusiveItemIds));
+      }
 
       await tx
         .update(tradeOffers)
         .set({ status: 'accepted', updatedAt: now })
         .where(eq(tradeOffers.id, tradeOfferId));
 
-      // Auto-cancel other pending trade offers touching any locked item
-      const competingLegs = await tx
-        .select({ tradeOfferId: tradeLegs.tradeOfferId })
-        .from(tradeLegs)
-        .where(
-          and(
-            inArray(tradeLegs.itemId, sortedItemIds),
-            ne(tradeLegs.tradeOfferId, tradeOfferId)
-          )
-        );
-      const competingOfferIds = Array.from(new Set(competingLegs.map((l) => l.tradeOfferId)));
-      if (competingOfferIds.length > 0) {
-        await tx
-          .update(tradeOffers)
-          .set({ status: 'cancelled', updatedAt: now })
+      // Auto-cancel competing pending trade offers ONLY when they exclusively claim a locked item
+      if (exclusiveItemIds.length > 0) {
+        const competingLegs = await tx
+          .select({ tradeOfferId: tradeLegs.tradeOfferId })
+          .from(tradeLegs)
           .where(
             and(
-              inArray(tradeOffers.id, competingOfferIds),
-              eq(tradeOffers.status, 'pending')
+              ne(tradeLegs.tradeOfferId, tradeOfferId),
+              or(
+                and(
+                  inArray(tradeLegs.itemId, exclusiveItemIds),
+                  eq(tradeLegs.isPartial, false)
+                ),
+                inArray(tradeLegs.subItemId, exclusiveItemIds)
+              )
             )
           );
+        const competingOfferIds = Array.from(new Set(competingLegs.map((l) => l.tradeOfferId)));
+        if (competingOfferIds.length > 0) {
+          await tx
+            .update(tradeOffers)
+            .set({ status: 'cancelled', updatedAt: now })
+            .where(
+              and(
+                inArray(tradeOffers.id, competingOfferIds),
+                eq(tradeOffers.status, 'pending')
+              )
+            );
+        }
       }
 
       return {
@@ -516,21 +651,27 @@ export async function confirmTradeCompletion(
       }
 
       const legs = await tx
-        .select({ itemId: tradeLegs.itemId })
+        .select({
+          itemId: tradeLegs.itemId,
+          isPartial: tradeLegs.isPartial,
+          subItemId: tradeLegs.subItemId,
+          listingScope: items.listingScope,
+        })
         .from(tradeLegs)
+        .innerJoin(items, eq(tradeLegs.itemId, items.id))
         .where(eq(tradeLegs.tradeOfferId, tradeOfferId));
-      const itemIds = Array.from(new Set(legs.map((l) => l.itemId)));
+      const exclusiveItemIds = computeExclusiveItemIds(legs);
 
       await tx
         .update(tradeOffers)
         .set({ status: 'completed', updatedAt: now })
         .where(eq(tradeOffers.id, tradeOfferId));
 
-      if (itemIds.length > 0) {
+      if (exclusiveItemIds.length > 0) {
         await tx
           .update(items)
           .set({ status: 'traded', updatedAt: now })
-          .where(inArray(items.id, itemIds));
+          .where(inArray(items.id, exclusiveItemIds));
       }
 
       const participantUserIds = participants.map((p) => p.userId);
@@ -640,18 +781,24 @@ export async function cancelOrRejectTrade(
           .where(eq(tradeParticipants.id, participant.id));
       }
 
-      // If trade had already locked items to 'pending', unlock them back to 'available'
+      // If trade had already locked exclusive items to 'pending', unlock them back to 'available'
       if (offer.status === 'accepted') {
         const legs = await tx
-          .select({ itemId: tradeLegs.itemId })
+          .select({
+            itemId: tradeLegs.itemId,
+            isPartial: tradeLegs.isPartial,
+            subItemId: tradeLegs.subItemId,
+            listingScope: items.listingScope,
+          })
           .from(tradeLegs)
+          .innerJoin(items, eq(tradeLegs.itemId, items.id))
           .where(eq(tradeLegs.tradeOfferId, tradeOfferId));
-        const itemIds = Array.from(new Set(legs.map((l) => l.itemId)));
-        if (itemIds.length > 0) {
+        const exclusiveItemIds = computeExclusiveItemIds(legs);
+        if (exclusiveItemIds.length > 0) {
           await tx
             .update(items)
             .set({ status: 'available', updatedAt: now })
-            .where(and(inArray(items.id, itemIds), eq(items.status, 'pending')));
+            .where(and(inArray(items.id, exclusiveItemIds), eq(items.status, 'pending')));
         }
       }
 

@@ -607,6 +607,7 @@ export function NavShell({
                     platformAiProvider={platformAiProvider}
                     healthStatus={healthStatus}
                     isCheckingHealth={isCheckingHealth}
+                    hideWhenIdleOnMobile
                     onRefreshHealth={onRefreshHealth}
                     onOpenConnectAi={onOpenConnectAi}
                   />

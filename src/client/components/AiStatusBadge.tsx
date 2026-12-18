@@ -25,6 +25,7 @@ export interface AiStatusBadgeProps {
   platformAiProvider: string | null;
   healthStatus: 'loading' | 'ok' | 'error';
   isCheckingHealth: boolean;
+  hideWhenIdleOnMobile?: boolean;
   onRefreshHealth: () => void;
   onOpenConnectAi: () => void;
 }
@@ -91,6 +92,7 @@ export function AiStatusBadge({
   platformAiProvider,
   healthStatus,
   isCheckingHealth,
+  hideWhenIdleOnMobile = false,
   onRefreshHealth,
   onOpenConnectAi,
 }: AiStatusBadgeProps) {
@@ -200,8 +202,16 @@ export function AiStatusBadge({
         ? `AI ready (${platformInfo.label})`
         : 'Connect AI';
 
+  const shouldHideOnMobile = Boolean(hideWhenIdleOnMobile && !isWorking && !hasError);
+
   return (
-    <div className="relative inline-flex items-center">
+    <div
+      className={
+        shouldHideOnMobile
+          ? 'relative hidden sm:inline-flex items-center'
+          : 'relative inline-flex items-center'
+      }
+    >
       <button
         type="button"
         popoverTarget={popoverId}

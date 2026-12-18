@@ -20,12 +20,14 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  LISTING_SCOPES,
   type DeliveryMethod,
   type Flexibility,
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
   type ItemLocationEntry,
+  type ListingScope,
 } from '../../core/domain/types';
 import {
   QUICK_LIST_JSON_SCHEMA,
@@ -126,6 +128,8 @@ function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
     clientId: crypto.randomUUID(),
     existingItemId: item.id,
     intent: item.intent,
+    listingScope: item.listingScope ?? 'specific',
+    parentItemId: item.parentItemId ?? null,
     itemKind: item.itemKind,
     flexibility: item.flexibility,
     condition: item.condition,
@@ -145,6 +149,16 @@ function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
       description: w.description,
       flexibility: w.flexibility,
       estimatedValueTier: w.estimatedValueTier,
+    })),
+    subListings: (item.subListings ?? []).map((s) => ({
+      name: s.name,
+      category: s.category,
+      description: s.description,
+      itemKind: s.itemKind,
+      flexibility: s.flexibility,
+      condition: s.condition,
+      specifications: s.specifications ?? {},
+      estimatedValueTier: s.estimatedValueTier,
     })),
   };
 }
@@ -1063,6 +1077,17 @@ export function QuickListView({
                       >
                         {card.existingItemId ? 'Live Listing' : 'New Draft'}
                       </span>
+                      {(card.listingScope ?? 'specific') === 'general' ? (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                          style={{
+                            backgroundColor: 'var(--accent-indigo-soft)',
+                            color: 'var(--accent-indigo)',
+                          }}
+                        >
+                          General
+                        </span>
+                      ) : null}
                       {changeBadge ? (
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1135,7 +1160,43 @@ export function QuickListView({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                    <div>
+                      <label
+                        htmlFor={`draft-scope-${idx}`}
+                        className="block text-[10px] font-semibold text-[var(--text-muted)] mb-0.5"
+                      >
+                        Scope
+                      </label>
+                      <select
+                        id={`draft-scope-${idx}`}
+                        aria-label={`Card #${idx + 1} scope`}
+                        value={card.listingScope ?? 'specific'}
+                        onChange={(e) => {
+                          const nextScope = e.target.value as ListingScope;
+                          setDrafts((p) =>
+                            p.map((x, i) =>
+                              i === idx
+                                ? {
+                                    ...x,
+                                    listingScope: nextScope,
+                                    ...(nextScope === 'general'
+                                      ? { parentItemId: null }
+                                      : { subListings: undefined }),
+                                  }
+                                : x
+                            )
+                          );
+                        }}
+                        className="bv-select text-xs"
+                      >
+                        {LISTING_SCOPES.map((sc) => (
+                          <option key={sc} value={sc}>
+                            {sc === 'general' ? 'General' : 'Specific'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div>
                       <label
                         htmlFor={`draft-category-${idx}`}

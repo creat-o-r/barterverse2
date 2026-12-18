@@ -13,7 +13,9 @@ import {
   createItemSchema,
   inferEstimatedValueTier,
   type CreateItemInput,
+  type ItemIntent,
   type ItemLocationEntry,
+  type ListingScope,
   type NormalizedCreateItemInput,
 } from './types';
 
@@ -75,6 +77,7 @@ function detectSafetyFlag(
     input.desiredSummary ?? '',
     specText,
     ...(input.returnWants ?? []).map((w) => `${w.name} ${w.description ?? ''}`),
+    ...(input.subListings ?? []).map((s) => `${s.name} ${s.description ?? ''}`),
   ].join(' ');
 
   let matched: { reason: string; severity: 'low' | 'medium' | 'high' } | undefined;
@@ -104,6 +107,12 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
   if (parsed.intent === 'offer_gift' && (parsed.desiredCategories.length > 0 || Boolean(parsed.desiredSummary?.trim()))) {
     throw new Error('Gift listings (offer_gift) cannot demand desiredCategories or desiredSummary');
   }
+  if (parsed.listingScope === 'general' && parsed.parentItemId?.trim()) {
+    throw new Error('General listings cannot be nested under a parent listing');
+  }
+  if (parsed.listingScope === 'specific' && parsed.subListings.length > 0) {
+    throw new Error('Only general listings can include inline subListings');
+  }
 
   if (parsed.availableFrom && parsed.availableUntil) {
     const fromMs = Date.parse(parsed.availableFrom);
@@ -125,7 +134,7 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
     parsed.deliveryMethods.length === 1 &&
     parsed.deliveryMethods[0] === 'public_meetup' &&
     !(input as Partial<CreateItemInput>).deliveryMethods
-      ? (['digital'] as CreateItemInput['deliveryMethods'])
+      ? (['digital'] as NormalizedCreateItemInput['deliveryMethods'])
       : parsed.deliveryMethods;
 
   const resolvedEstimatedValueTier =
@@ -142,6 +151,8 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
 
   const normalized: NormalizedCreateItemInput = {
     ...parsed,
+    listingScope: parsed.listingScope,
+    parentItemId: parsed.parentItemId?.trim() || null,
     name: parsed.name.trim(),
     category: parsed.category.trim(),
     description: parsed.description.trim(),
@@ -151,6 +162,7 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
     desiredCategories: parsed.intent === 'offer_gift' ? [] : parsed.desiredCategories.map((c) => c.trim()).filter(Boolean),
     desiredSummary: parsed.intent === 'offer_gift' ? null : parsed.desiredSummary?.trim() || null,
     returnWants: parsed.intent === 'offer_gift' ? [] : parsed.returnWants,
+    subListings: parsed.listingScope === 'general' ? parsed.subListings : [],
   };
 
   const safetyFlag = detectSafetyFlag(normalized);
@@ -166,6 +178,7 @@ async function computeSingleEmbedding(ports: AppPorts, text: string): Promise<nu
   } catch {
     // Fallback below
   }
+  // Clean stray marker above resolveItemLocations if any
   return embedTextDeterministic(text);
 }
 
@@ -302,6 +315,47 @@ export async function resolveItemLocations(
   };
 }
 
+export async function validateParentAttachment(
+  db: DrizzleDb,
+  opts: {
+    ownerId: string;
+    itemId?: string;
+    listingScope: ListingScope;
+    intent: ItemIntent;
+    parentItemId: string | null | undefined;
+  }
+): Promise<typeof items.$inferSelect | null> {
+  const parentId = opts.parentItemId?.trim() || null;
+  if (!parentId) return null;
+
+  if (opts.listingScope === 'general') {
+    throw new Error('General listings cannot be nested under a parent listing');
+  }
+  if (opts.itemId && opts.itemId === parentId) {
+    throw new Error('A listing cannot be a sub-listing of itself');
+  }
+
+  const [parent] = await db
+    .select()
+    .from(items)
+    .where(eq(items.id, parentId))
+    .limit(1);
+
+  if (!parent) {
+    throw new Error('Parent general listing not found');
+  }
+  if (parent.ownerId !== opts.ownerId) {
+    throw new Error('You can only attach sub-listings to your own general listing');
+  }
+  if (parent.listingScope !== 'general') {
+    throw new Error('Sub-listings can only be attached to a general listing');
+  }
+  if (parent.intent !== opts.intent) {
+    throw new Error('Sub-listing intent must match the parent general listing intent');
+  }
+  return parent;
+}
+
 export async function createItemWithReturnWants(
   ports: AppPorts,
   ownerId: string,
@@ -309,16 +363,31 @@ export async function createItemWithReturnWants(
 ): Promise<{
   item: typeof items.$inferSelect;
   spawnedWants: Array<typeof items.$inferSelect>;
+  spawnedSubListings: Array<typeof items.$inferSelect>;
 }> {
   const { normalized, safetyFlag } = validateAndNormalizeItemInput(input);
   const db = ports.db.drizzle;
 
+  const parentItem = await validateParentAttachment(db, {
+    ownerId,
+    listingScope: normalized.listingScope,
+    intent: normalized.intent,
+    parentItemId: normalized.parentItemId,
+  });
+
+  const inheritedParentLocations =
+    normalized.locations !== undefined
+      ? normalized.locations
+      : normalized.locationId || normalized.displayArea
+        ? undefined
+        : parentItem?.locations;
+
   const resolvedLocs = await resolveItemLocations(db, ownerId, {
-    locations: normalized.locations,
-    locationId: normalized.locationId,
-    lat: normalized.lat,
-    lng: normalized.lng,
-    displayArea: normalized.displayArea,
+    locations: inheritedParentLocations,
+    locationId: normalized.locationId ?? parentItem?.locationId ?? null,
+    lat: normalized.lat ?? parentItem?.lat ?? null,
+    lng: normalized.lng ?? parentItem?.lng ?? null,
+    displayArea: normalized.displayArea ?? parentItem?.displayArea ?? null,
   });
 
   const itemText = buildItemEmbeddingText({
@@ -354,6 +423,8 @@ export async function createItemWithReturnWants(
     .values({
       ownerId,
       intent: normalized.intent,
+      listingScope: normalized.listingScope,
+      parentItemId: parentItem?.id ?? null,
       itemKind: normalized.itemKind,
       flexibility: normalized.flexibility,
       condition: normalized.condition,
@@ -382,6 +453,75 @@ export async function createItemWithReturnWants(
     })
     .returning();
 
+  const spawnedSubListings: Array<typeof items.$inferSelect> = [];
+  if (normalized.listingScope === 'general' && normalized.subListings.length > 0) {
+    for (const subDraft of normalized.subListings) {
+      const subItemKind = subDraft.itemKind ?? normalized.itemKind;
+      const subCondition =
+        subItemKind === 'physical' ? (subDraft.condition ?? normalized.condition) : 'not_applicable';
+      const subCategory = (subDraft.category ?? normalized.category).trim();
+      const subName = subDraft.name.trim();
+      const subDesc = (
+        subDraft.description?.trim() || `${subName} (specified sub-listing of ${createdItem.name})`
+      ).slice(0, 4000);
+      const subSpecs = subDraft.specifications ?? {};
+      const subTier =
+        typeof subDraft.estimatedValueTier === 'number'
+          ? Math.min(5, Math.max(1, Math.round(subDraft.estimatedValueTier)))
+          : inferEstimatedValueTier({
+              name: subName,
+              description: subDesc,
+              category: subCategory,
+              itemKind: subItemKind,
+              condition: subCondition,
+              intent: normalized.intent,
+            });
+      const subText = buildItemEmbeddingText({
+        name: subName,
+        category: subCategory,
+        description: subDesc,
+        specifications: subSpecs,
+        condition: subCondition,
+      });
+      const subEmbedding = await computeSingleEmbedding(ports, subText);
+
+      const [spawnedSub] = await db
+        .insert(items)
+        .values({
+          ownerId,
+          intent: normalized.intent,
+          listingScope: 'specific',
+          parentItemId: createdItem.id,
+          itemKind: subItemKind,
+          flexibility: subDraft.flexibility ?? normalized.flexibility,
+          condition: subCondition,
+          status: 'available',
+          category: subCategory,
+          name: subName,
+          description: subDesc,
+          imageUrls: [],
+          specifications: subSpecs,
+          estimatedValueTier: subTier,
+          locationId: resolvedLocationId,
+          lat: resolvedLat,
+          lng: resolvedLng,
+          displayArea: resolvedDisplayArea,
+          deliveryMethods: normalized.deliveryMethods,
+          availableFrom: normalized.availableFrom ? new Date(normalized.availableFrom) : null,
+          availableUntil: normalized.availableUntil ? new Date(normalized.availableUntil) : null,
+          fixedDate: normalized.fixedDate ? new Date(normalized.fixedDate) : null,
+          logisticsNotes: normalized.logisticsNotes ?? null,
+          desiredCategories: normalized.desiredCategories,
+          desiredSummary: normalized.desiredSummary ?? null,
+          linkedOfferId: null,
+          embedding: subEmbedding,
+          desiredEmbedding,
+        })
+        .returning();
+      spawnedSubListings.push(spawnedSub);
+    }
+  }
+
   const spawnedWants: Array<typeof items.$inferSelect> = [];
   for (const wantDraft of normalized.returnWants) {
     const wantText = buildItemEmbeddingText({
@@ -395,6 +535,8 @@ export async function createItemWithReturnWants(
       .values({
         ownerId,
         intent: 'want',
+        listingScope: 'specific',
+        parentItemId: null,
         itemKind: normalized.itemKind,
         flexibility: wantDraft.flexibility,
         condition: 'not_applicable',
@@ -467,12 +609,15 @@ export async function createItemWithReturnWants(
   }
 
   await ports.jobs.enqueue('materialize_edges', { itemId: createdItem.id });
+  for (const sub of spawnedSubListings) {
+    await ports.jobs.enqueue('materialize_edges', { itemId: sub.id });
+  }
   for (const w of spawnedWants) {
     await ports.jobs.enqueue('materialize_edges', { itemId: w.id });
   }
   ports.jobs.kick();
 
-  return { item: createdItem, spawnedWants };
+  return { item: createdItem, spawnedWants, spawnedSubListings };
 }
 
 export async function canViewProject(

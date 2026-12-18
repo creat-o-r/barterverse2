@@ -15,6 +15,7 @@ import {
   type MatcherExecutionMode,
   type MatchItemSummary,
   type MatchResultCard,
+  type MatchScope,
   type StrategyWeights,
   type UserPreferences,
 } from '../domain/types';
@@ -60,6 +61,41 @@ export class MatcherRegistry {
 }
 
 export const matcherRegistry = new MatcherRegistry();
+
+export function classifyMatchScope(
+  queryItem: CandidateItemRecord,
+  candidateItem: CandidateItemRecord
+): { matchScope: MatchScope; matchScopeNote?: string } {
+  if (queryItem.listingScope === 'general' && candidateItem.listingScope === 'general') {
+    return {
+      matchScope: 'partial',
+      matchScopeNote: 'Both are general listings — propose a specific sub-offer or slice',
+    };
+  }
+  if (candidateItem.listingScope === 'general') {
+    return {
+      matchScope: 'partial',
+      matchScopeNote: 'General listing — propose a partial offer or pick one of its sub-listings',
+    };
+  }
+  if (queryItem.listingScope === 'general') {
+    return {
+      matchScope: 'partial',
+      matchScopeNote: candidateItem.parentItemName
+        ? `Sub-listing of ${candidateItem.parentItemName} — partial match for your general listing`
+        : 'Specific item matches part of your general listing',
+    };
+  }
+  if (candidateItem.parentItemId) {
+    return {
+      matchScope: 'sub_listing',
+      matchScopeNote: candidateItem.parentItemName
+        ? `Specified sub-listing under ${candidateItem.parentItemName}`
+        : 'Specified sub-listing',
+    };
+  }
+  return { matchScope: 'exact' };
+}
 
 function canonicalEdgeDirection(
   queryItem: CandidateItemRecord,
@@ -490,6 +526,8 @@ async function scoreCandidatesWithStrategy(
       viewerMotivations: opts.viewerPrefs.motivations,
     });
 
+    const scopeInfo = classifyMatchScope(queryItem, cand.item);
+
     cards.push({
       candidateItem: toMatchItemSummary(cand.item, cand.distanceKm),
       reciprocalItem,
@@ -497,6 +535,8 @@ async function scoreCandidatesWithStrategy(
       strategyVersion: strategy.version,
       source,
       badge,
+      matchScope: scopeInfo.matchScope,
+      ...(scopeInfo.matchScopeNote ? { matchScopeNote: scopeInfo.matchScopeNote } : {}),
       signals,
       finalScore: Number(finalScore.toFixed(4)),
       isGiftOverride,
