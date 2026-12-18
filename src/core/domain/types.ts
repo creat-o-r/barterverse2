@@ -92,7 +92,12 @@ export const OUTCOME_EVENT_TYPES = [
 ] as const;
 export type OutcomeEventType = (typeof OUTCOME_EVENT_TYPES)[number];
 
-export const JOB_TYPES = ['materialize_edges', 'frontier_judge_sample', 'fit_weights'] as const;
+export const JOB_TYPES = [
+  'materialize_edges',
+  'frontier_judge_sample',
+  'fit_weights',
+  'sync_peer_feeds',
+] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 export interface UserPreferences {

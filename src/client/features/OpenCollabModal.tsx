@@ -1,27 +1,40 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   ExternalLink,
+  FileCode2,
   FlaskConical,
   GitBranch,
   Globe,
   Network,
   Plus,
   RefreshCw,
+  Rocket,
+  ShieldCheck,
   ThumbsUp,
   Trash2,
+  Upload,
+  XCircle,
 } from 'lucide-react';
 import {
   COLLAB_ENTRY_STATUSES,
   OPEN_SOURCE_REPO_URL,
   PRODUCTION_DEPLOY_URL,
+  PROTOCOL_FEED_TEMPLATE,
+  PROTOCOL_MANIFEST_TEMPLATE,
+  PROTOCOL_WORKER_SNIPPET,
   STAGING_DEPLOY_URL,
   TEST_CASE_OUTCOMES,
+  buildOneClickDeployLinks,
   type CollabEntryStatus,
+  type NodeProfile,
   type PeerStatus,
+  type ProtocolConformanceReport,
   type TestCaseOutcome,
 } from '../../core/network/protocol';
 import { ModalDialog } from '../components/ModalDialog';
@@ -113,6 +126,15 @@ export function OpenCollabModal({
   const [peerName, setPeerName] = useState('');
   const [peerRegion, setPeerRegion] = useState('');
   const [submittingPeer, setSubmittingPeer] = useState(false);
+  const [launchProfile, setLaunchProfile] = useState<NodeProfile>('full');
+  const [linkBootstrapPeer, setLinkBootstrapPeer] = useState(true);
+  const [copiedSnippetKey, setCopiedSnippetKey] = useState<string | null>(null);
+  const [verifyOrigin, setVerifyOrigin] = useState('');
+  const [verifyingPeer, setVerifyingPeer] = useState(false);
+  const [verifyReport, setVerifyReport] = useState<ProtocolConformanceReport | null>(null);
+  const [syncingPeers, setSyncingPeers] = useState(false);
+  const [importingData, setImportingData] = useState(false);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!prefillTestCase) return;
@@ -341,8 +363,108 @@ export function OpenCollabModal({
       await api.deleteNetworkPeer(peerId);
       await qc.invalidateQueries({ queryKey: ['network-peers'] });
       await qc.invalidateQueries({ queryKey: ['node-manifest'] });
+      await qc.invalidateQueries({ queryKey: ['remote-items'] });
     } catch (err) {
       onNotify('error', 'Peer delete failed', err instanceof Error ? err.message : undefined);
+    }
+  }
+
+  async function copySnippet(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSnippetKey(key);
+      setTimeout(() => setCopiedSnippetKey((curr) => (curr === key ? null : curr)), 1800);
+    } catch {
+      onNotify('info', 'Copy unavailable in this browser context');
+    }
+  }
+
+  async function handleVerifyProtocol(e: React.FormEvent) {
+    e.preventDefault();
+    const target = verifyOrigin.trim();
+    if (!target) return;
+    setVerifyingPeer(true);
+    try {
+      const report = await api.verifyProtocolPeer(target);
+      setVerifyReport(report);
+      onNotify(
+        report.passed ? 'success' : 'info',
+        report.passed ? 'Protocol conformance passed' : 'Conformance checks found issues'
+      );
+    } catch (err) {
+      onNotify('error', 'Protocol verify failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setVerifyingPeer(false);
+    }
+  }
+
+  async function handleRegisterVerifiedPeer(report: ProtocolConformanceReport) {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    setSubmittingPeer(true);
+    try {
+      await api.proposeNetworkPeer({
+        origin: report.origin,
+        name: report.manifest?.name,
+      });
+      await qc.invalidateQueries({ queryKey: ['network-peers'] });
+      await qc.invalidateQueries({ queryKey: ['node-manifest'] });
+      onNotify('success', 'Verified peer registered', report.manifest?.name ?? report.origin);
+    } catch (err) {
+      onNotify('error', 'Could not register peer', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSubmittingPeer(false);
+    }
+  }
+
+  async function handleSyncPeers() {
+    setSyncingPeers(true);
+    try {
+      const res = await api.syncNetworkPeers();
+      await qc.invalidateQueries({ queryKey: ['network-peers'] });
+      await qc.invalidateQueries({ queryKey: ['node-manifest'] });
+      await qc.invalidateQueries({ queryKey: ['remote-items'] });
+      onNotify(
+        'success',
+        `Synced ${res.syncedPeers} active peer(s)`,
+        `${res.upsertedItems} remote item(s) indexed`
+      );
+    } catch (err) {
+      onNotify('error', 'Feed sync failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSyncingPeers(false);
+    }
+  }
+
+  async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    setImportingData(true);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as unknown;
+      const res = await api.importMyData(parsed);
+      await qc.invalidateQueries({ queryKey: ['items'] });
+      await qc.invalidateQueries({ queryKey: ['projects'] });
+      await qc.invalidateQueries({ queryKey: ['me'] });
+      onNotify(
+        'success',
+        `Imported ${res.importedItems} listing(s)`,
+        `${res.importedLocations} location(s), ${res.importedProjects} project(s)${
+          res.skippedItems > 0 ? `, ${res.skippedItems} skipped` : ''
+        }`
+      );
+    } catch (err) {
+      onNotify('error', 'Import failed', err instanceof Error ? err.message : 'Invalid export JSON');
+    } finally {
+      setImportingData(false);
     }
   }
 
@@ -1056,10 +1178,22 @@ export function OpenCollabModal({
                   <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                     <Globe className="h-4 w-4 text-[var(--brand-primary)]" />
                     <span>{manifest?.name ?? 'BarterVerse Node'}</span>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-mono text-[var(--text-secondary)]">
+                      {manifest?.profile ?? 'full'}
+                    </span>
+                    {manifest?.keyAlgorithm ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-emerald-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-emerald)]">
+                        <ShieldCheck className="h-3 w-3" />
+                        {manifest.keyAlgorithm} Signed
+                      </span>
+                    ) : null}
                   </h2>
                   <p className="text-[11px] text-[var(--text-muted)] font-mono">
                     {manifest?.nodeId ?? 'bv-node'} · {manifest?.protocolVersion ?? 'barterverse/0.1'} ·{' '}
                     {manifest?.mode ?? 'standalone'}
+                    {typeof manifest?.stats?.remoteItems === 'number'
+                      ? ` · ${manifest.stats.remoteItems} remote indexed`
+                      : ''}
                     {manifest?.gitSha ? ` · sha ${manifest.gitSha.slice(0, 7)}` : ''}
                   </p>
                 </div>
@@ -1098,14 +1232,276 @@ export function OpenCollabModal({
               ) : null}
             </div>
 
+            {/* Launch a Node (Full Node 1-Click vs Protocol-Only) */}
+            {(() => {
+              const currentOrigin =
+                manifest?.origin || (typeof window !== 'undefined' ? window.location.origin : '');
+              const deployLinks = buildOneClickDeployLinks(currentOrigin, {
+                profile: launchProfile,
+                linkBootstrapPeer,
+              });
+              return (
+                <div
+                  data-testid="open-lab-launch-node"
+                  className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 p-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                        <Rocket className="h-3.5 w-3.5 text-[var(--brand-primary)]" />
+                        <span>Launch Your Own Node</span>
+                      </h3>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Spin up an independent node on free hosting or wire any server via the open protocol.
+                      </p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Node launch profile"
+                      className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLaunchProfile('full')}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
+                          launchProfile === 'full'
+                            ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Full Node (1-Click)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLaunchProfile('protocol_only')}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
+                          launchProfile === 'protocol_only'
+                            ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Protocol-Only (barterverse/0.1)
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={linkBootstrapPeer}
+                      onChange={(e) => setLinkBootstrapPeer(e.target.checked)}
+                    />
+                    <span>
+                      Auto-connect back to this node (<code>BOOTSTRAP_PEERS</code>)
+                    </span>
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <a
+                      href={deployLinks.vercelUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="bv-btn bv-btn-primary text-xs py-2 justify-center"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Deploy on Vercel + Neon</span>
+                    </a>
+                    <a
+                      href={deployLinks.cloudflareUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="bv-btn bv-btn-secondary text-xs py-2 justify-center"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Deploy on Cloudflare</span>
+                    </a>
+                    <a
+                      href={deployLinks.renderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="bv-btn bv-btn-secondary text-xs py-2 justify-center"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Deploy on Render</span>
+                    </a>
+                  </div>
+
+                  {launchProfile === 'full' ? (
+                    <div className="space-y-2 text-[11px]">
+                      <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2">
+                        <code className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                          {deployLinks.localCommand}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void copySnippet('local-cmd', deployLinks.localCommand)}
+                          className="bv-btn bv-btn-ghost text-[10px] py-1 px-2 shrink-0"
+                        >
+                          {copiedSnippetKey === 'local-cmd' ? (
+                            <Check className="h-3 w-3 text-[var(--accent-emerald)]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedSnippetKey === 'local-cmd' ? 'Copied' : 'Copy Local'}</span>
+                        </button>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2">
+                        <code className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                          {deployLinks.dockerCommand}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void copySnippet('docker-cmd', deployLinks.dockerCommand)}
+                          className="bv-btn bv-btn-ghost text-[10px] py-1 px-2 shrink-0"
+                        >
+                          {copiedSnippetKey === 'docker-cmd' ? (
+                            <Check className="h-3 w-3 text-[var(--accent-emerald)]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedSnippetKey === 'docker-cmd' ? 'Copied' : 'Copy Docker'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 text-xs">
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        Set <code>NODE_PROFILE=protocol_only</code> on Vercel/Cloudflare to run this
+                        repo as a headless protocol node, or serve the 2-endpoint spec below from any
+                        static host or existing marketplace backend:
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copySnippet('tpl-manifest', PROTOCOL_MANIFEST_TEMPLATE)
+                          }
+                          className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                        >
+                          <FileCode2 className="h-3 w-3" />
+                          <span>
+                            {copiedSnippetKey === 'tpl-manifest'
+                              ? 'Copied Manifest JSON'
+                              : 'Copy Manifest JSON'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copySnippet('tpl-feed', PROTOCOL_FEED_TEMPLATE)}
+                          className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                        >
+                          <FileCode2 className="h-3 w-3" />
+                          <span>
+                            {copiedSnippetKey === 'tpl-feed'
+                              ? 'Copied Feed JSON'
+                              : 'Copy Feed JSON'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copySnippet('tpl-worker', PROTOCOL_WORKER_SNIPPET)}
+                          className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                        >
+                          <FileCode2 className="h-3 w-3" />
+                          <span>
+                            {copiedSnippetKey === 'tpl-worker'
+                              ? 'Copied Hono Snippet'
+                              : 'Copy Hono Snippet'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Protocol Conformance Verifier */}
+                      <form
+                        onSubmit={(e) => void handleVerifyProtocol(e)}
+                        className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 space-y-2"
+                      >
+                        <p className="text-[11px] font-bold text-[var(--text-primary)]">
+                          Protocol Conformance Tester
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="url"
+                            required
+                            value={verifyOrigin}
+                            onChange={(e) => setVerifyOrigin(e.target.value)}
+                            placeholder="https://my-community-node.vercel.app"
+                            className="bv-input text-xs flex-1"
+                          />
+                          <button
+                            type="submit"
+                            disabled={verifyingPeer}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-3 shrink-0"
+                          >
+                            {verifyingPeer ? 'Checking…' : 'Verify Protocol'}
+                          </button>
+                        </div>
+
+                        {verifyReport ? (
+                          <div className="space-y-1.5 pt-1">
+                            {verifyReport.checks.map((chk) => (
+                              <div
+                                key={chk.id}
+                                className="flex items-start gap-2 text-[11px] text-[var(--text-secondary)]"
+                              >
+                                {chk.status === 'pass' ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent-emerald)] shrink-0 mt-0.5" />
+                                ) : chk.status === 'warn' ? (
+                                  <AlertTriangle className="h-3.5 w-3.5 text-[var(--accent-amber)] shrink-0 mt-0.5" />
+                                ) : (
+                                  <XCircle className="h-3.5 w-3.5 text-[var(--accent-rose)] shrink-0 mt-0.5" />
+                                )}
+                                <div>
+                                  <strong className="text-[var(--text-primary)]">
+                                    {chk.label}:
+                                  </strong>{' '}
+                                  <span>{chk.detail}</span>
+                                </div>
+                              </div>
+                            ))}
+                            {verifyReport.passed ? (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  disabled={submittingPeer}
+                                  onClick={() => void handleRegisterVerifiedPeer(verifyReport)}
+                                  className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>Register Verified Peer</span>
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </form>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Propose Peer Node */}
             <form
               onSubmit={(e) => void handleProposePeer(e)}
               className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-2.5"
             >
-              <h3 className="text-xs font-bold text-[var(--text-primary)]">
-                Peer Directory ({peers.length})
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-[var(--text-primary)]">
+                  Peer Directory ({peers.length})
+                </h3>
+                {user?.role === 'admin' && peers.some((p) => p.status === 'active') ? (
+                  <button
+                    type="button"
+                    disabled={syncingPeers}
+                    onClick={() => void handleSyncPeers()}
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${syncingPeers ? 'animate-spin' : ''}`} />
+                    <span>{syncingPeers ? 'Syncing…' : 'Sync Feeds'}</span>
+                  </button>
+                ) : null}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <input
                   required
@@ -1144,15 +1540,31 @@ export function OpenCollabModal({
                     className="rounded-xl border border-[var(--border-default)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <strong className="text-[var(--text-primary)] truncate">{peer.name}</strong>
                         <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--text-secondary)]">
                           {peer.status}
                         </span>
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-mono text-[var(--text-secondary)]">
+                          {peer.profile ?? 'full'}
+                        </span>
+                        {peer.publicKey ? (
+                          <span className="rounded-full bg-[var(--accent-emerald-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-emerald)]">
+                            Ed25519
+                          </span>
+                        ) : null}
                       </div>
                       <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
                         {peer.origin} · {peer.protocolVersion}
+                        {typeof peer.syncedItemsCount === 'number'
+                          ? ` · ${peer.syncedItemsCount} item(s) synced`
+                          : ''}
                       </p>
+                      {peer.lastSyncError ? (
+                        <p className="text-[10px] text-[var(--accent-rose)] truncate">
+                          Sync note: {peer.lastSyncError}
+                        </p>
+                      ) : null}
                     </div>
 
                     {user?.role === 'admin' ? (
@@ -1184,23 +1596,42 @@ export function OpenCollabModal({
               </div>
             )}
 
-            {/* Portable User Export */}
+            {/* Portable User Export & Import */}
             <div className="rounded-xl border border-[var(--border-default)] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <p className="font-bold text-[var(--text-primary)]">Data Portability</p>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Download your profile, listings, saved locations &amp; projects as portable JSON.
+                  Download your profile, listings, saved locations &amp; projects as portable JSON, or
+                  import a bundle from another node.
                 </p>
               </div>
               {user ? (
-                <a
-                  href={api.getExportMeUrl()}
-                  download="barterverse-portable-export.json"
-                  className="bv-btn bv-btn-secondary text-xs py-1.5"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Export My Data (JSON)</span>
-                </a>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={importFileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={(e) => void handleImportFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={importingData}
+                    onClick={() => importFileInputRef.current?.click()}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{importingData ? 'Importing…' : 'Import My Data (JSON)'}</span>
+                  </button>
+                  <a
+                    href={api.getExportMeUrl()}
+                    download="barterverse-portable-export.json"
+                    className="bv-btn bv-btn-secondary text-xs py-1.5"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export My Data (JSON)</span>
+                  </a>
+                </div>
               ) : (
                 <button
                   type="button"

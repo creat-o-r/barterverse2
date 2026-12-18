@@ -2,6 +2,7 @@ import type { AppPorts } from './ports';
 import { materializeEdgesForItem } from './matchers/registry';
 import { runFrontierJudgeSample } from './learning/judge';
 import { fitWeightsAndCalibration } from './learning/fitter';
+import { syncAllActivePeers } from './network/federation';
 
 interface ClaimedJobRow extends Record<string, unknown> {
   id: string;
@@ -94,6 +95,10 @@ export async function drainPendingJobs(
               ? payload.targetStrategyId
               : 'learned_ltr@v1';
           await fitWeightsAndCalibration(ports, targetStrategyId);
+          break;
+        }
+        case 'sync_peer_feeds': {
+          await syncAllActivePeers(ports);
           break;
         }
         default: {

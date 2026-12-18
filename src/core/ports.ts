@@ -1,6 +1,7 @@
 import type { PgDatabase } from 'drizzle-orm/pg-core';
 import type * as schema from '../db/schema';
 import type { ChatMessageDTO, JobType, RealtimeEvent } from './domain/types';
+import type { NodeProfile } from './network/protocol';
 
 export type DrizzleDb = PgDatabase<any, typeof schema>;
 
@@ -84,5 +85,9 @@ export interface AppPorts {
   nodeName?: string;
   nodeRegion?: string;
   nodeMode?: 'standalone' | 'federated';
+  nodeProfile?: NodeProfile;
+  bootstrapPeers?: string[];
+  allowLocalPeers?: boolean;
+  nodeSigningPrivateKey?: string;
   openSourceRepo?: string;
 }
