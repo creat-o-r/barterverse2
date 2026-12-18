@@ -29,6 +29,7 @@ import { api, type TradeOfferDTO, type UserProfileDTO } from '../lib/api';
 
 interface TradesViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   initialTradeId?: string | null;
   onConsumeInitialTradeId?: () => void;
   onOpenItem?: (itemId: string) => void;
@@ -114,6 +115,7 @@ function getTradeBadge(
 
 export function TradesView({
   user,
+  experimentsMode = false,
   initialTradeId,
   onConsumeInitialTradeId,
   onOpenItem,
@@ -961,26 +963,30 @@ export function TradesView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setTradeTool((t) => (t === 'meetup' ? null : 'meetup'))}
-                    className={`bv-btn text-xs py-1.5 ${
-                      tradeTool === 'meetup' ? 'bv-btn-primary' : 'bv-btn-secondary'
-                    }`}
-                  >
-                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Meetup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTradeTool((t) => (t === 'quicklist' ? null : 'quicklist'))}
-                    className={`bv-btn text-xs py-1.5 ${
-                      tradeTool === 'quicklist' ? 'bv-btn-primary' : 'bv-btn-secondary'
-                    }`}
-                  >
-                    <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Quick-List</span>
-                  </button>
+                  {experimentsMode ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setTradeTool((t) => (t === 'meetup' ? null : 'meetup'))}
+                        className={`bv-btn text-xs py-1.5 ${
+                          tradeTool === 'meetup' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Meetup</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTradeTool((t) => (t === 'quicklist' ? null : 'quicklist'))}
+                        className={`bv-btn text-xs py-1.5 ${
+                          tradeTool === 'quicklist' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                        }`}
+                      >
+                        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Quick-List</span>
+                      </button>
+                    </>
+                  ) : null}
                   <button
                     type="button"
                     disabled={negotiating}
@@ -993,7 +999,7 @@ export function TradesView({
                 </div>
               </div>
 
-              {tradeTool === 'meetup' ? (
+              {experimentsMode && tradeTool === 'meetup' ? (
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -1070,7 +1076,7 @@ export function TradesView({
                 </form>
               ) : null}
 
-              {tradeTool === 'quicklist' ? (
+              {experimentsMode && tradeTool === 'quicklist' ? (
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -1146,7 +1152,7 @@ export function TradesView({
                           <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
                         </div>
                         <p className="leading-relaxed whitespace-pre-wrap">{msg.body}</p>
-                        {cardType && msg.metadataJson ? (
+                        {experimentsMode && cardType && msg.metadataJson ? (
                           <CommsActionCard
                             messageId={msg.id}
                             cardType={cardType}

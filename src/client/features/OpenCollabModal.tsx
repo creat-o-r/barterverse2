@@ -58,6 +58,7 @@ interface OpenCollabModalProps {
   onSelectTab: (tab: CollabTab) => void;
   onClose: () => void;
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   qaMode: boolean;
   onToggleQaMode: (enabled: boolean) => void;
   prefillTestCase?: TestCaseDraft | null;
@@ -85,6 +86,7 @@ export function OpenCollabModal({
   onSelectTab,
   onClose,
   user,
+  experimentsMode = false,
   qaMode,
   onToggleQaMode,
   prefillTestCase,
@@ -848,7 +850,7 @@ export function OpenCollabModal({
                           <ThumbsUp className="h-3 w-3" />
                           <span>{entry.votesCount}</span>
                         </button>
-                        {onDiscussEntry ? (
+                        {experimentsMode && onDiscussEntry ? (
                           <button
                             type="button"
                             data-testid="collab-discuss-button"

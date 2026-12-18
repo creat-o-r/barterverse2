@@ -511,7 +511,7 @@ export function ItemDetailModal({
             </div>
             {user && !isOwn ? (
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {onMessageTrader ? (
+                {experimentsMode && onMessageTrader ? (
                   <button
                     type="button"
                     data-testid="item-detail-message-trader"
@@ -565,39 +565,41 @@ export function ItemDetailModal({
           </div>
         ) : null}
 
-        {/* Embedded Public Listing Q&A */}
-        <div
-          data-testid="item-qa-section"
-          className="bv-card p-3.5 space-y-2.5 bg-[var(--bg-subtle)]/25"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
-              <MessageCircle className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-              <span>Public Questions &amp; Answers</span>
-            </h2>
-            {!isOwn && onMessageTrader && user ? (
-              <button
-                type="button"
-                onClick={() => onMessageTrader(item.ownerId, item.id)}
-                className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-2 text-[var(--brand-primary)]"
-              >
-                Move to Private DM
-              </button>
-            ) : null}
+        {/* Embedded Public Listing Q&A (Experiments UI) */}
+        {experimentsMode ? (
+          <div
+            data-testid="item-qa-section"
+            className="bv-card p-3.5 space-y-2.5 bg-[var(--bg-subtle)]/25"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                <MessageCircle className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                <span>Public Questions &amp; Answers</span>
+              </h2>
+              {!isOwn && onMessageTrader && user ? (
+                <button
+                  type="button"
+                  onClick={() => onMessageTrader(item.ownerId, item.id)}
+                  className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-2 text-[var(--brand-primary)]"
+                >
+                  Move to Private DM
+                </button>
+              ) : null}
+            </div>
+            <CommsThread
+              scope="item"
+              entityId={item.id}
+              user={user}
+              compact
+              onRequireAuth={() => {
+                onClose();
+                onRequireAuth?.();
+              }}
+              onOpenTrade={onOpenTrade}
+              onNotify={onNotify}
+            />
           </div>
-          <CommsThread
-            scope="item"
-            entityId={item.id}
-            user={user}
-            compact
-            onRequireAuth={() => {
-              onClose();
-              onRequireAuth?.();
-            }}
-            onOpenTrade={onOpenTrade}
-            onNotify={onNotify}
-          />
-        </div>
+        ) : null}
 
         {showReportForm ? (
           <form onSubmit={handleSubmitReport} className="bv-card p-3.5 space-y-2.5">

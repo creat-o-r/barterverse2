@@ -36,6 +36,7 @@ import type { TestCaseDraft } from './OpenCollabModal';
 
 interface MatchesViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   initialItemId: string | null;
   byoConnection: ByoAiConnection | null;
   qaMode?: boolean;
@@ -136,6 +137,7 @@ function getSwapSummary(
 
 export function MatchesView({
   user,
+  experimentsMode = false,
   initialItemId,
   byoConnection,
   qaMode = false,
@@ -980,7 +982,7 @@ export function MatchesView({
                     </button>
 
                     <div className="flex items-center gap-1.5">
-                      {onMessageTrader ? (
+                      {experimentsMode && onMessageTrader ? (
                         <button
                           type="button"
                           onClick={() => onMessageTrader(cand.ownerId, cand.id)}

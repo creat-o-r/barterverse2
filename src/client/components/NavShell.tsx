@@ -48,6 +48,7 @@ interface NavShellProps {
   onStartQuickListWithImages: (files: File[], prompt?: string) => void;
   onOpenConnectAi: () => void;
   onOpenProfile: () => void;
+  experimentsMode?: boolean;
   pendingTradesCount: number;
   unreadCommsCount: number;
   onOpenComms: () => void;
@@ -142,6 +143,7 @@ export function NavShell({
   onStartQuickListWithImages,
   onOpenConnectAi,
   onOpenProfile,
+  experimentsMode = false,
   pendingTradesCount,
   unreadCommsCount,
   onOpenComms,
@@ -538,28 +540,30 @@ export function NavShell({
                     onOpenConnectAi={onOpenConnectAi}
                   />
 
-                  <button
-                    type="button"
-                    data-testid="nav-comms-button"
-                    onClick={onOpenComms}
-                    aria-label={
-                      unreadCommsCount > 0
-                        ? `Messages (${unreadCommsCount} unread)`
-                        : 'Messages & Threads'
-                    }
-                    title="Messages & Threads"
-                    className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)] transition-colors cursor-pointer shrink-0"
-                  >
-                    <MessageSquare className="w-4 h-4" aria-hidden="true" />
-                    {unreadCommsCount > 0 ? (
-                      <span
-                        data-testid="nav-comms-unread-badge"
-                        className="absolute -top-1 -right-1 rounded-full bg-[var(--brand-primary)] text-[var(--brand-primary-fg)] px-1 min-w-4 h-4 text-[10px] font-bold flex items-center justify-center"
-                      >
-                        {unreadCommsCount > 99 ? '99+' : unreadCommsCount}
-                      </span>
-                    ) : null}
-                  </button>
+                  {experimentsMode ? (
+                    <button
+                      type="button"
+                      data-testid="nav-comms-button"
+                      onClick={onOpenComms}
+                      aria-label={
+                        unreadCommsCount > 0
+                          ? `Messages (${unreadCommsCount} unread)`
+                          : 'Messages & Threads'
+                      }
+                      title="Messages & Threads"
+                      className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)] transition-colors cursor-pointer shrink-0"
+                    >
+                      <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                      {unreadCommsCount > 0 ? (
+                        <span
+                          data-testid="nav-comms-unread-badge"
+                          className="absolute -top-1 -right-1 rounded-full bg-[var(--brand-primary)] text-[var(--brand-primary-fg)] px-1 min-w-4 h-4 text-[10px] font-bold flex items-center justify-center"
+                        >
+                          {unreadCommsCount > 99 ? '99+' : unreadCommsCount}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
 
                   <div className="relative inline-flex items-center">
                     <button

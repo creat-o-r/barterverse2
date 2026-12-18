@@ -1035,7 +1035,7 @@ export function DiscoverView({
                       </>
                     ) : (
                       <>
-                        {!isOwn && onAskItem ? (
+                        {experimentsMode && !isOwn && onAskItem ? (
                           <button
                             type="button"
                             onClick={() => onAskItem(item)}
@@ -1224,7 +1224,7 @@ export function DiscoverView({
                         />
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {onMessageRemoteItem ? (
+                        {experimentsMode && onMessageRemoteItem ? (
                           <button
                             type="button"
                             data-testid="federated-message-button"

@@ -7,6 +7,7 @@ import { api, ApiError, type ProjectDTO, type UserProfileDTO } from '../lib/api'
 
 interface ProjectsViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   initialProjectId?: string | null;
   onConsumeInitialProjectId?: () => void;
   onOpenItem?: (itemId: string) => void;
@@ -17,6 +18,7 @@ interface ProjectsViewProps {
 
 export function ProjectsView({
   user,
+  experimentsMode = false,
   initialProjectId,
   onConsumeInitialProjectId,
   onOpenItem,
@@ -71,7 +73,7 @@ export function ProjectsView({
   const bridgesQuery = useQuery({
     queryKey: ['project-bridges', activeProject?.id],
     queryFn: () => api.listProjectBridges(activeProject!.id),
-    enabled: Boolean(isOwner && activeProject?.id),
+    enabled: Boolean(experimentsMode && isOwner && activeProject?.id),
   });
 
   async function handleCreateProject(e: React.FormEvent) {
@@ -383,30 +385,32 @@ export function ProjectsView({
               )}
             </div>
 
-            {/* Embedded Pool Lounge */}
-            <div
-              data-testid="project-pool-lounge"
-              className="border-t border-[var(--border-default)] pt-4 space-y-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
-                  <MessageSquare className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                  <span>Pool Lounge &amp; Missing-Hop Callouts</span>
-                </h3>
+            {/* Embedded Pool Lounge (Experiments UI) */}
+            {experimentsMode ? (
+              <div
+                data-testid="project-pool-lounge"
+                className="border-t border-[var(--border-default)] pt-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Pool Lounge &amp; Missing-Hop Callouts</span>
+                  </h3>
+                </div>
+                <CommsThread
+                  scope="project"
+                  entityId={activeProject.id}
+                  user={user}
+                  onRequireAuth={onRequireAuth}
+                  onOpenItem={onOpenItem}
+                  onOpenTrade={onOpenTrade}
+                  onNotify={onNotify}
+                />
               </div>
-              <CommsThread
-                scope="project"
-                entityId={activeProject.id}
-                user={user}
-                onRequireAuth={onRequireAuth}
-                onOpenItem={onOpenItem}
-                onOpenTrade={onOpenTrade}
-                onNotify={onNotify}
-              />
-            </div>
+            ) : null}
 
             {/* Owner External Community Bridges (Discord / Telegram / Webhook) */}
-            {isOwner ? (
+            {experimentsMode && isOwner ? (
               <div
                 data-testid="project-bridges-section"
                 className="border-t border-[var(--border-default)] pt-4 space-y-2.5"

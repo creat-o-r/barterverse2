@@ -11,8 +11,8 @@ async function signInAsDemo(page: Page, traderName: string): Promise<void> {
   await expect(page.getByRole('dialog')).toBeHidden();
 }
 
-test.describe('Embedded Social Communications E2E', () => {
-  test('supports public item Q&A, contextual DM with meetup card, project Pool Lounge missing-hop card, and unified inbox drawer', async ({
+test.describe('Embedded Social Communications E2E (Experiments Mode)', () => {
+  test('stays hidden in Regular mode and enables Q&A, contextual DM, Meetup card, Pool Lounge, and Inbox in Experiments mode', async ({
     page,
   }) => {
     const pageErrors: Error[] = [];
@@ -20,10 +20,26 @@ test.describe('Embedded Social Communications E2E', () => {
 
     await signInAsDemo(page, 'Alice');
 
-    // 1. Open Ben's listing and post in Public Q&A
-    const benCard = page.locator('article', { hasText: 'Ben Alvarez' }).first();
-    await expect(benCard).toBeVisible();
-    await benCard.getByRole('button', { name: 'Details' }).click();
+    // 1. Regular mode: embedded comms surfaces are hidden
+    await expect(page.getByTestId('nav-comms-button')).toBeHidden();
+    const benCardRegular = page.locator('article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCardRegular).toBeVisible();
+    await benCardRegular.getByRole('button', { name: 'Details' }).click();
+    await expect(page.getByTestId('item-qa-section')).toBeHidden();
+    await expect(page.getByTestId('item-detail-message-trader')).toBeHidden();
+    await page.getByRole('button', { name: /Close/i }).first().click();
+
+    // 2. Switch to Experiments mode via footer toggle
+    const experimentsBtn = page.getByTestId('ui-mode-experiments');
+    await experimentsBtn.click();
+    await expect(experimentsBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('nav-comms-button')).toBeVisible();
+
+    // 3. Open Ben's listing in Experiments mode and post in Public Q&A
+    const benCardExp = page.locator('article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCardExp).toBeVisible();
+    await benCardExp.locator('h2').click();
+
     const qaSection = page.getByTestId('item-qa-section');
     await expect(qaSection).toBeVisible();
 
@@ -32,7 +48,7 @@ test.describe('Embedded Social Communications E2E', () => {
     await qaSection.getByRole('button', { name: 'Send' }).click();
     await expect(qaSection.getByText(qaText)).toBeVisible();
 
-    // 2. Click Message Trader to open CommsDrawer in DM mode
+    // 4. Click Message Trader to open CommsDrawer in DM mode
     await page.getByTestId('item-detail-message-trader').click();
 
     const drawer = page.getByTestId('comms-drawer');
@@ -53,7 +69,7 @@ test.describe('Embedded Social Communications E2E', () => {
     await drawer.getByRole('button', { name: 'Close messages drawer' }).click();
     await expect(drawer).toBeHidden();
 
-    // 3. Open Projects & Community Pools -> post Missing-Hop Callout in Pool Lounge
+    // 5. Open Projects & Community Pools -> post Missing-Hop Callout in Pool Lounge
     await page.getByTestId('account-menu-button').click();
     await page.getByRole('button', { name: 'My Projects' }).click();
 
@@ -65,7 +81,7 @@ test.describe('Embedded Social Communications E2E', () => {
     await lounge.getByRole('button', { name: 'Post Callout' }).click();
     await expect(lounge.getByTestId('comms-card-missing-hop').first()).toBeVisible();
 
-    // 4. Open unified inbox from top nav and verify threads exist
+    // 6. Open unified inbox from top nav and verify threads exist
     await page.getByTestId('nav-comms-button').click();
     await expect(drawer).toBeVisible();
     await expect(drawer.getByTestId('inbox-room-dm').first()).toBeVisible();

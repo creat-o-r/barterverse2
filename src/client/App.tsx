@@ -135,17 +135,18 @@ export function App() {
   const commsInboxQuery = useQuery({
     queryKey: ['comms-inbox', user?.id],
     queryFn: () => api.getCommsInbox(),
-    enabled: Boolean(user),
+    enabled: Boolean(user && experimentsMode),
     staleTime: 15_000,
   });
 
   const pendingTradesCount =
     tradesQuery.data?.trades.filter((t) => t.status === 'pending' || t.status === 'accepted')
       .length ?? 0;
-  const unreadCommsCount = commsInboxQuery.data?.totalUnread ?? 0;
+  const unreadCommsCount = experimentsMode ? (commsInboxQuery.data?.totalUnread ?? 0) : 0;
 
-  // Support /?comms=scope:entityId deep links
+  // Support /?comms=scope:entityId deep links in Experiments mode
   useEffect(() => {
+    if (!experimentsMode) return;
     const params = new URLSearchParams(window.location.search);
     const rawComms = params.get('comms');
     if (rawComms) {
@@ -155,11 +156,11 @@ export function App() {
         setCommsOpen(true);
       }
     }
-  }, []);
+  }, [experimentsMode]);
 
   // Live /ws/inbox updates for unread counts & cross-room notifications
   useEffect(() => {
-    if (!user) return;
+    if (!user || !experimentsMode) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws/inbox`;
     let closed = false;
@@ -190,7 +191,7 @@ export function App() {
     } catch {
       return undefined;
     }
-  }, [user, qc, notify, commsOpen, activeCommsRoom]);
+  }, [user, experimentsMode, qc, notify, commsOpen, activeCommsRoom]);
 
   const openCommsRoom = useCallback(
     (scope: CommsRoomScope, entityId: string, title?: string) => {
@@ -296,11 +297,14 @@ export function App() {
   function handleToggleExperiments(enabled: boolean) {
     saveExperimentsMode(enabled);
     setExperimentsMode(enabled);
+    if (!enabled) {
+      setCommsOpen(false);
+    }
     notify(
       'info',
       enabled ? 'Experiments UI enabled' : 'Switched to Regular UI',
       enabled
-        ? 'Clearer Offers/Wants, My Listings hub, and Search-to-AI active.'
+        ? 'Embedded Messages, Q&A, Pool Lounges, Action Cards, and Search-to-AI active.'
         : undefined
     );
   }
@@ -369,6 +373,7 @@ export function App() {
         onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
+        experimentsMode={experimentsMode}
         pendingTradesCount={pendingTradesCount}
         unreadCommsCount={unreadCommsCount}
         onOpenComms={() => {
@@ -426,6 +431,7 @@ export function App() {
         {activeTab === 'matches' ? (
           <MatchesView
             user={user}
+            experimentsMode={experimentsMode}
             initialItemId={matchesItemId}
             byoConnection={byoConnection}
             qaMode={qaMode}
@@ -452,6 +458,7 @@ export function App() {
         {activeTab === 'projects' ? (
           <ProjectsView
             user={user}
+            experimentsMode={experimentsMode}
             initialProjectId={selectedProjectId}
             onConsumeInitialProjectId={() => setSelectedProjectId(null)}
             onOpenItem={(itemId) => {
@@ -469,6 +476,7 @@ export function App() {
         {activeTab === 'trades' ? (
           <TradesView
             user={user}
+            experimentsMode={experimentsMode}
             initialTradeId={selectedTradeId}
             onConsumeInitialTradeId={() => setSelectedTradeId(null)}
             onOpenItem={(itemId) => {
@@ -560,6 +568,7 @@ export function App() {
         onSelectTab={setCollabTab}
         onClose={() => setCollabOpen(false)}
         user={user}
+        experimentsMode={experimentsMode}
         qaMode={qaMode}
         onToggleQaMode={handleToggleQaMode}
         prefillTestCase={prefillTestCase}
@@ -572,29 +581,31 @@ export function App() {
         onNotify={notify}
       />
 
-      <CommsDrawer
-        open={commsOpen}
-        onClose={() => setCommsOpen(false)}
-        user={user}
-        activeRoom={activeCommsRoom}
-        onSelectRoom={setActiveCommsRoom}
-        onRequireAuth={() => {
-          setCommsOpen(false);
-          setAuthOpen(true);
-        }}
-        onOpenItem={(itemId) => {
-          void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
-        }}
-        onOpenTrade={(tradeOfferId) => {
-          setSelectedTradeId(tradeOfferId);
-          setActiveTab('trades');
-        }}
-        onOpenProject={(projectId) => {
-          setSelectedProjectId(projectId);
-          setActiveTab('projects');
-        }}
-        onNotify={notify}
-      />
+      {experimentsMode ? (
+        <CommsDrawer
+          open={commsOpen}
+          onClose={() => setCommsOpen(false)}
+          user={user}
+          activeRoom={activeCommsRoom}
+          onSelectRoom={setActiveCommsRoom}
+          onRequireAuth={() => {
+            setCommsOpen(false);
+            setAuthOpen(true);
+          }}
+          onOpenItem={(itemId) => {
+            void api.getItem(itemId).then((r) => setSelectedItem(r.item)).catch(() => undefined);
+          }}
+          onOpenTrade={(tradeOfferId) => {
+            setSelectedTradeId(tradeOfferId);
+            setActiveTab('trades');
+          }}
+          onOpenProject={(projectId) => {
+            setSelectedProjectId(projectId);
+            setActiveTab('projects');
+          }}
+          onNotify={notify}
+        />
+      ) : null}
 
       <ToastContainer
         toasts={toasts}
