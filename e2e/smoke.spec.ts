@@ -848,4 +848,62 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('opens listing in full-page detail view with URL sync, sticky swap sidebar, and related listings', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    // 1. Signed-out visitor opens a listing -> full-page viewport coverage + URL sync
+    const firstCard = page.locator('main article').first();
+    await expect(firstCard).toBeVisible();
+    await firstCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-topbar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-sidebar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-signin-cta')).toBeVisible();
+
+    await expect(page).toHaveURL(/\/items\/.+/);
+    const box = await detailDialog.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(1278);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(718);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
+    await expect(page).toHaveURL(/\/$/);
+
+    // 2. Signed in -> sticky swap sidebar, related listing navigation, and 375px mobile zero-overflow
+    await signInAsDemo(page, 'Alice');
+    const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCard).toBeVisible();
+    await benCard.getByRole('button', { name: 'Details' }).click();
+
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
+
+    const relatedCards = detailDialog.getByTestId('item-detail-related-card');
+    if ((await relatedCards.count()) > 0) {
+      const initialUrl = page.url();
+      await relatedCards.first().click();
+      await expect(detailDialog).toBeVisible();
+      await expect(page.url()).not.toBe(initialUrl);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileDetailOverflow = await detailDialog.evaluate((el) => {
+      const scroller = el.querySelector('.overflow-y-auto');
+      return scroller ? scroller.scrollWidth : el.scrollWidth;
+    });
+    expect(mobileDetailOverflow).toBeLessThanOrEqual(375);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
+    expect(pageErrors).toEqual([]);
+  });
 });

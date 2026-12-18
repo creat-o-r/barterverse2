@@ -267,6 +267,18 @@ dialog[data-size="xl"] {
   max-width: min(96vw, 68rem);
 }
 
+dialog[data-size="full"] {
+  max-width: 100vw;
+  max-height: 100dvh;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: var(--bg-canvas);
+}
+
 dialog[open] {
   display: flex;
   flex-direction: column;
