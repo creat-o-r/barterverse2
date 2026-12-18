@@ -291,4 +291,192 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
     expect(failingEval.failures.some((f) => f.includes('ndcgAt10'))).toBe(true);
     expect(failingEval.failures.some((f) => f.includes('dealbreakerFalsePositiveRate'))).toBe(true);
   });
+
+  it('supports Growth & Roles catalog, claiming, updating, releasing, shared pool validation, and growth entries', async () => {
+    const diegoCookie = await signInAndGetCookie(env.app, 'diego@barter.local', 'barter1234');
+    const aliceCookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+    const adminCookie = await signInAndGetCookie(env.app, 'admin@barter.local', 'barter1234');
+
+    // 1. GET /api/collab/roles returns 6 roles, seeded claims, and only shared pools
+    const rolesRes = await env.app.fetch(new Request('http://localhost/api/collab/roles'));
+    expect(rolesRes.status).toBe(200);
+    const rolesBody = (await rolesRes.json()) as {
+      catalog: Array<{ key: string; title: string }>;
+      claims: Array<{ id: string; roleKey: string; userName: string; projectId: string | null }>;
+      sharedPools: Array<{ id: string; name: string }>;
+    };
+    expect(rolesBody.catalog).toHaveLength(6);
+    expect(rolesBody.catalog.map((r) => r.title)).toEqual([
+      'Pool Organizer',
+      '3-Way Match Helper',
+      'Gift Host',
+      'Swap Story Writer',
+      'Local Swap Host',
+      'Community Connector',
+    ]);
+    expect(rolesBody.claims.some((c) => c.roleKey === 'pool_captain')).toBe(true);
+    expect(rolesBody.claims.some((c) => c.roleKey === 'cycle_scout')).toBe(true);
+    expect(rolesBody.sharedPools.some((p) => p.id === 'proj_studio_build')).toBe(true);
+    expect(rolesBody.sharedPools.some((p) => p.id === 'proj_alice_private')).toBe(false);
+
+    // 2. Unauthenticated claim fails with 401
+    const unauthClaim = await env.app.fetch(
+      new Request('http://localhost/api/collab/roles/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          roleKey: 'gift_catalyst',
+          focusArea: 'Neighborhood Gift Drop',
+        }),
+      })
+    );
+    expect(unauthClaim.status).toBe(401);
+
+    // 3. Linking a private project fails with 400
+    const privatePoolClaim = await env.app.fetch(
+      new Request('http://localhost/api/collab/roles/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({
+          roleKey: 'gift_catalyst',
+          focusArea: 'Private Pool Attempt',
+          projectId: 'proj_alice_private',
+        }),
+      })
+    );
+    expect(privatePoolClaim.status).toBe(400);
+
+    // 4. Diego claims gift_catalyst linked to shared pool proj_studio_build -> 201
+    const claimRes = await env.app.fetch(
+      new Request('http://localhost/api/collab/roles/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({
+          roleKey: 'gift_catalyst',
+          focusArea: 'Mission Audio & Cable Gifts',
+          commitmentNote: 'Dropping 3 studio cables and 2 design critiques.',
+          projectId: 'proj_studio_build',
+        }),
+      })
+    );
+    expect(claimRes.status).toBe(201);
+    const createdClaim = (await claimRes.json()) as {
+      claim: { id: string; roleKey: string; projectName: string | null; status: string };
+    };
+    expect(createdClaim.claim.roleKey).toBe('gift_catalyst');
+    expect(createdClaim.claim.projectName).toBeTruthy();
+    expect(createdClaim.claim.status).toBe('active');
+
+    // 5. Upserting same (roleKey, user) updates existing claim -> 200
+    const upsertRes = await env.app.fetch(
+      new Request('http://localhost/api/collab/roles/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({
+          roleKey: 'gift_catalyst',
+          focusArea: 'Mission & Hayes Gift Pool',
+          commitmentNote: 'Updated weekly cadence',
+          projectId: 'proj_studio_build',
+        }),
+      })
+    );
+    expect(upsertRes.status).toBe(200);
+    const upserted = (await upsertRes.json()) as {
+      claim: { id: string; focusArea: string };
+    };
+    expect(upserted.claim.id).toBe(createdClaim.claim.id);
+    expect(upserted.claim.focusArea).toBe('Mission & Hayes Gift Pool');
+
+    // 6. Non-owner non-admin cannot PATCH or DELETE Diego's claim
+    const forbiddenPatch = await env.app.fetch(
+      new Request(`http://localhost/api/collab/roles/claims/${createdClaim.claim.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({ status: 'completed' }),
+      })
+    );
+    expect(forbiddenPatch.status).toBe(403);
+
+    const forbiddenDelete = await env.app.fetch(
+      new Request(`http://localhost/api/collab/roles/claims/${createdClaim.claim.id}`, {
+        method: 'DELETE',
+        headers: { cookie: aliceCookie },
+      })
+    );
+    expect(forbiddenDelete.status).toBe(403);
+
+    // 7. Diego marks milestone completed -> 200
+    const completeRes = await env.app.fetch(
+      new Request(`http://localhost/api/collab/roles/claims/${createdClaim.claim.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({ status: 'completed' }),
+      })
+    );
+    expect(completeRes.status).toBe(200);
+    const completedJson = (await completeRes.json()) as { claim: { status: string } };
+    expect(completedJson.claim.status).toBe('completed');
+
+    // 8. Admin or owner can release claim -> 200
+    const releaseRes = await env.app.fetch(
+      new Request(`http://localhost/api/collab/roles/claims/${createdClaim.claim.id}`, {
+        method: 'DELETE',
+        headers: { cookie: diegoCookie },
+      })
+    );
+    expect(releaseRes.status).toBe(200);
+    expect(await releaseRes.json()).toMatchObject({ ok: true, id: createdClaim.claim.id });
+
+    // 9. Admin moderation can remove a claim as well (create then admin delete)
+    const tempClaimRes = await env.app.fetch(
+      new Request('http://localhost/api/collab/roles/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({
+          roleKey: 'campus_host',
+          focusArea: 'SF Weekend Swap Sprint',
+        }),
+      })
+    );
+    expect(tempClaimRes.status).toBe(201);
+    const tempClaim = (await tempClaimRes.json()) as { claim: { id: string } };
+    const adminDelete = await env.app.fetch(
+      new Request(`http://localhost/api/collab/roles/claims/${tempClaim.claim.id}`, {
+        method: 'DELETE',
+        headers: { cookie: adminCookie },
+      })
+    );
+    expect(adminDelete.status).toBe(200);
+
+    // 10. Growth entries appear in /api/collab/summary byKind.growth & growthPulse
+    const growthEntryRes = await env.app.fetch(
+      new Request('http://localhost/api/collab/entries', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: diegoCookie },
+        body: JSON.stringify({
+          kind: 'growth',
+          title: 'Guitar Pedal 48h Swap Sprint',
+          summary: 'Seed 12 guitar pedals with return-wants to trigger 3-way swaps.',
+        }),
+      })
+    );
+    expect(growthEntryRes.status).toBe(201);
+
+    const updatedSummaryRes = await env.app.fetch(
+      new Request('http://localhost/api/collab/summary')
+    );
+    expect(updatedSummaryRes.status).toBe(200);
+    const updatedSummary = (await updatedSummaryRes.json()) as {
+      byKind: { growth: number };
+      growthPulse: {
+        availableItems: number;
+        sharedPools: number;
+        activeRoleClaims: number;
+      };
+    };
+    expect(updatedSummary.byKind.growth).toBeGreaterThanOrEqual(2);
+    expect(updatedSummary.growthPulse.availableItems).toBeGreaterThan(0);
+    expect(updatedSummary.growthPulse.sharedPools).toBeGreaterThan(0);
+    expect(updatedSummary.growthPulse.activeRoleClaims).toBeGreaterThanOrEqual(2);
+  });
 });

@@ -11,6 +11,7 @@ import {
   Gift,
   Lightbulb,
   MapPin,
+  MessageCircle,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -34,20 +35,24 @@ import { api, type ItemDTO, type TraderFilterRef, type UserProfileDTO } from '..
 import { runClientDeepRerank } from '../lib/byo-ai/reranker';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { TestCaseDraft } from './OpenCollabModal';
+import type { ProfileSection } from './ProfileModal';
 
 interface MatchesViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   initialItemId: string | null;
   byoConnection: ByoAiConnection | null;
   qaMode?: boolean;
   onSelectTrader?: (trader: TraderFilterRef) => void;
   onSuggestTestCase?: (draft: TestCaseDraft) => void;
   onOpenConnectAi: () => void;
+  onOpenProfile?: (section?: ProfileSection) => void;
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
   onOpenCreateItem?: () => void;
   onOpenQuickList?: () => void;
   onTradeCreated: () => void;
+  onMessageTrader?: (targetUserId: string, contextItemId?: string) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -138,17 +143,20 @@ function getSwapSummary(
 
 export function MatchesView({
   user,
+  experimentsMode = false,
   initialItemId,
   byoConnection,
   qaMode = false,
   onSelectTrader,
   onSuggestTestCase,
   onOpenConnectAi,
+  onOpenProfile,
   onRequireAuth,
   onUserUpdated,
   onOpenCreateItem,
   onOpenQuickList,
   onTradeCreated,
+  onMessageTrader,
   onNotify,
 }: MatchesViewProps) {
   const qc = useQueryClient();
@@ -478,6 +486,8 @@ export function MatchesView({
   }
 
   const advancedVisible = showAdvanced || qaMode;
+  const defaultLocation = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
+  const maxDistanceKm = user?.logisticsPreferences?.maxDistanceKm ?? 25;
 
   return (
     <section className="space-y-5">
@@ -494,6 +504,23 @@ export function MatchesView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {user && onOpenProfile ? (
+              <button
+                type="button"
+                data-testid="matches-preferences-button"
+                onClick={() => onOpenProfile(defaultLocation ? 'profile' : 'locations')}
+                title="Adjust matching score threshold, max distance & saved locations"
+                className="bv-btn bv-btn-secondary text-xs max-w-full"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {defaultLocation
+                    ? `${defaultLocation.displayArea} · ${maxDistanceKm} km`
+                    : 'Preferences & Location'}
+                </span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               disabled={deepMatching || !queryItem || visibleMatches.length === 0}
@@ -1109,21 +1136,33 @@ export function MatchesView({
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={proposingKey === cand.id}
-                      onClick={() => void handleProposeSwap(card)}
-                      className="bv-btn bv-btn-primary text-xs py-1.5 px-3.5"
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {proposingKey === cand.id
-                          ? 'Sending…'
-                          : card.isGiftOverride
-                            ? 'Claim Gift'
-                            : 'Propose Swap'}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {experimentsMode && onMessageTrader ? (
+                        <button
+                          type="button"
+                          onClick={() => onMessageTrader(cand.ownerId, cand.id)}
+                          className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Message</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={proposingKey === cand.id}
+                        onClick={() => void handleProposeSwap(card)}
+                        className="bv-btn bv-btn-primary text-xs py-1.5 px-3.5"
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {proposingKey === cand.id
+                            ? 'Sending…'
+                            : card.isGiftOverride
+                              ? 'Claim Gift'
+                              : 'Propose Swap'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </article>
               );

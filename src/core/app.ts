@@ -1,10 +1,11 @@
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, count, countDistinct, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, countDistinct, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
   chatMessages,
   collabEntries,
+  collabRoleClaims,
   collabVotes,
   goldenFixtures,
   items,
@@ -13,10 +14,13 @@ import {
   matchOutcomes,
   moderationReports,
   networkPeers,
+  notifications,
   projectItems,
   projectMembers,
   projects,
+  pushSubscriptions,
   ratings,
+  remoteItems,
   tradeLegs,
   tradeOffers,
   tradeParticipants,
@@ -28,6 +32,41 @@ import {
 } from '../db/schema';
 import { buildItemEmbeddingText, embedTextDeterministic } from './ai/embeddings';
 import { createAuth } from './auth';
+import {
+  createProjectBridge,
+  deleteProjectBridge,
+  dispatchProjectBridgeEvent,
+  listProjectBridges,
+} from './comms/bridges';
+import { handleCardAction } from './comms/cards';
+import { receiveFederatedMessage, sendFederatedMessage } from './comms/federated-inbox';
+import {
+  canAccessCommsRoom,
+  ensureCommsRoom,
+  getRoomMessagesWithFallback,
+  getRoomPresenceWithFallback,
+  listUserInbox,
+  markRoomRead,
+  postCommsMessage,
+  startOrGetDmRoom,
+} from './comms/rooms';
+import {
+  buildRoomKey,
+  cardActionSchema,
+  COMMS_ROOM_SCOPES,
+  createBridgeSchema,
+  postCommsMessageSchema,
+  roomAiAssistSchema,
+  roomQuickListSchema,
+  sendFederatedMessageSchema,
+  startDmSchema,
+  type AiMediatorCardPayload,
+  type CommsRoomScope,
+  type CounterOfferCardPayload,
+  type MeetupProposalCardPayload,
+  type MissingHopCardPayload,
+  type QuickListCardPayload,
+} from './comms/types';
 import {
   canAddProjectItem,
   canRemoveProjectItem,
@@ -47,6 +86,7 @@ import {
 import {
   createItemSchema,
   DEFAULT_LOGISTICS_PREFERENCES,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_USER_PREFERENCES,
   DELIVERY_METHODS,
   DISMISS_REASONS,
@@ -84,7 +124,15 @@ import {
   matcherRegistry,
   rerankItemMatches,
 } from './matchers/registry';
-import { injectItemOgTags } from './og';
+import { escapeHtml, injectItemOgTags } from './og';
+import {
+  createAndDispatchNotification,
+  getUnreadNotificationCount,
+  isPushConfigured,
+  listUserNotifications,
+  safeNotifyUsers,
+} from './notifications/service';
+import { validatePushEndpoint } from './notifications/web-push';
 import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
@@ -95,12 +143,22 @@ import {
   type RawQuickListAiResponse,
 } from './quick-list';
 import {
+  ensureNodeSigningIdentity,
+  signPortableEnvelope,
+} from './network/crypto';
+import {
+  syncAllActivePeers,
+  verifyProtocolConformance,
+} from './network/federation';
+import {
   BARTERVERSE_PROTOCOL_VERSION,
   buildNodeId,
   buildNodeManifest,
   COLLAB_ENTRY_KINDS,
   COLLAB_ENTRY_STATUSES,
   createCollabEntrySchema,
+  GROWTH_ROLE_CATALOG,
+  importPortableUserBundleSchema,
   OPEN_SOURCE_REPO_URL,
   probePeerManifest,
   PRODUCTION_DEPLOY_URL,
@@ -109,9 +167,13 @@ import {
   toPortableItemEnvelope,
   updateCollabEntrySchema,
   updatePeerSchema,
+  updateRoleClaimSchema,
+  upsertRoleClaimSchema,
   validateSafePeerOrigin,
+  verifyPeerOriginSchema,
   type CollabEntryKind,
   type CollabEntryStatus,
+  type NodeProfile,
 } from './network/protocol';
 import type { AppPorts, MultimodalImageInput } from './ports';
 
@@ -343,7 +405,8 @@ export function createApp(ports: AppPorts) {
     const locations = await db
       .select()
       .from(userLocations)
-      .where(eq(userLocations.userId, u.id));
+      .where(eq(userLocations.userId, u.id))
+      .orderBy(desc(userLocations.isDefault), desc(userLocations.createdAt));
     return {
       id: u.id,
       name: u.name,
@@ -356,7 +419,14 @@ export function createApp(ports: AppPorts) {
       ratingAvg: u.ratingAvg,
       ratingsCount: u.ratingsCount,
       tradesCompleted: u.tradesCompleted,
-      preferences: { ...DEFAULT_USER_PREFERENCES, ...(u.preferences ?? {}) },
+      preferences: {
+        ...DEFAULT_USER_PREFERENCES,
+        ...(u.preferences ?? {}),
+        notifications: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          ...(u.preferences?.notifications ?? {}),
+        },
+      },
       logisticsPreferences: {
         ...DEFAULT_LOGISTICS_PREFERENCES,
         ...(u.logisticsPreferences ?? {}),
@@ -497,6 +567,52 @@ export function createApp(ports: AppPorts) {
     }));
   }
 
+  const nodeProfile: NodeProfile =
+    ports.nodeProfile === 'protocol_only' ? 'protocol_only' : 'full';
+  const allowLocalPeers = Boolean(
+    ports.allowLocalPeers && ports.environment !== 'production'
+  );
+
+  async function buildCurrentNodeManifest(origin: string) {
+    const [publicItemsRow, activePeersRow, openProposalsRow, remoteItemsRow, signingIdentity] =
+      await Promise.all([
+        db
+          .select({ value: count() })
+          .from(items)
+          .innerJoin(user, eq(items.ownerId, user.id))
+          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ value: count() })
+          .from(collabEntries)
+          .where(eq(collabEntries.status, 'open')),
+        db.select({ value: count() }).from(remoteItems),
+        ensureNodeSigningIdentity(ports.db, ports.nodeSigningPrivateKey),
+      ]);
+
+    return buildNodeManifest({
+      origin,
+      name: ports.nodeName,
+      region: ports.nodeRegion,
+      mode: ports.nodeMode,
+      profile: nodeProfile,
+      environment: ports.environment,
+      gitSha: ports.gitSha ?? null,
+      publicKey: signingIdentity?.publicKey ?? null,
+      keyAlgorithm: signingIdentity?.algorithm ?? null,
+      openSourceRepo: ports.openSourceRepo,
+      stats: {
+        publicItems: Number(publicItemsRow[0]?.value ?? 0),
+        activePeers: Number(activePeersRow[0]?.value ?? 0),
+        openProposals: Number(openProposalsRow[0]?.value ?? 0),
+        remoteItems: Number(remoteItemsRow[0]?.value ?? 0),
+      },
+    });
+  }
+
   const root = new Hono();
 
   root.onError((err, c) => {
@@ -507,6 +623,81 @@ export function createApp(ports: AppPorts) {
         : 500;
     return c.json({ error: err.message || 'Internal server error' }, status);
   });
+
+  if (nodeProfile === 'protocol_only') {
+    const PROTOCOL_ONLY_ALLOWED = new Set([
+      '/api/health',
+      '/.well-known/barterverse-node.json',
+      '/api/network/node',
+      '/api/network/feed',
+      '/api/network/peers',
+      '/api/network/remote-items',
+      '/api/network/verify',
+      '/api/network/sync',
+    ]);
+
+    root.get('/', async (c) => {
+      const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+      const manifest = await buildCurrentNodeManifest(origin);
+      const accept = c.req.header('Accept') ?? '';
+      if (accept.includes('application/json') && !accept.includes('text/html')) {
+        return c.json(manifest);
+      }
+      return c.html(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${escapeHtml(manifest.name)} · Protocol Node (${BARTERVERSE_PROTOCOL_VERSION})</title>
+    <style>
+      body{font-family:system-ui,-apple-system,sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1.25rem;line-height:1.5;color:#111827;background:#f9fafb}
+      .card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:1.5rem}
+      code{background:#f3f4f6;padding:.15rem .4rem;border-radius:6px;font-size:.85em}
+      .pill{display:inline-block;background:#eef2ff;color:#3730a3;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:600}
+      ul{padding-left:1.2rem}
+      a{color:#2563eb;text-decoration:none}a:hover{text-decoration:underline}
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <span class="pill">${BARTERVERSE_PROTOCOL_VERSION} · protocol_only</span>
+      <h1>${escapeHtml(manifest.name)}</h1>
+      <p>Headless BarterVerse protocol node (<code>${escapeHtml(manifest.nodeId)}</code>). Active peers: <strong>${manifest.stats.activePeers}</strong> · Public items: <strong>${manifest.stats.publicItems}</strong> · Remote indexed: <strong>${manifest.stats.remoteItems ?? 0}</strong>.</p>
+      <ul>
+        <li><a href="/.well-known/barterverse-node.json">/.well-known/barterverse-node.json</a> (Node Manifest)</li>
+        <li><a href="/api/network/feed">/api/network/feed</a> (Signed Portable Feed)</li>
+        <li><a href="/api/network/peers">/api/network/peers</a> (Peer Directory)</li>
+        <li><a href="/api/network/remote-items">/api/network/remote-items</a> (Federated Cache)</li>
+        <li><a href="/api/health">/api/health</a> (Node Health)</li>
+      </ul>
+    </main>
+  </body>
+</html>`);
+    });
+
+    root.use('*', async (c, next) => {
+      const path = c.req.path;
+      const isAllowedMethod =
+        (path === '/api/network/verify' || path === '/api/network/sync'
+          ? c.req.method === 'POST'
+          : c.req.method === 'GET');
+      if (PROTOCOL_ONLY_ALLOWED.has(path) && isAllowedMethod) {
+        return next();
+      }
+      if (path.startsWith('/api/')) {
+        return c.json(
+          { error: `This node runs in protocol_only mode (${BARTERVERSE_PROTOCOL_VERSION}).` },
+          501
+        );
+      }
+      return c.json(
+        {
+          error: `This node runs in protocol_only mode (${BARTERVERSE_PROTOCOL_VERSION}). Use /.well-known/barterverse-node.json or /api/network/feed.`,
+        },
+        404
+      );
+    });
+  }
 
   // Better Auth handler
   root.all('/api/auth/*', (c) => auth.handler(c.req.raw));
@@ -558,6 +749,15 @@ export function createApp(ports: AppPorts) {
         openToChainDelivery: z.boolean().optional(),
         minMatchScore: z.number().min(0).max(1).optional(),
         autoInferPreferences: z.boolean().optional(),
+        notifications: z
+          .object({
+            pushEnabled: z.boolean().optional(),
+            tradeOffers: z.boolean().optional(),
+            tradeMessages: z.boolean().optional(),
+            tradeRatings: z.boolean().optional(),
+            matchAlerts: z.boolean().optional(),
+          })
+          .optional(),
       })
       .optional(),
     logisticsPreferences: z
@@ -599,6 +799,8 @@ export function createApp(ports: AppPorts) {
         message: 'Provide both lat and lng, or leave both empty',
       }
     );
+
+  const updateLocationSchema = createLocationSchema.partial();
 
   const createBlockSchema = z.object({
     blockedUserId: z.string().min(1),
@@ -798,13 +1000,41 @@ export function createApp(ports: AppPorts) {
     resolutionNotes: z.string().max(2000).optional().default(''),
   });
 
+  const pushSubscriptionSchema = z.object({
+    endpoint: z.string().min(1).max(2048),
+    keys: z.object({
+      p256dh: z.string().min(1).max(512),
+      auth: z.string().min(1).max(256),
+    }),
+    deviceLabel: z.string().max(120).optional().nullable(),
+  });
+
+  const deletePushSubscriptionSchema = z.object({
+    id: z.string().optional(),
+    endpoint: z.string().optional(),
+  });
+
   const app = root
     // Health
-    .get('/api/health', (c) => {
+    .get('/api/health', async (c) => {
       const envName = ports.environment ?? (ports.isDev ? 'development' : 'production');
+      const [activePeersRow, remoteItemsRow] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(networkPeers)
+          .where(eq(networkPeers.status, 'active'))
+          .catch(() => [{ value: 0 }]),
+        db
+          .select({ value: count() })
+          .from(remoteItems)
+          .catch(() => [{ value: 0 }]),
+      ]);
       return c.json({
         ok: true,
         environment: envName,
+        nodeProfile,
+        activePeers: Number(activePeersRow[0]?.value ?? 0),
+        remoteItems: Number(remoteItemsRow[0]?.value ?? 0),
         gitSha: ports.gitSha ?? null,
         aiProvider: ports.ai.providerName,
         googleOAuthEnabled: Boolean(
@@ -812,6 +1042,7 @@ export function createApp(ports: AppPorts) {
         ),
         demoLoginEnabled: envName !== 'production',
         emailDeliveryConfigured: Boolean(ports.emailDeliveryConfigured),
+        webPushConfigured: isPushConfigured(ports),
         ts: new Date().toISOString(),
       });
     })
@@ -827,7 +1058,16 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
       const nextPrefs = body.preferences
-        ? { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}), ...body.preferences }
+        ? {
+            ...DEFAULT_USER_PREFERENCES,
+            ...(me.preferences ?? {}),
+            ...body.preferences,
+            notifications: {
+              ...DEFAULT_NOTIFICATION_PREFERENCES,
+              ...(me.preferences?.notifications ?? {}),
+              ...(body.preferences.notifications ?? {}),
+            },
+          }
         : me.preferences;
       const nextLogistics = body.logisticsPreferences
         ? {
@@ -934,7 +1174,7 @@ export function createApp(ports: AppPorts) {
         .limit(1);
       if (!existing) return c.json({ error: 'Location not found' }, 404);
 
-      if (body.isDefault) {
+      if (body.isDefault === true) {
         await db
           .update(userLocations)
           .set({ isDefault: false })
@@ -963,6 +1203,119 @@ export function createApp(ports: AppPorts) {
         .delete(userLocations)
         .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)));
       return c.json({ ok: true });
+    })
+    .get('/api/locations/search', async (c) => {
+      const rawQ = (c.req.query('q') ?? '').trim().slice(0, 120);
+      if (rawQ.length < 2) {
+        return c.json({ results: [] });
+      }
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ results: [] });
+      }
+      try {
+        const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(rawQ)}`;
+        const res = await fetch(nominatimUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) return c.json({ results: [] });
+        const rows = (await res.json()) as Array<{
+          lat?: string;
+          lon?: string;
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        }>;
+        const results = rows
+          .map((row) => {
+            const lat = Number(row.lat);
+            const lng = Number(row.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const addr = row.address ?? {};
+            const locality =
+              addr.neighbourhood ||
+              addr.suburb ||
+              addr.city_district ||
+              addr.city ||
+              addr.town ||
+              addr.village ||
+              row.name ||
+              (row.display_name ? row.display_name.split(',')[0]?.trim() : '');
+            const regionParts = [addr.city, addr.state, addr.country].filter(
+              (p, i, arr) => Boolean(p) && p !== locality && arr.indexOf(p) === i
+            );
+            const displayArea = locality || 'Selected Area';
+            return {
+              displayArea,
+              subtitle: regionParts.join(', ') || row.display_name || displayArea,
+              lat: Math.round(lat * 10000) / 10000,
+              lng: Math.round(lng * 10000) / 10000,
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        return c.json({ results });
+      } catch {
+        return c.json({ results: [] });
+      }
+    })
+    .get('/api/locations/reverse', async (c) => {
+      const lat = Number(c.req.query('lat'));
+      const lng = Number(c.req.query('lng'));
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return c.json({ error: 'Valid lat (-90..90) and lng (-180..180) are required' }, 400);
+      }
+      const roundedLat = Math.round(lat * 10000) / 10000;
+      const roundedLng = Math.round(lng * 10000) / 10000;
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
+      try {
+        const reverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=${encodeURIComponent(String(roundedLat))}&lon=${encodeURIComponent(String(roundedLng))}`;
+        const res = await fetch(reverseUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) {
+          return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+        }
+        const data = (await res.json()) as {
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        };
+        const addr = data.address ?? {};
+        const neighborhood =
+          addr.neighbourhood || addr.suburb || addr.city_district || addr.town || addr.village;
+        const city = addr.city || addr.state || addr.country;
+        const displayArea =
+          neighborhood && city && neighborhood !== city
+            ? `${neighborhood}, ${city}`
+            : neighborhood || city || data.name || 'My Neighborhood';
+        return c.json({ displayArea, lat: roundedLat, lng: roundedLng });
+      } catch {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
     })
     .get('/api/me/blocks', async (c) => {
       const me = await getSessionUser(c);
@@ -2691,6 +3044,66 @@ export function createApp(ports: AppPorts) {
         .set({ updatedAt: new Date() })
         .where(eq(projects.id, projectId));
 
+      try {
+        const [[projRow], [itemRow]] = await Promise.all([
+          db
+            .select({ name: projects.name, visibility: projects.visibility })
+            .from(projects)
+            .where(eq(projects.id, projectId))
+            .limit(1),
+          db
+            .select({
+              id: items.id,
+              name: items.name,
+              category: items.category,
+              intent: items.intent,
+              imageUrls: items.imageUrls,
+            })
+            .from(items)
+            .where(eq(items.id, itemId))
+            .limit(1),
+        ]);
+        if (projRow && itemRow) {
+          const roomKey = buildRoomKey('project', projectId);
+          await postCommsMessage(ports, {
+            roomKey,
+            scope: 'project',
+            entityId: projectId,
+            roomTitle: `${projRow.name} Lounge`,
+            senderUserId: me.id,
+            senderName: me.name,
+            senderKind: 'system',
+            body: `${me.name} added "${itemRow.name}" to ${projRow.name}.`,
+            cardType: 'item_context_card',
+            metadataJson: {
+              cardType: 'item_context_card',
+              itemId: itemRow.id,
+              name: itemRow.name,
+              category: itemRow.category,
+              intent: itemRow.intent,
+              imageUrl: itemRow.imageUrls?.[0] ?? null,
+              ownerName: me.name,
+            },
+          });
+          if (projRow.visibility === 'shared') {
+            const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+            const bridgeTask = dispatchProjectBridgeEvent(ports, projectId, 'item_added', {
+              title: `${projRow.name} · New Listing`,
+              detail: `${me.name} added "${itemRow.name}" (${itemRow.category})`,
+              actorName: me.name,
+              url: `${origin}/items/${encodeURIComponent(itemRow.id)}`,
+            }).catch(() => undefined);
+            if (ports.waitUntil) {
+              ports.waitUntil(bridgeTask);
+            } else {
+              await bridgeTask;
+            }
+          }
+        }
+      } catch {
+        // Pool notification errors should not block item addition
+      }
+
       return c.json({ ok: true }, 201);
     })
     .delete('/api/projects/:id/items/:itemId', async (c) => {
@@ -2866,6 +3279,25 @@ export function createApp(ports: AppPorts) {
         senderKind: 'user',
         body: body.trim(),
       });
+      const otherParticipants = await db
+        .select({ userId: tradeParticipants.userId })
+        .from(tradeParticipants)
+        .where(and(eq(tradeParticipants.tradeOfferId, id), ne(tradeParticipants.userId, me.id)));
+      const trimmedPreview = body.trim().slice(0, 140);
+      await safeNotifyUsers(
+        ports,
+        otherParticipants.map((p) => p.userId),
+        {
+          kind: 'trade_message',
+          title: `New message from ${me.name}`,
+          body: trimmedPreview,
+          url: `/?tab=trades&tradeId=${encodeURIComponent(id)}`,
+          entityType: 'trade_offer',
+          entityId: id,
+          actorUserId: me.id,
+          tag: `chat-${id}`,
+        }
+      );
       return c.json({ message }, 201);
     })
     .post('/api/trades/:id/negotiate', zValidator('json', negotiateSchema), async (c) => {
@@ -2979,12 +3411,526 @@ export function createApp(ports: AppPorts) {
         senderKind: 'ai_negotiator',
         body: replyBody,
         metadataJson: {
+          cardType: 'ai_mediator_card',
           suggestions,
           referencedItemIds: realExtras.slice(0, 3).map((e) => e.id),
         },
       });
 
       return c.json({ message, suggestions });
+    })
+
+    // -------------------------------------------------------------------------
+    // Embedded Social Communications (Polymorphic Rooms, Action Cards, Inbox)
+    // -------------------------------------------------------------------------
+    .get('/api/comms/inbox', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const inbox = await listUserInbox(ports.db, me.id);
+      return c.json(inbox);
+    })
+    .post('/api/comms/dm', zValidator('json', startDmSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const res = await startOrGetDmRoom(ports, { id: me.id, name: me.name }, body);
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to open chat' }, res.status as 400 | 403 | 404);
+      }
+      return c.json({ room: res.room });
+    })
+    .get('/api/comms/rooms/:scope/:entityId', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rawScope = c.req.param('scope');
+      const entityId = decodeURIComponent(c.req.param('entityId'));
+      if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+        return c.json({ error: 'Invalid room scope' }, 400);
+      }
+      const scope = rawScope as CommsRoomScope;
+      const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+      if (!access.ok) {
+        return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+      }
+      const roomKey = buildRoomKey(scope, entityId);
+      const room = await ensureCommsRoom(ports.db, {
+        scope,
+        entityId,
+        title: access.defaultTitle ?? roomKey,
+        memberUserIds: [{ userId: me.id }],
+      });
+      const [messages, presence] = await Promise.all([
+        getRoomMessagesWithFallback(ports, roomKey, 150),
+        getRoomPresenceWithFallback(ports, roomKey),
+      ]);
+      return c.json({
+        room: {
+          id: room.id,
+          roomKey: room.roomKey,
+          scope: room.scope,
+          entityId: room.entityId,
+          title: room.title,
+          metadataJson: room.metadataJson ?? {},
+          lastMessageAt: room.lastMessageAt ? room.lastMessageAt.toISOString() : null,
+          lastMessagePreview: room.lastMessagePreview ?? null,
+        },
+        messages,
+        presence,
+      });
+    })
+    .post('/api/comms/rooms/:scope/:entityId/read', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rawScope = c.req.param('scope');
+      const entityId = decodeURIComponent(c.req.param('entityId'));
+      if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+        return c.json({ error: 'Invalid room scope' }, 400);
+      }
+      const scope = rawScope as CommsRoomScope;
+      const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+      if (!access.ok) {
+        return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+      }
+      const readAt = await markRoomRead(ports.db, me.id, scope, entityId, access.defaultTitle);
+      return c.json({ ok: true, readAt });
+    })
+    .post(
+      '/api/comms/rooms/:scope/:entityId/messages',
+      zValidator('json', postCommsMessageSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+
+        const { body, card } = c.req.valid('json');
+        if (!body && !card) {
+          return c.json({ error: 'Provide either a message body or an action card' }, 400);
+        }
+
+        const roomKey = buildRoomKey(scope, entityId);
+        let cardType:
+          | 'counter_offer'
+          | 'meetup_proposal'
+          | 'missing_hop_card'
+          | null = null;
+        let metadataJson: Record<string, unknown> | null = null;
+        let effectiveBody = body;
+
+        if (card?.cardType === 'counter_offer') {
+          const [offered, requested] = await Promise.all([
+            db.select().from(items).where(eq(items.id, card.offeredItemId)).limit(1),
+            db.select().from(items).where(eq(items.id, card.requestedItemId)).limit(1),
+          ]);
+          const offeredItem = offered[0];
+          const requestedItem = requested[0];
+          if (!offeredItem || !requestedItem) {
+            return c.json({ error: 'Referenced item not found' }, 404);
+          }
+          if (offeredItem.ownerId !== me.id) {
+            return c.json({ error: 'You can only offer your own available listing' }, 403);
+          }
+          if (offeredItem.status !== 'available' || requestedItem.status !== 'available') {
+            return c.json({ error: 'Both items must be available for a counter-offer' }, 409);
+          }
+          cardType = 'counter_offer';
+          const payload: CounterOfferCardPayload = {
+            cardType: 'counter_offer',
+            proposalId: crypto.randomUUID(),
+            status: 'open',
+            title: card.title || `Swap: ${offeredItem.name} ↔ ${requestedItem.name}`,
+            offeredItemId: offeredItem.id,
+            offeredItemName: offeredItem.name,
+            requestedItemId: requestedItem.id,
+            requestedItemName: requestedItem.name,
+            note: card.note,
+            proposerUserId: me.id,
+            targetUserId: requestedItem.ownerId,
+            resultingTradeOfferId: null,
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Proposed counter-offer: ${offeredItem.name} for ${requestedItem.name}`;
+          }
+        } else if (card?.cardType === 'meetup_proposal') {
+          cardType = 'meetup_proposal';
+          const payload: MeetupProposalCardPayload = {
+            cardType: 'meetup_proposal',
+            status: 'open',
+            locationLabel: card.locationLabel,
+            deliveryMethod: card.deliveryMethod,
+            proposedTimeIso: card.proposedTimeIso,
+            notes: card.notes,
+            proposerUserId: me.id,
+            confirmedByUserIds: [me.id],
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Meetup proposal: ${card.locationLabel}`;
+          }
+        } else if (card?.cardType === 'missing_hop_card') {
+          cardType = 'missing_hop_card';
+          const payload: MissingHopCardPayload = {
+            cardType: 'missing_hop_card',
+            projectId: scope === 'project' ? entityId : null,
+            offeringItemName: card.offeringItemName,
+            offeringUserName: me.name,
+            neededDescription: card.neededDescription,
+            neededCategory: card.neededCategory,
+            status: 'open',
+          };
+          metadataJson = payload as unknown as Record<string, unknown>;
+          if (!effectiveBody) {
+            effectiveBody = `Missing hop needed: ${card.neededDescription} (offering ${card.offeringItemName})`;
+          }
+        }
+
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: me.id,
+          senderName: me.name,
+          senderKind: 'user',
+          body: effectiveBody,
+          cardType,
+          metadataJson,
+        });
+
+        if (scope === 'project') {
+          const eventType = cardType === 'missing_hop_card' ? 'missing_hop' : 'message';
+          const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+          const bridgeTask = dispatchProjectBridgeEvent(ports, entityId, eventType, {
+            title:
+              cardType === 'missing_hop_card'
+                ? `${access.defaultTitle ?? 'Pool'} · Missing Hop Needed`
+                : access.defaultTitle ?? 'Pool Lounge',
+            detail: `${me.name}: ${effectiveBody}`,
+            actorName: me.name,
+            url: `${origin}/?comms=${encodeURIComponent(roomKey)}`,
+          }).catch(() => undefined);
+          if (ports.waitUntil) {
+            ports.waitUntil(bridgeTask);
+          } else {
+            await bridgeTask;
+          }
+        }
+
+        return c.json({ message }, 201);
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/cards/:messageId/action',
+      zValidator('json', cardActionSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        const messageId = decodeURIComponent(c.req.param('messageId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+        const roomKey = buildRoomKey(scope, entityId);
+        const res = await handleCardAction(
+          ports,
+          { id: me.id, name: me.name },
+          roomKey,
+          scope,
+          entityId,
+          messageId,
+          c.req.valid('json')
+        );
+        if (!res.ok) {
+          return c.json(
+            { error: res.error ?? 'Card action failed' },
+            res.status as 400 | 403 | 404 | 409
+          );
+        }
+        return c.json({
+          ok: true,
+          message: res.message,
+          ...(res.tradeOfferId ? { tradeOfferId: res.tradeOfferId } : {}),
+        });
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/quick-list',
+      zValidator('json', roomQuickListSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+
+        const { text } = c.req.valid('json');
+        let parsed = null;
+        if (ports.ai.isAvailable()) {
+          const aiRes = await ports.ai.completeJSON<RawQuickListAiResponse>({
+            tier: 'fast',
+            system: QUICK_LIST_SYSTEM_PROMPT,
+            prompt: buildQuickListUserPrompt({ text, currentDrafts: [] }),
+            jsonSchema: QUICK_LIST_JSON_SCHEMA,
+            maxOutputTokens: 1200,
+          });
+          parsed = reconcileQuickListResult([], aiRes, text);
+        }
+        if (!parsed) {
+          parsed = parseOrRefineQuickListHeuristic(text, []);
+        }
+        if (!parsed.extractedItems || parsed.extractedItems.length === 0) {
+          return c.json({ error: 'Could not extract any listings from text' }, 400);
+        }
+
+        const [defaultLoc] = await db
+          .select()
+          .from(userLocations)
+          .where(eq(userLocations.userId, me.id))
+          .orderBy(desc(userLocations.isDefault))
+          .limit(1);
+
+        const createdCardItems: QuickListCardPayload['items'] = [];
+        for (const rawDraft of parsed.extractedItems.slice(0, 4)) {
+          const draft = normalizeQuickListDraft(rawDraft as unknown as Record<string, unknown>, text);
+          const { normalized } = validateAndNormalizeItemInput({
+            intent: draft.intent,
+            itemKind: draft.itemKind,
+            flexibility: draft.flexibility,
+            condition: draft.condition,
+            category: draft.category,
+            name: draft.name,
+            description: draft.description,
+            imageUrls: [],
+            specifications: draft.specifications,
+            estimatedValueTier: draft.estimatedValueTier,
+            locationId: defaultLoc?.id ?? null,
+            lat: defaultLoc?.lat ?? null,
+            lng: defaultLoc?.lng ?? null,
+            displayArea: defaultLoc?.displayArea ?? null,
+            deliveryMethods: draft.deliveryMethods,
+            desiredCategories: draft.desiredCategories,
+            desiredSummary: draft.desiredSummary ?? null,
+            returnWants: draft.returnWants.map((w) => ({
+              name: w.name,
+              category: w.category,
+              description: w.description,
+              flexibility: w.flexibility ?? 'category',
+              estimatedValueTier: w.estimatedValueTier,
+            })),
+            projectId: scope === 'project' ? entityId : null,
+          });
+          const { item } = await createItemWithReturnWants(ports, me.id, normalized);
+          createdCardItems.push({
+            id: item.id,
+            name: item.name,
+            category: item.category,
+            intent: item.intent,
+            imageUrl: item.imageUrls?.[0] ?? null,
+          });
+        }
+
+        const roomKey = buildRoomKey(scope, entityId);
+        const cardPayload: QuickListCardPayload = {
+          cardType: 'quick_list_card',
+          items: createdCardItems,
+        };
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: me.id,
+          senderName: me.name,
+          senderKind: 'user',
+          body: `Quick-listed ${createdCardItems.map((it) => it.name).join(', ')}`,
+          cardType: 'quick_list_card',
+          metadataJson: cardPayload as unknown as Record<string, unknown>,
+        });
+
+        return c.json({ message, createdItems: createdCardItems }, 201);
+      }
+    )
+    .post(
+      '/api/comms/rooms/:scope/:entityId/ai-assist',
+      zValidator('json', roomAiAssistSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const rawScope = c.req.param('scope');
+        const entityId = decodeURIComponent(c.req.param('entityId'));
+        if (!(COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope)) {
+          return c.json({ error: 'Invalid room scope' }, 400);
+        }
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(ports.db, me.id, scope, entityId);
+        if (!access.ok) {
+          return c.json({ error: access.error ?? 'Forbidden' }, access.status as 400 | 403 | 404);
+        }
+        const { prompt } = c.req.valid('json');
+        const roomKey = buildRoomKey(scope, entityId);
+        const recentMsgs = await getRoomMessagesWithFallback(ports, roomKey, 12);
+
+        let replyBody = '';
+        let suggestions: string[] = [];
+        let recommendedAction: 'meetup' | 'sweetener' | 'accept' = 'meetup';
+
+        if (ports.ai.isAvailable()) {
+          const aiOut = await ports.ai.completeJSON<{
+            reply: string;
+            suggestions: string[];
+            recommendedAction?: 'meetup' | 'sweetener' | 'accept';
+          }>({
+            tier: 'fast',
+            system:
+              'You are BarterVerse AI Helper embedded inside a live social thread. Give concise, practical barter advice tailored to the thread context.',
+            prompt: JSON.stringify({
+              scope,
+              roomTitle: access.defaultTitle,
+              recentMessages: recentMsgs.slice(-8).map((m) => `${m.senderName}: ${m.body}`),
+              userQuestion: prompt || 'Suggest next steps to move this swap forward.',
+            }),
+            jsonSchema: {
+              type: 'object',
+              properties: {
+                reply: { type: 'string' },
+                suggestions: { type: 'array', items: { type: 'string' } },
+                recommendedAction: { type: 'string', enum: ['meetup', 'sweetener', 'accept'] },
+              },
+              required: ['reply', 'suggestions'],
+            },
+            maxOutputTokens: 500,
+          });
+          if (aiOut?.reply) {
+            replyBody = aiOut.reply;
+            suggestions = Array.isArray(aiOut.suggestions) ? aiOut.suggestions : [];
+            if (aiOut.recommendedAction) recommendedAction = aiOut.recommendedAction;
+          }
+        }
+
+        if (!replyBody) {
+          if (scope === 'project') {
+            replyBody = `Pool tip for ${access.defaultTitle ?? 'this pool'}: post a Missing-Hop Callout for any 2-hop chain or drop a quick-listed gift to boost local swap momentum.`;
+            suggestions = [
+              'Post a Missing-Hop Callout with what you offer and what closes the loop',
+              'Use Quick-List Inline to drop another spare item into this pool',
+            ];
+            recommendedAction = 'sweetener';
+          } else if (scope === 'item') {
+            replyBody =
+              'Ask about condition, specs, or preferred handoff method—then move to a private DM or send a counter-offer card when ready.';
+            suggestions = [
+              'Confirm condition details and accessories included',
+              'Switch to direct message to propose a swap',
+            ];
+            recommendedAction = 'meetup';
+          } else {
+            replyBody =
+              'Ready to move forward? Send a Meetup Proposal card to lock a public time & place, or drop a Counter-Offer card to formalize the swap.';
+            suggestions = [
+              'Send a Meetup Proposal card with a public location and time window',
+              'Send a Counter-Offer card to formalize items into a tracked swap',
+            ];
+            recommendedAction = 'meetup';
+          }
+        }
+
+        const cardPayload: AiMediatorCardPayload = {
+          cardType: 'ai_mediator_card',
+          suggestions,
+          referencedItemIds: [],
+          recommendedAction,
+        };
+        const message = await postCommsMessage(ports, {
+          roomKey,
+          scope,
+          entityId,
+          roomTitle: access.defaultTitle,
+          senderUserId: null,
+          senderName: 'AI Helper',
+          senderKind: 'ai_negotiator',
+          body: replyBody,
+          cardType: 'ai_mediator_card',
+          metadataJson: cardPayload as unknown as Record<string, unknown>,
+        });
+
+        return c.json({ message, suggestions });
+      }
+    )
+    .post('/api/comms/federated/send', zValidator('json', sendFederatedMessageSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const currentOrigin = new URL(c.req.url).origin;
+      const res = await sendFederatedMessage(ports, { id: me.id, name: me.name }, { ...body, currentOrigin });
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Failed to send federated message' }, res.status as 400 | 404);
+      }
+      return c.json(
+        {
+          room: res.room,
+          message: res.message,
+          delivered: res.delivered,
+          deliveryError: res.deliveryError,
+        },
+        201
+      );
+    })
+    .get('/api/projects/:id/bridges', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const [project] = await db
+        .select({ ownerId: projects.ownerId })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      if (!project) return c.json({ error: 'Project not found' }, 404);
+      if (project.ownerId !== me.id) return c.json({ error: 'Forbidden' }, 403);
+      const bridges = await listProjectBridges(ports.db, projectId);
+      return c.json({ bridges });
+    })
+    .post('/api/projects/:id/bridges', zValidator('json', createBridgeSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const res = await createProjectBridge(ports, projectId, me.id, c.req.valid('json'));
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to create bridge' }, res.status as 400 | 403 | 404);
+      }
+      return c.json({ bridge: res.bridge }, 201);
+    })
+    .delete('/api/projects/:id/bridges/:bridgeId', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const projectId = c.req.param('id');
+      const bridgeId = c.req.param('bridgeId');
+      const res = await deleteProjectBridge(ports.db, projectId, bridgeId, me.id);
+      if (!res.ok) {
+        return c.json({ error: res.error ?? 'Unable to delete bridge' }, res.status as 403 | 404);
+      }
+      return c.json({ ok: true });
     })
 
     // Reports
@@ -3392,36 +4338,7 @@ export function createApp(ports: AppPorts) {
     // -------------------------------------------------------------------------
     .get('/.well-known/barterverse-node.json', async (c) => {
       const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
-      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
-        db
-          .select({ value: count() })
-          .from(items)
-          .innerJoin(user, eq(items.ownerId, user.id))
-          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
-        db
-          .select({ value: count() })
-          .from(networkPeers)
-          .where(eq(networkPeers.status, 'active')),
-        db
-          .select({ value: count() })
-          .from(collabEntries)
-          .where(eq(collabEntries.status, 'open')),
-      ]);
-
-      const manifest = buildNodeManifest({
-        origin,
-        name: ports.nodeName,
-        region: ports.nodeRegion,
-        mode: ports.nodeMode,
-        environment: ports.environment,
-        gitSha: ports.gitSha ?? null,
-        openSourceRepo: ports.openSourceRepo,
-        stats: {
-          publicItems: Number(publicItemsRow[0]?.value ?? 0),
-          activePeers: Number(activePeersRow[0]?.value ?? 0),
-          openProposals: Number(openProposalsRow[0]?.value ?? 0),
-        },
-      });
+      const manifest = await buildCurrentNodeManifest(origin);
 
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', 'public, max-age=60');
@@ -3429,36 +4346,7 @@ export function createApp(ports: AppPorts) {
     })
     .get('/api/network/node', async (c) => {
       const origin = ports.baseUrl?.replace(/\/+$/, '') || new URL(c.req.url).origin;
-      const [publicItemsRow, activePeersRow, openProposalsRow] = await Promise.all([
-        db
-          .select({ value: count() })
-          .from(items)
-          .innerJoin(user, eq(items.ownerId, user.id))
-          .where(and(eq(items.status, 'available'), eq(user.privacy, 'public'))),
-        db
-          .select({ value: count() })
-          .from(networkPeers)
-          .where(eq(networkPeers.status, 'active')),
-        db
-          .select({ value: count() })
-          .from(collabEntries)
-          .where(eq(collabEntries.status, 'open')),
-      ]);
-
-      const manifest = buildNodeManifest({
-        origin,
-        name: ports.nodeName,
-        region: ports.nodeRegion,
-        mode: ports.nodeMode,
-        environment: ports.environment,
-        gitSha: ports.gitSha ?? null,
-        openSourceRepo: ports.openSourceRepo,
-        stats: {
-          publicItems: Number(publicItemsRow[0]?.value ?? 0),
-          activePeers: Number(activePeersRow[0]?.value ?? 0),
-          openProposals: Number(openProposalsRow[0]?.value ?? 0),
-        },
-      });
+      const manifest = await buildCurrentNodeManifest(origin);
 
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', 'public, max-age=60');
@@ -3470,7 +4358,7 @@ export function createApp(ports: AppPorts) {
       const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
       const offset = (page - 1) * limit;
 
-      const [totalRow, rows] = await Promise.all([
+      const [totalRow, rows, identity] = await Promise.all([
         db
           .select({ value: count() })
           .from(items)
@@ -3489,17 +4377,12 @@ export function createApp(ports: AppPorts) {
           .orderBy(desc(items.updatedAt))
           .limit(limit)
           .offset(offset),
+        ensureNodeSigningIdentity(ports.db, ports.nodeSigningPrivateKey),
       ]);
 
-      c.header('Access-Control-Allow-Origin', '*');
-      return c.json({
-        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
-        originNode: origin,
-        page,
-        limit,
-        total: Number(totalRow[0]?.value ?? 0),
-        items: rows.map((r) =>
-          toPortableItemEnvelope(
+      const signedItems = await Promise.all(
+        rows.map(async (r) => {
+          const envelope = toPortableItemEnvelope(
             r.item,
             {
               name: r.ownerName,
@@ -3507,9 +4390,56 @@ export function createApp(ports: AppPorts) {
               tradesCompleted: r.ownerTradesCompleted,
             },
             origin
-          )
-        ),
+          );
+          if (identity) {
+            envelope.signature = await signPortableEnvelope(envelope, identity.privateKey);
+          }
+          return envelope;
+        })
+      );
+
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.json({
+        protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
+        originNode: origin,
+        publicKey: identity?.publicKey ?? null,
+        keyAlgorithm: identity?.algorithm ?? null,
+        page,
+        limit,
+        total: Number(totalRow[0]?.value ?? 0),
+        items: signedItems,
       });
+    })
+    .options('/api/network/inbox', (c) => {
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      c.header('Access-Control-Allow-Headers', 'Content-Type');
+      return c.body(null, 204);
+    })
+    .post('/api/network/inbox', async (c) => {
+      c.header('Access-Control-Allow-Origin', '*');
+      let rawBody: unknown;
+      try {
+        rawBody = await c.req.json();
+      } catch {
+        return c.json({ error: 'Invalid JSON body' }, 400);
+      }
+      const res = await receiveFederatedMessage(ports, rawBody);
+      if (!res.ok) {
+        return c.json(
+          { error: res.error ?? 'Federated message rejected' },
+          res.status as 400 | 401 | 403
+        );
+      }
+      return c.json(
+        {
+          ok: true,
+          duplicate: Boolean(res.duplicate),
+          roomKey: res.roomKey,
+          message: res.message,
+        },
+        res.status as 200 | 201
+      );
     })
     .get('/api/network/peers', async (c) => {
       const rows = await db
@@ -3530,9 +4460,14 @@ export function createApp(ports: AppPorts) {
           name: r.peer.name,
           protocolVersion: r.peer.protocolVersion,
           region: r.peer.region,
+          profile: r.peer.profile ?? 'full',
+          publicKey: r.peer.publicKey ?? null,
           status: r.peer.status,
           capabilities: r.peer.capabilitiesJson ?? [],
           lastSeenAt: toIsoString(r.peer.lastSeenAt),
+          lastSyncedAt: toIsoString(r.peer.lastSyncedAt),
+          lastSyncError: r.peer.lastSyncError ?? null,
+          syncedItemsCount: r.peer.syncedItemsCount ?? 0,
           addedByUserId: r.peer.addedByUserId,
           addedByName: r.addedByName ?? null,
           createdAt: toIsoString(r.peer.createdAt)!,
@@ -3544,7 +4479,7 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
 
       const body = c.req.valid('json');
-      const originCheck = validateSafePeerOrigin(body.origin);
+      const originCheck = validateSafePeerOrigin(body.origin, { allowLocalPeers });
       if (!originCheck.ok) {
         return c.json({ error: originCheck.error }, 400);
       }
@@ -3558,7 +4493,7 @@ export function createApp(ports: AppPorts) {
         return c.json({ error: 'Peer node origin is already registered' }, 409);
       }
 
-      const probe = await probePeerManifest(originCheck.origin);
+      const probe = await probePeerManifest(originCheck.origin, fetch, { allowLocalPeers });
       const status = me.role === 'admin' && probe.reachable ? 'active' : 'proposed';
       const now = new Date();
 
@@ -3570,6 +4505,8 @@ export function createApp(ports: AppPorts) {
           name: body.name?.trim() || probe.name || originCheck.hostname,
           protocolVersion: probe.protocolVersion ?? BARTERVERSE_PROTOCOL_VERSION,
           region: body.region?.trim() || probe.region || null,
+          profile: probe.profile ?? 'full',
+          publicKey: probe.publicKey ?? null,
           status,
           capabilitiesJson: probe.capabilities ?? [],
           lastSeenAt: probe.reachable ? now : null,
@@ -3577,6 +4514,11 @@ export function createApp(ports: AppPorts) {
           createdAt: now,
         })
         .returning();
+
+      if (status === 'active') {
+        await ports.jobs.enqueue('sync_peer_feeds', { peerId: created.id });
+        ports.jobs.kick();
+      }
 
       return c.json(
         {
@@ -3587,9 +4529,14 @@ export function createApp(ports: AppPorts) {
             name: created.name,
             protocolVersion: created.protocolVersion,
             region: created.region,
+            profile: created.profile ?? 'full',
+            publicKey: created.publicKey ?? null,
             status: created.status,
             capabilities: created.capabilitiesJson ?? [],
             lastSeenAt: toIsoString(created.lastSeenAt),
+            lastSyncedAt: toIsoString(created.lastSyncedAt),
+            lastSyncError: created.lastSyncError ?? null,
+            syncedItemsCount: created.syncedItemsCount ?? 0,
             addedByUserId: created.addedByUserId,
             addedByName: me.name,
             createdAt: toIsoString(created.createdAt)!,
@@ -3619,6 +4566,11 @@ export function createApp(ports: AppPorts) {
         .returning();
       if (!updated) return c.json({ error: 'Peer node not found' }, 404);
 
+      if (updated.status === 'active') {
+        await ports.jobs.enqueue('sync_peer_feeds', { peerId: updated.id });
+        ports.jobs.kick();
+      }
+
       return c.json({
         peer: {
           id: updated.id,
@@ -3627,9 +4579,14 @@ export function createApp(ports: AppPorts) {
           name: updated.name,
           protocolVersion: updated.protocolVersion,
           region: updated.region,
+          profile: updated.profile ?? 'full',
+          publicKey: updated.publicKey ?? null,
           status: updated.status,
           capabilities: updated.capabilitiesJson ?? [],
           lastSeenAt: toIsoString(updated.lastSeenAt),
+          lastSyncedAt: toIsoString(updated.lastSyncedAt),
+          lastSyncError: updated.lastSyncError ?? null,
+          syncedItemsCount: updated.syncedItemsCount ?? 0,
           addedByUserId: updated.addedByUserId,
           createdAt: toIsoString(updated.createdAt)!,
         },
@@ -3647,6 +4604,111 @@ export function createApp(ports: AppPorts) {
         .returning({ id: networkPeers.id });
       if (!deleted) return c.json({ error: 'Peer node not found' }, 404);
       return c.json({ ok: true, id: deleted.id });
+    })
+    .post('/api/network/verify', zValidator('json', verifyPeerOriginSchema), async (c) => {
+      const body = c.req.valid('json');
+      const report = await verifyProtocolConformance(body.origin, { allowLocalPeers });
+      return c.json(report);
+    })
+    .post('/api/network/sync', async (c) => {
+      const me = await getSessionUser(c);
+      const canTriggerWithoutAdmin = Boolean(ports.isDev || allowLocalPeers);
+      if (!me && !canTriggerWithoutAdmin) {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      if (me && me.role !== 'admin' && !canTriggerWithoutAdmin) {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      const summary = await syncAllActivePeers(ports);
+      return c.json(summary);
+    })
+    .get('/api/network/remote-items', async (c) => {
+      const q = (c.req.query('q') ?? '').trim();
+      const intent = (c.req.query('intent') ?? '').trim();
+      const category = (c.req.query('category') ?? '').trim();
+      const itemKind = (c.req.query('itemKind') ?? '').trim();
+      const peerOrigin = (c.req.query('peerOrigin') ?? '').trim();
+      const page = Math.max(1, Number(c.req.query('page') ?? 1) || 1);
+      const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
+      const offset = (page - 1) * limit;
+
+      const conditions = [eq(networkPeers.status, 'active')];
+      if (intent && (ITEM_INTENTS as readonly string[]).includes(intent)) {
+        conditions.push(eq(remoteItems.intent, intent as ItemIntent));
+      }
+      if (itemKind && (ITEM_KINDS as readonly string[]).includes(itemKind)) {
+        conditions.push(eq(remoteItems.itemKind, itemKind as ItemKind));
+      }
+      if (category) {
+        conditions.push(sql`lower(${remoteItems.category}) = lower(${category})`);
+      }
+      if (peerOrigin) {
+        conditions.push(eq(remoteItems.originNode, peerOrigin.replace(/\/+$/, '')));
+      }
+      if (q) {
+        const pattern = `%${q}%`;
+        conditions.push(
+          sql`(${remoteItems.name} ILIKE ${pattern} OR ${remoteItems.description} ILIKE ${pattern} OR ${remoteItems.category} ILIKE ${pattern})`
+        );
+      }
+
+      const whereClause = and(...conditions);
+      const [totalRow, rows] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(remoteItems)
+          .innerJoin(networkPeers, eq(remoteItems.peerId, networkPeers.id))
+          .where(whereClause),
+        db
+          .select({
+            remote: remoteItems,
+            peerName: networkPeers.name,
+            peerProfile: networkPeers.profile,
+          })
+          .from(remoteItems)
+          .innerJoin(networkPeers, eq(remoteItems.peerId, networkPeers.id))
+          .where(whereClause)
+          .orderBy(desc(remoteItems.remoteUpdatedAt))
+          .limit(limit)
+          .offset(offset),
+      ]);
+
+      const total = Number(totalRow[0]?.value ?? 0);
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.json({
+        items: rows.map((r) => ({
+          id: r.remote.id,
+          peerId: r.remote.peerId,
+          peerName: r.peerName,
+          peerProfile: r.peerProfile ?? 'full',
+          originNode: r.remote.originNode,
+          canonicalUri: r.remote.canonicalUri,
+          remoteItemId: r.remote.remoteItemId,
+          intent: r.remote.intent,
+          itemKind: r.remote.itemKind,
+          flexibility: r.remote.flexibility,
+          condition: r.remote.condition,
+          category: r.remote.category,
+          name: r.remote.name,
+          description: r.remote.description,
+          imageUrls: r.remote.imageUrls ?? [],
+          specifications: r.remote.specifications ?? {},
+          deliveryMethods: r.remote.deliveryMethods ?? ['public_meetup'],
+          displayArea: r.remote.displayArea ?? null,
+          desiredCategories: r.remote.desiredCategories ?? [],
+          desiredSummary: r.remote.desiredSummary ?? null,
+          ownerHandle: r.remote.ownerHandle,
+          ownerRatingAvg: r.remote.ownerRatingAvg,
+          ownerTradesCompleted: r.remote.ownerTradesCompleted,
+          signatureVerified: r.remote.signatureVerified,
+          remoteUpdatedAt: toIsoString(r.remote.remoteUpdatedAt)!,
+          syncedAt: toIsoString(r.remote.syncedAt)!,
+        })),
+        total,
+        page,
+        limit,
+        hasMore: offset + rows.length < total,
+      });
     })
     .get('/api/network/export/me', async (c) => {
       const me = await getSessionUser(c);
@@ -3706,9 +4768,160 @@ export function createApp(ports: AppPorts) {
       c.header('Content-Disposition', 'attachment; filename="barterverse-portable-export.json"');
       return c.json(exportBundle);
     })
+    .post('/api/network/import/me', zValidator('json', importPortableUserBundleSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      let importedLocations = 0;
+      let importedProjects = 0;
+      let importedItems = 0;
+      let skippedItems = 0;
+
+      if (body.applyProfileSettings && body.profile) {
+        const nextPrefs = body.profile.preferences
+          ? { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}), ...body.profile.preferences }
+          : me.preferences;
+        const nextLogistics = body.profile.logisticsPreferences
+          ? {
+              ...DEFAULT_LOGISTICS_PREFERENCES,
+              ...(me.logisticsPreferences ?? {}),
+              ...body.profile.logisticsPreferences,
+            }
+          : me.logisticsPreferences;
+
+        await db
+          .update(user)
+          .set({
+            ...(body.profile.name ? { name: body.profile.name.trim() } : {}),
+            ...(body.profile.bio !== undefined ? { bio: body.profile.bio.trim() } : {}),
+            ...(body.profile.privacy ? { privacy: body.profile.privacy } : {}),
+            ...(body.profile.preferredMatcherStrategy
+              ? { preferredMatcherStrategy: body.profile.preferredMatcherStrategy }
+              : {}),
+            preferences: nextPrefs,
+            logisticsPreferences: nextLogistics,
+            updatedAt: new Date(),
+          })
+          .where(eq(user.id, me.id));
+      }
+
+      const existingLocs = await db
+        .select({ label: userLocations.label, displayArea: userLocations.displayArea, isDefault: userLocations.isDefault })
+        .from(userLocations)
+        .where(eq(userLocations.userId, me.id));
+      const locKeys = new Set(
+        existingLocs.map((l) => `${l.label.toLowerCase()}::${l.displayArea.toLowerCase()}`)
+      );
+      let hasDefaultLoc = existingLocs.some((l) => l.isDefault);
+
+      for (const loc of body.locations) {
+        const key = `${loc.label.trim().toLowerCase()}::${loc.displayArea.trim().toLowerCase()}`;
+        if (locKeys.has(key)) continue;
+        locKeys.add(key);
+        const makeDefault = Boolean(loc.isDefault && !hasDefaultLoc);
+        if (makeDefault) hasDefaultLoc = true;
+        await db.insert(userLocations).values({
+          userId: me.id,
+          label: loc.label.trim(),
+          lat: loc.lat,
+          lng: loc.lng,
+          displayArea: loc.displayArea.trim(),
+          isDefault: makeDefault,
+        });
+        importedLocations++;
+      }
+
+      const existingProjects = await db
+        .select({ name: projects.name })
+        .from(projects)
+        .where(eq(projects.ownerId, me.id));
+      const projNames = new Set(existingProjects.map((p) => p.name.trim().toLowerCase()));
+
+      for (const proj of body.projects) {
+        const normName = proj.name.trim().toLowerCase();
+        if (projNames.has(normName)) continue;
+        projNames.add(normName);
+        const [insertedProj] = await db
+          .insert(projects)
+          .values({
+            ownerId: me.id,
+            name: proj.name.trim(),
+            description: proj.description.trim(),
+            visibility: proj.visibility,
+          })
+          .returning();
+        await db
+          .insert(projectMembers)
+          .values({
+            projectId: insertedProj.id,
+            userId: me.id,
+            role: 'owner',
+          })
+          .onConflictDoNothing();
+        importedProjects++;
+      }
+
+      const existingItems = await db
+        .select({
+          intent: items.intent,
+          name: items.name,
+          category: items.category,
+        })
+        .from(items)
+        .where(eq(items.ownerId, me.id));
+      const itemKeys = new Set(
+        existingItems.map(
+          (i) => `${i.intent}::${i.name.trim().toLowerCase()}::${i.category.trim().toLowerCase()}`
+        )
+      );
+
+      for (const rawItem of body.items) {
+        if (rawItem.status === 'archived' || rawItem.status === 'traded') {
+          skippedItems++;
+          continue;
+        }
+        const key = `${rawItem.intent}::${rawItem.name.trim().toLowerCase()}::${rawItem.category.trim().toLowerCase()}`;
+        if (itemKeys.has(key)) {
+          skippedItems++;
+          continue;
+        }
+        itemKeys.add(key);
+
+        await createItemWithReturnWants(ports, me.id, {
+          intent: rawItem.intent,
+          itemKind: rawItem.itemKind,
+          flexibility: rawItem.flexibility,
+          condition: rawItem.condition,
+          category: rawItem.category,
+          name: rawItem.name,
+          description: rawItem.description,
+          imageUrls: [],
+          specifications: rawItem.specifications,
+          estimatedValueTier: rawItem.estimatedValueTier,
+          displayArea: rawItem.displayArea ?? null,
+          deliveryMethods:
+            rawItem.deliveryMethods && rawItem.deliveryMethods.length > 0
+              ? rawItem.deliveryMethods
+              : ['public_meetup'],
+          desiredCategories: rawItem.desiredCategories,
+          desiredSummary: rawItem.desiredSummary ?? null,
+          returnWants: [],
+        });
+        importedItems++;
+      }
+
+      return c.json({
+        ok: true,
+        importedLocations,
+        importedProjects,
+        importedItems,
+        skippedItems,
+      });
+    })
 
     // -------------------------------------------------------------------------
-    // Subtle, Optional Collaborative Design, Testing & Development
+    // Subtle, Optional Collaborative Design, Testing, Growth & Development
     // -------------------------------------------------------------------------
     .get('/api/collab/summary', async (c) => {
       const runCheck =
@@ -3717,13 +4930,36 @@ export function createApp(ports: AppPorts) {
         c.req.query('runBenchmark') === '1' ||
         c.req.query('runBenchmark') === 'true';
 
-      const [entryRows, fixtureRow, peerRow] = await Promise.all([
+      const [
+        entryRows,
+        fixtureRow,
+        peerRow,
+        roleClaimRows,
+        availableItemRows,
+        sharedPoolRow,
+        activeTradeRow,
+      ] = await Promise.all([
         db.select({ kind: collabEntries.kind, status: collabEntries.status }).from(collabEntries),
         db.select({ value: count() }).from(goldenFixtures),
         db
           .select({ value: count() })
           .from(networkPeers)
           .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ roleKey: collabRoleClaims.roleKey, status: collabRoleClaims.status })
+          .from(collabRoleClaims),
+        db
+          .select({ intent: items.intent, linkedOfferId: items.linkedOfferId })
+          .from(items)
+          .where(eq(items.status, 'available')),
+        db
+          .select({ value: count() })
+          .from(projects)
+          .where(eq(projects.visibility, 'shared')),
+        db
+          .select({ value: count() })
+          .from(tradeOffers)
+          .where(inArray(tradeOffers.status, ['pending', 'accepted', 'completed'])),
       ]);
 
       if (runCheck) {
@@ -3732,6 +4968,7 @@ export function createApp(ports: AppPorts) {
 
       const byKind: Record<CollabEntryKind, number> = {
         design: 0,
+        growth: 0,
         test: 0,
         dev: 0,
         network: 0,
@@ -3745,6 +4982,23 @@ export function createApp(ports: AppPorts) {
         if (row.kind in byKind) byKind[row.kind]++;
         if (row.status in byStatus) byStatus[row.status]++;
       }
+
+      const activeRoleClaimRows = roleClaimRows.filter((r) => r.status === 'active');
+      const claimedRoleKeys = new Set(activeRoleClaimRows.map((r) => r.roleKey));
+      const giftItems = availableItemRows.filter((i) => i.intent === 'offer_gift').length;
+      const linkedWants = availableItemRows.filter(
+        (i) => i.intent === 'want' && Boolean(i.linkedOfferId)
+      ).length;
+
+      const growthPulse = {
+        availableItems: availableItemRows.length,
+        giftItems,
+        linkedWants,
+        sharedPools: Number(sharedPoolRow[0]?.value ?? 0),
+        activeOrCompletedTrades: Number(activeTradeRow[0]?.value ?? 0),
+        activeRoleClaims: activeRoleClaimRows.length,
+        openRoleTypes: Math.max(0, GROWTH_ROLE_CATALOG.length - claimedRoleKeys.size),
+      };
 
       const goldenFixtureCount = Math.max(
         Number(fixtureRow[0]?.value ?? 0),
@@ -3783,7 +5037,246 @@ export function createApp(ports: AppPorts) {
         latestGoldenReport: latestGoldenReportCache,
         gateEvaluation,
         cicd,
+        growthPulse,
       });
+    })
+    .get('/api/collab/roles', async (c) => {
+      const [claimRows, sharedPools] = await Promise.all([
+        db
+          .select({
+            claim: collabRoleClaims,
+            userName: user.name,
+            userTradesCompleted: user.tradesCompleted,
+            userRatingAvg: user.ratingAvg,
+            projectName: projects.name,
+            projectVisibility: projects.visibility,
+          })
+          .from(collabRoleClaims)
+          .leftJoin(user, eq(collabRoleClaims.userId, user.id))
+          .leftJoin(projects, eq(collabRoleClaims.projectId, projects.id))
+          .orderBy(desc(collabRoleClaims.updatedAt)),
+        db
+          .select({ id: projects.id, name: projects.name })
+          .from(projects)
+          .where(eq(projects.visibility, 'shared'))
+          .orderBy(desc(projects.updatedAt))
+          .limit(50),
+      ]);
+
+      return c.json({
+        catalog: GROWTH_ROLE_CATALOG,
+        claims: claimRows.map((row) => {
+          const isSharedProject = row.projectVisibility === 'shared';
+          return {
+            id: row.claim.id,
+            roleKey: row.claim.roleKey,
+            userId: row.claim.userId,
+            userName: row.userName ?? 'Contributor',
+            userTradesCompleted: row.userTradesCompleted ?? 0,
+            userRatingAvg: row.userRatingAvg ?? 0,
+            focusArea: row.claim.focusArea,
+            commitmentNote: row.claim.commitmentNote,
+            projectId: isSharedProject ? row.claim.projectId : null,
+            projectName: isSharedProject ? row.projectName : null,
+            status: row.claim.status,
+            createdAt: toIsoString(row.claim.createdAt)!,
+            updatedAt: toIsoString(row.claim.updatedAt)!,
+          };
+        }),
+        sharedPools,
+      });
+    })
+    .post('/api/collab/roles/claim', zValidator('json', upsertRoleClaimSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      let resolvedProjectId: string | null = null;
+      let resolvedProjectName: string | null = null;
+      if (body.projectId) {
+        const [proj] = await db
+          .select({ id: projects.id, name: projects.name, visibility: projects.visibility })
+          .from(projects)
+          .where(eq(projects.id, body.projectId))
+          .limit(1);
+        if (!proj || proj.visibility !== 'shared') {
+          return c.json({ error: 'Linked pool must be a shared project' }, 400);
+        }
+        resolvedProjectId = proj.id;
+        resolvedProjectName = proj.name;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(
+          and(
+            eq(collabRoleClaims.roleKey, body.roleKey),
+            eq(collabRoleClaims.userId, me.id)
+          )
+        )
+        .limit(1);
+
+      const now = new Date();
+      let saved: typeof collabRoleClaims.$inferSelect;
+      let statusCode: 200 | 201 = 200;
+
+      if (existing) {
+        const [updated] = await db
+          .update(collabRoleClaims)
+          .set({
+            focusArea: body.focusArea,
+            commitmentNote: body.commitmentNote ?? '',
+            projectId: resolvedProjectId,
+            status: body.status ?? 'active',
+            updatedAt: now,
+          })
+          .where(eq(collabRoleClaims.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(collabRoleClaims)
+          .values({
+            roleKey: body.roleKey,
+            userId: me.id,
+            focusArea: body.focusArea,
+            commitmentNote: body.commitmentNote ?? '',
+            projectId: resolvedProjectId,
+            status: body.status ?? 'active',
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        saved = inserted;
+        statusCode = 201;
+      }
+
+      return c.json(
+        {
+          claim: {
+            id: saved.id,
+            roleKey: saved.roleKey,
+            userId: saved.userId,
+            userName: me.name,
+            userTradesCompleted: me.tradesCompleted,
+            userRatingAvg: me.ratingAvg,
+            focusArea: saved.focusArea,
+            commitmentNote: saved.commitmentNote,
+            projectId: resolvedProjectId,
+            projectName: resolvedProjectName,
+            status: saved.status,
+            createdAt: toIsoString(saved.createdAt)!,
+            updatedAt: toIsoString(saved.updatedAt)!,
+          },
+        },
+        statusCode
+      );
+    })
+    .patch('/api/collab/roles/claims/:id', zValidator('json', updateRoleClaimSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(eq(collabRoleClaims.id, id))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Role claim not found' }, 404);
+
+      if (existing.userId !== me.id && me.role !== 'admin') {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+
+      const body = c.req.valid('json');
+      const updates: Partial<typeof collabRoleClaims.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (body.focusArea !== undefined) updates.focusArea = body.focusArea;
+      if (body.commitmentNote !== undefined) updates.commitmentNote = body.commitmentNote;
+      if (body.status !== undefined) updates.status = body.status;
+
+      if (body.projectId !== undefined) {
+        if (body.projectId === null) {
+          updates.projectId = null;
+        } else {
+          const [proj] = await db
+            .select({ id: projects.id, visibility: projects.visibility })
+            .from(projects)
+            .where(eq(projects.id, body.projectId))
+            .limit(1);
+          if (!proj || proj.visibility !== 'shared') {
+            return c.json({ error: 'Linked pool must be a shared project' }, 400);
+          }
+          updates.projectId = proj.id;
+        }
+      }
+
+      const [updated] = await db
+        .update(collabRoleClaims)
+        .set(updates)
+        .where(eq(collabRoleClaims.id, id))
+        .returning();
+
+      const [ownerRow, projRow] = await Promise.all([
+        db
+          .select({
+            name: user.name,
+            tradesCompleted: user.tradesCompleted,
+            ratingAvg: user.ratingAvg,
+          })
+          .from(user)
+          .where(eq(user.id, updated.userId))
+          .limit(1),
+        updated.projectId
+          ? db
+              .select({ id: projects.id, name: projects.name, visibility: projects.visibility })
+              .from(projects)
+              .where(eq(projects.id, updated.projectId))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
+
+      const proj = projRow[0];
+      const isShared = proj?.visibility === 'shared';
+
+      return c.json({
+        claim: {
+          id: updated.id,
+          roleKey: updated.roleKey,
+          userId: updated.userId,
+          userName: ownerRow[0]?.name ?? 'Contributor',
+          userTradesCompleted: ownerRow[0]?.tradesCompleted ?? 0,
+          userRatingAvg: ownerRow[0]?.ratingAvg ?? 0,
+          focusArea: updated.focusArea,
+          commitmentNote: updated.commitmentNote,
+          projectId: isShared ? updated.projectId : null,
+          projectName: isShared ? proj.name : null,
+          status: updated.status,
+          createdAt: toIsoString(updated.createdAt)!,
+          updatedAt: toIsoString(updated.updatedAt)!,
+        },
+      });
+    })
+    .delete('/api/collab/roles/claims/:id', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(eq(collabRoleClaims.id, id))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Role claim not found' }, 404);
+
+      if (existing.userId !== me.id && me.role !== 'admin') {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+
+      await db.delete(collabRoleClaims).where(eq(collabRoleClaims.id, id));
+      return c.json({ ok: true, id });
     })
     .get('/api/collab/entries', async (c) => {
       const me = await getSessionUser(c);
@@ -4026,6 +5519,180 @@ export function createApp(ports: AppPorts) {
         baseUrl
       );
       return c.html(html);
+    })
+
+    // PWA Notifications & Web Push
+    .get('/api/notifications/config', (c) => {
+      return c.json({
+        pushSupportedOnServer: isPushConfigured(ports),
+        vapidPublicKey: isPushConfigured(ports) ? ports.vapidPublicKey!.trim() : null,
+      });
+    })
+    .get('/api/notifications', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const data = await listUserNotifications(ports, me.id, 50);
+      return c.json(data);
+    })
+    .post('/api/notifications/read-all', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(and(eq(notifications.userId, me.id), isNull(notifications.readAt)));
+      return c.json({ ok: true, unreadCount: 0 });
+    })
+    .post('/api/notifications/:id/read', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(
+          and(
+            eq(notifications.id, id),
+            eq(notifications.userId, me.id),
+            isNull(notifications.readAt)
+          )
+        );
+      const unreadCount = await getUnreadNotificationCount(ports, me.id);
+      return c.json({ ok: true, unreadCount });
+    })
+    .get('/api/notifications/subscriptions', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rows = await db
+        .select()
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.userId, me.id))
+        .orderBy(desc(pushSubscriptions.createdAt));
+      return c.json({
+        subscriptions: rows.map((r) => ({
+          id: r.id,
+          endpoint: r.endpoint,
+          deviceLabel: r.deviceLabel ?? null,
+          createdAt: toIsoString(r.createdAt)!,
+          lastSuccessAt: toIsoString(r.lastSuccessAt),
+          failureCount: r.failureCount,
+        })),
+      });
+    })
+    .post('/api/notifications/subscriptions', zValidator('json', pushSubscriptionSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const allowLocal = Boolean(ports.isDev || ports.environment === 'test');
+      const endpointCheck = validatePushEndpoint(body.endpoint, allowLocal);
+      if (!endpointCheck.ok) {
+        return c.json({ error: endpointCheck.error }, 400);
+      }
+
+      const now = new Date();
+      const userAgent = c.req.header('User-Agent')?.slice(0, 300) ?? null;
+      const deviceLabel = body.deviceLabel?.trim() || null;
+
+      const [existing] = await db
+        .select({ id: pushSubscriptions.id })
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, body.endpoint))
+        .limit(1);
+
+      let saved: typeof pushSubscriptions.$inferSelect;
+      if (existing) {
+        const [updated] = await db
+          .update(pushSubscriptions)
+          .set({
+            userId: me.id,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            ...(deviceLabel ? { deviceLabel } : {}),
+            failureCount: 0,
+            updatedAt: now,
+          })
+          .where(eq(pushSubscriptions.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(pushSubscriptions)
+          .values({
+            userId: me.id,
+            endpoint: body.endpoint,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            deviceLabel,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        saved = inserted;
+      }
+
+      return c.json(
+        {
+          subscription: {
+            id: saved.id,
+            endpoint: saved.endpoint,
+            deviceLabel: saved.deviceLabel ?? null,
+            createdAt: toIsoString(saved.createdAt)!,
+            lastSuccessAt: toIsoString(saved.lastSuccessAt),
+            failureCount: saved.failureCount,
+          },
+        },
+        201
+      );
+    })
+    .delete(
+      '/api/notifications/subscriptions',
+      zValidator('json', deletePushSubscriptionSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const body = c.req.valid('json');
+        if (body.id) {
+          await db
+            .delete(pushSubscriptions)
+            .where(and(eq(pushSubscriptions.id, body.id), eq(pushSubscriptions.userId, me.id)));
+        } else if (body.endpoint) {
+          await db
+            .delete(pushSubscriptions)
+            .where(
+              and(eq(pushSubscriptions.endpoint, body.endpoint), eq(pushSubscriptions.userId, me.id))
+            );
+        } else {
+          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, me.id));
+        }
+        return c.json({ ok: true });
+      }
+    )
+    .post('/api/notifications/test', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const result = await createAndDispatchNotification(ports, me.id, {
+        kind: 'system',
+        title: 'Test alert from BarterVerse',
+        body: 'Mobile PWA notifications and trade alerts are working on this account.',
+        url: '/?tab=trades',
+        entityType: 'system',
+        entityId: 'test',
+        actorUserId: me.id,
+        tag: `test-${me.id}`,
+        awaitPush: true,
+      });
+      return c.json(
+        {
+          notification: result.notification,
+          pushConfigured: isPushConfigured(ports),
+          pushAttempted: result.pushAttempted,
+          pushDelivered: result.pushDelivered,
+          pushFailed: result.pushFailed,
+        },
+        201
+      );
     });
 
   return { app, auth };

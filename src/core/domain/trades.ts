@@ -9,6 +9,7 @@ import {
   user,
   userBlocks,
 } from '../../db/schema';
+import { safeNotifyUsers } from '../notifications/service';
 import type { AppPorts } from '../ports';
 
 class TradeConflictError extends Error {
@@ -230,6 +231,18 @@ export async function proposeTrade(
     };
   });
 
+  const recipientIds = participantIds.filter((uid) => uid !== initiatorUserId);
+  await safeNotifyUsers(ports, recipientIds, {
+    kind: 'trade_proposed',
+    title: 'New trade proposal',
+    body: `${created.title} (${participantIds.length}-party swap)`,
+    url: `/?tab=trades&tradeId=${encodeURIComponent(created.id)}`,
+    entityType: 'trade_offer',
+    entityId: created.id,
+    actorUserId: initiatorUserId,
+    tag: `trade-${created.id}`,
+  });
+
   return { ok: true, status: 201, trade: created };
 }
 
@@ -395,6 +408,35 @@ export async function acceptTrade(
       await safePublish(ports, tradeOfferId, 'expired');
     }
 
+    if (outcome.ok) {
+      const recipients = await db
+        .select({ userId: tradeParticipants.userId })
+        .from(tradeParticipants)
+        .where(and(eq(tradeParticipants.tradeOfferId, tradeOfferId), ne(tradeParticipants.userId, userId)));
+      const [offerRow] = await db
+        .select({ title: tradeOffers.title })
+        .from(tradeOffers)
+        .where(eq(tradeOffers.id, tradeOfferId))
+        .limit(1);
+      const isLocked = outcome.tradeStatus === 'accepted';
+      await safeNotifyUsers(
+        ports,
+        recipients.map((r) => r.userId),
+        {
+          kind: 'trade_accepted',
+          title: isLocked ? 'Trade agreed & items locked' : 'Participant accepted trade',
+          body: isLocked
+            ? `${offerRow?.title ?? 'Your swap'} is agreed by all parties — coordinate handoff in chat.`
+            : `${offerRow?.title ?? 'Swap offer'} (${outcome.acceptedCount ?? 1}/${outcome.totalParticipants ?? 2} accepted).`,
+          url: `/?tab=trades&tradeId=${encodeURIComponent(tradeOfferId)}`,
+          entityType: 'trade_offer',
+          entityId: tradeOfferId,
+          actorUserId: userId,
+          tag: `trade-${tradeOfferId}`,
+        }
+      );
+    }
+
     return outcome;
   } catch (err) {
     if (err instanceof TradeConflictError) {
@@ -514,6 +556,34 @@ export async function confirmTradeCompletion(
     if (outcome.ok && outcome.tradeStatus === 'completed') {
       await safePublish(ports, tradeOfferId, 'completed');
     }
+    if (outcome.ok) {
+      const recipients = await db
+        .select({ userId: tradeParticipants.userId })
+        .from(tradeParticipants)
+        .where(and(eq(tradeParticipants.tradeOfferId, tradeOfferId), ne(tradeParticipants.userId, userId)));
+      const [offerRow] = await db
+        .select({ title: tradeOffers.title })
+        .from(tradeOffers)
+        .where(eq(tradeOffers.id, tradeOfferId))
+        .limit(1);
+      const finished = outcome.tradeStatus === 'completed';
+      await safeNotifyUsers(
+        ports,
+        recipients.map((r) => r.userId),
+        {
+          kind: 'trade_completed',
+          title: finished ? 'Swap completed!' : 'Swap completion confirmed',
+          body: finished
+            ? `${offerRow?.title ?? 'Your swap'} is complete. Leave a rating when ready!`
+            : `A trader confirmed completion for ${offerRow?.title ?? 'your swap'}.`,
+          url: `/?tab=trades&tradeId=${encodeURIComponent(tradeOfferId)}`,
+          entityType: 'trade_offer',
+          entityId: tradeOfferId,
+          actorUserId: userId,
+          tag: `trade-${tradeOfferId}`,
+        }
+      );
+    }
     return outcome;
   } catch (err) {
     if (err instanceof TradeConflictError) {
@@ -592,6 +662,29 @@ export async function cancelOrRejectTrade(
     });
 
     await safePublish(ports, tradeOfferId, nextStatus);
+    const recipients = await db
+      .select({ userId: tradeParticipants.userId })
+      .from(tradeParticipants)
+      .where(and(eq(tradeParticipants.tradeOfferId, tradeOfferId), ne(tradeParticipants.userId, userId)));
+    const [offerRow] = await db
+      .select({ title: tradeOffers.title })
+      .from(tradeOffers)
+      .where(eq(tradeOffers.id, tradeOfferId))
+      .limit(1);
+    await safeNotifyUsers(
+      ports,
+      recipients.map((r) => r.userId),
+      {
+        kind: 'trade_cancelled',
+        title: action === 'reject' ? 'Trade offer declined' : 'Trade offer cancelled',
+        body: `${offerRow?.title ?? 'Swap offer'} was ${nextStatus}.`,
+        url: `/?tab=trades&tradeId=${encodeURIComponent(tradeOfferId)}`,
+        entityType: 'trade_offer',
+        entityId: tradeOfferId,
+        actorUserId: userId,
+        tag: `trade-${tradeOfferId}`,
+      }
+    );
     return { ok: true, status: 200 };
   } catch (err) {
     if (err instanceof TradeConflictError) {
@@ -690,6 +783,17 @@ export async function submitTradeRating(
         updatedAt: new Date(),
       })
       .where(eq(user.id, input.rateeUserId));
+  });
+
+  await safeNotifyUsers(ports, [input.rateeUserId], {
+    kind: 'trade_rated',
+    title: 'You received a trade rating',
+    body: `${input.overall}/5 stars on ${offer.title}${input.comment?.trim() ? ` — "${input.comment.trim().slice(0, 80)}"` : ''}`,
+    url: `/?tab=trades&tradeId=${encodeURIComponent(tradeOfferId)}`,
+    entityType: 'trade_offer',
+    entityId: tradeOfferId,
+    actorUserId: raterUserId,
+    tag: `rating-${tradeOfferId}`,
   });
 
   return { ok: true, status: 201 };

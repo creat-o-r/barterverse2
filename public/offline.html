@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0d9488" />
+    <title>Offline — BarterVerse</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 1.5rem;
+        background: #f6f7fb;
+        color: #0f172a;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #090d16;
+          color: #f1f5f9;
+        }
+        .card {
+          background: #111827;
+          border-color: #263147;
+        }
+        p {
+          color: #cbd5e1;
+        }
+      }
+      .card {
+        max-width: 24rem;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #dce2ee;
+        border-radius: 1rem;
+        padding: 1.75rem;
+        text-align: center;
+        box-shadow: 0 12px 32px rgb(15 23 42 / 0.12);
+      }
+      .badge {
+        width: 3.5rem;
+        height: 3.5rem;
+        margin: 0 auto 1rem;
+        border-radius: 1rem;
+        background: #0d9488;
+        color: #ffffff;
+        display: grid;
+        place-items: center;
+        font-weight: 800;
+        font-size: 1.25rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.25rem;
+      }
+      p {
+        margin: 0 0 1.25rem;
+        font-size: 0.9rem;
+        line-height: 1.5;
+        color: #475569;
+      }
+      button {
+        border: 0;
+        border-radius: 0.75rem;
+        padding: 0.65rem 1.25rem;
+        background: #0d9488;
+        color: #ffffff;
+        font-weight: 600;
+        font-size: 0.9rem;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge" aria-hidden="true">
+        <svg viewBox="0 0 512 512" width="32" height="32" aria-hidden="true">
+          <g fill="none" stroke="#ffffff" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+            <g transform="rotate(0 256 256)">
+              <path d="M 172.27 148.83 A 136 136 0 0 1 339.73 148.83" />
+              <path d="M 328.34 106.33 L 339.73 148.83 L 296.27 155.71" />
+            </g>
+            <g transform="rotate(120 256 256)">
+              <path d="M 172.27 148.83 A 136 136 0 0 1 339.73 148.83" />
+              <path d="M 328.34 106.33 L 339.73 148.83 L 296.27 155.71" />
+            </g>
+            <g transform="rotate(240 256 256)">
+              <path d="M 172.27 148.83 A 136 136 0 0 1 339.73 148.83" />
+              <path d="M 328.34 106.33 L 339.73 148.83 L 296.27 155.71" />
+            </g>
+          </g>
+        </svg>
+      </div>
+      <h1>You are offline</h1>
+      <p>
+        BarterVerse needs a connection to sync live listings, trade offers, and chat messages.
+        Reconnect and try again.
+      </p>
+      <button type="button" onclick="window.location.reload()">Try again</button>
+    </main>
+  </body>
+</html>

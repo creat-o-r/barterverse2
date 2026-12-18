@@ -27,6 +27,7 @@ interface ListViewProps {
   onConsumeInitialRefineItem?: () => void;
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
+  onOpenLocations?: () => void;
   onDone: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -45,6 +46,7 @@ export function ListView({
   onConsumeInitialRefineItem,
   onRequireAuth,
   onUserUpdated,
+  onOpenLocations,
   onDone,
   onNotify,
 }: ListViewProps) {
@@ -133,6 +135,7 @@ export function ListView({
             experimentsMode={experimentsMode}
             byoConnection={byoConnection}
             onUserUpdated={onUserUpdated}
+            onOpenLocations={onOpenLocations}
             onCreated={onDone}
             onCancel={onDone}
             onNotify={onNotify}

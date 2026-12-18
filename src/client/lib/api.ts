@@ -1,4 +1,13 @@
 import type {
+  CommsMessageDTO,
+  CommsPresenceDTO,
+  CommsRoomScope,
+  CommsRoomSummaryDTO,
+  ProjectBridgeDTO,
+  ProjectBridgeEvent,
+  ProjectBridgeKind,
+} from '../../core/comms/types';
+import type {
   CalibrationPoint,
   ChatMessageDTO,
   CreateItemInput,
@@ -16,7 +25,10 @@ import type {
   LogisticsPreferences,
   MatcherExecutionMode,
   MatchResultCard,
+  NotificationDTO,
+  NotificationPreferences,
   OutcomeEventType,
+  PushSubscriptionSummaryDTO,
   StrategyWeights,
   TradeStatus,
   UserPreferences,
@@ -27,9 +39,14 @@ import type { OpenLabGateEvaluation } from '../../core/learning/open-lab-gate';
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleDefinition,
+  GrowthRoleKey,
   NodeManifest,
+  NodeProfile,
   PeerStatus,
   PortableItemEnvelope,
+  ProtocolConformanceReport,
 } from '../../core/network/protocol';
 import type { QuickListImageAttachment } from '../../core/quick-list';
 import {
@@ -386,6 +403,38 @@ export interface CollabCicdInfoDTO {
   stages: CollabCicdStageDTO[];
 }
 
+export interface GrowthPulseDTO {
+  availableItems: number;
+  giftItems: number;
+  linkedWants: number;
+  sharedPools: number;
+  activeOrCompletedTrades: number;
+  activeRoleClaims: number;
+  openRoleTypes: number;
+}
+
+export interface GrowthRoleClaimDTO {
+  id: string;
+  roleKey: GrowthRoleKey;
+  userId: string;
+  userName: string;
+  userTradesCompleted: number;
+  userRatingAvg: number;
+  focusArea: string;
+  commitmentNote: string;
+  projectId: string | null;
+  projectName: string | null;
+  status: GrowthRoleClaimStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollabRolesResponse {
+  catalog: GrowthRoleDefinition[];
+  claims: GrowthRoleClaimDTO[];
+  sharedPools: Array<{ id: string; name: string }>;
+}
+
 export interface CollabSummaryDTO {
   totalEntries: number;
   byKind: Record<CollabEntryKind, number>;
@@ -395,6 +444,7 @@ export interface CollabSummaryDTO {
   latestGoldenReport: GoldenBenchmarkReport | null;
   gateEvaluation: OpenLabGateEvaluation | null;
   cicd?: CollabCicdInfoDTO;
+  growthPulse?: GrowthPulseDTO;
 }
 
 export interface NetworkPeerDTO {
@@ -404,9 +454,14 @@ export interface NetworkPeerDTO {
   name: string;
   protocolVersion: string;
   region: string | null;
+  profile?: NodeProfile;
+  publicKey?: string | null;
   status: PeerStatus;
   capabilities: string[];
   lastSeenAt: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncError?: string | null;
+  syncedItemsCount?: number;
   addedByUserId: string | null;
   addedByName?: string | null;
   createdAt: string;
@@ -415,10 +470,57 @@ export interface NetworkPeerDTO {
 export interface NetworkFeedResponse {
   protocolVersion: string;
   originNode: string;
+  publicKey?: string | null;
+  keyAlgorithm?: 'Ed25519' | null;
   page: number;
   limit: number;
   total: number;
   items: PortableItemEnvelope[];
+}
+
+export interface RemoteItemDTO {
+  id: string;
+  peerId: string;
+  peerName: string;
+  peerProfile: NodeProfile;
+  originNode: string;
+  canonicalUri: string;
+  remoteItemId: string;
+  intent: ItemIntent;
+  itemKind: ItemKind;
+  flexibility: Flexibility;
+  condition: ItemCondition;
+  category: string;
+  name: string;
+  description: string;
+  imageUrls: string[];
+  specifications: Record<string, string>;
+  deliveryMethods: DeliveryMethod[];
+  displayArea: string | null;
+  desiredCategories: string[];
+  desiredSummary: string | null;
+  ownerHandle: string;
+  ownerRatingAvg: number;
+  ownerTradesCompleted: number;
+  signatureVerified: boolean;
+  remoteUpdatedAt: string;
+  syncedAt: string;
+}
+
+export interface RemoteItemsListResponse {
+  items: RemoteItemDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface ImportMyDataResponse {
+  ok: boolean;
+  importedLocations: number;
+  importedProjects: number;
+  importedItems: number;
+  skippedItems: number;
 }
 
 export class ApiError extends Error {
@@ -496,6 +598,7 @@ export const api = {
       googleOAuthEnabled?: boolean;
       demoLoginEnabled?: boolean;
       emailDeliveryConfigured?: boolean;
+      webPushConfigured?: boolean;
       ts: string;
     }>('/api/health');
     setPlatformAiProvider(res.aiProvider);
@@ -546,7 +649,9 @@ export const api = {
     bio?: string;
     privacy?: UserPrivacy;
     preferredMatcherStrategy?: string;
-    preferences?: Partial<UserPreferences>;
+    preferences?: Partial<Omit<UserPreferences, 'notifications'>> & {
+      notifications?: Partial<NotificationPreferences>;
+    };
     logisticsPreferences?: Partial<LogisticsPreferences>;
   }) {
     return request<{ user: UserProfileDTO }>('/api/me', {
@@ -599,6 +704,16 @@ export const api = {
     return request<{ ok: boolean }>(`/api/me/locations/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+  searchPlaces(q: string) {
+    return request<{
+      results: Array<{ displayArea: string; subtitle: string; lat: number; lng: number }>;
+    }>(`/api/locations/search?q=${encodeURIComponent(q)}`);
+  },
+  reverseGeocode(lat: number, lng: number) {
+    return request<{ displayArea: string; lat: number; lng: number }>(
+      `/api/locations/reverse?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    );
   },
   getBlocks() {
     return request<{ blocks: UserBlockDTO[] }>('/api/me/blocks');
@@ -1073,8 +1188,53 @@ export const api = {
       method: 'DELETE',
     });
   },
+  verifyProtocolPeer(origin: string) {
+    return request<ProtocolConformanceReport>('/api/network/verify', {
+      method: 'POST',
+      body: JSON.stringify({ origin }),
+    });
+  },
+  syncNetworkPeers() {
+    return request<{
+      syncedPeers: number;
+      upsertedItems: number;
+      rejectedItems: number;
+      errors: string[];
+    }>('/api/network/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listRemoteItems(
+    filters: {
+      q?: string;
+      intent?: ItemIntent | '';
+      category?: string;
+      itemKind?: ItemKind | '';
+      peerOrigin?: string;
+      page?: number;
+      limit?: number;
+    } = {}
+  ) {
+    const qs = buildQuery({
+      q: filters.q,
+      intent: filters.intent,
+      category: filters.category,
+      itemKind: filters.itemKind,
+      peerOrigin: filters.peerOrigin,
+      page: filters.page,
+      limit: filters.limit,
+    });
+    return request<RemoteItemsListResponse>(`/api/network/remote-items${qs}`);
+  },
   getExportMeUrl() {
     return '/api/network/export/me';
+  },
+  importMyData(bundle: unknown) {
+    return request<ImportMyDataResponse>('/api/network/import/me', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
+    });
   },
   getCollabSummary(runCheck = false) {
     return request<CollabSummaryDTO>(`/api/collab/summary${runCheck ? '?runCheck=1' : ''}`);
@@ -1116,6 +1276,248 @@ export const api = {
     return request<{ entry: CollabEntryDTO }>(`/api/collab/entries/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+
+  // Embedded Social Comms
+  getCommsInbox() {
+    return request<{ rooms: CommsRoomSummaryDTO[]; totalUnread: number }>('/api/comms/inbox');
+  },
+  startDm(payload: { targetUserId: string; contextItemId?: string | null; initialMessage?: string }) {
+    return request<{ room: CommsRoomSummaryDTO }>('/api/comms/dm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getCommsRoom(scope: CommsRoomScope, entityId: string) {
+    return request<{
+      room: {
+        id: string;
+        roomKey: string;
+        scope: CommsRoomScope;
+        entityId: string;
+        title: string;
+        metadataJson: Record<string, unknown>;
+        lastMessageAt: string | null;
+        lastMessagePreview: string | null;
+      };
+      messages: CommsMessageDTO[];
+      presence: CommsPresenceDTO;
+    }>(`/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}`);
+  },
+  markCommsRoomRead(scope: CommsRoomScope, entityId: string) {
+    return request<{ ok: boolean; readAt: string }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/read`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+  sendCommsMessage(
+    scope: CommsRoomScope,
+    entityId: string,
+    payload: {
+      body?: string;
+      card?:
+        | {
+            cardType: 'counter_offer';
+            title?: string;
+            offeredItemId: string;
+            requestedItemId: string;
+            targetUserId: string;
+            note?: string;
+          }
+        | {
+            cardType: 'meetup_proposal';
+            locationLabel: string;
+            deliveryMethod: DeliveryMethod;
+            proposedTimeIso: string;
+            notes?: string;
+          }
+        | {
+            cardType: 'missing_hop_card';
+            offeringItemName: string;
+            neededDescription: string;
+            neededCategory: string;
+          };
+    }
+  ) {
+    return request<{ message: CommsMessageDTO }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  actOnCommsCard(
+    scope: CommsRoomScope,
+    entityId: string,
+    messageId: string,
+    payload: { action: 'accept' | 'decline' | 'confirm' | 'fill'; itemId?: string; note?: string }
+  ) {
+    return request<{ ok: boolean; message?: CommsMessageDTO; tradeOfferId?: string }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/cards/${encodeURIComponent(messageId)}/action`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  quickListInRoom(scope: CommsRoomScope, entityId: string, text: string) {
+    return request<{
+      message: CommsMessageDTO;
+      createdItems: Array<{ id: string; name: string; category: string; intent: ItemIntent }>;
+    }>(`/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/quick-list`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+  askRoomAiAssist(scope: CommsRoomScope, entityId: string, prompt?: string) {
+    return request<{ message: CommsMessageDTO; suggestions: string[] }>(
+      `/api/comms/rooms/${encodeURIComponent(scope)}/${encodeURIComponent(entityId)}/ai-assist`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt: prompt ?? '' }),
+      }
+    );
+  },
+  sendFederatedMessage(payload: { remoteItemId?: string; threadId?: string; body: string }) {
+    return request<{
+      room: CommsRoomSummaryDTO;
+      message: CommsMessageDTO;
+      delivered: boolean;
+      deliveryError?: string | null;
+    }>('/api/comms/federated/send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listProjectBridges(projectId: string) {
+    return request<{ bridges: ProjectBridgeDTO[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges`
+    );
+  },
+  createProjectBridge(
+    projectId: string,
+    payload: {
+      kind: ProjectBridgeKind;
+      label: string;
+      webhookUrl: string;
+      events: ProjectBridgeEvent[];
+    }
+  ) {
+    return request<{ bridge: ProjectBridgeDTO }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteProjectBridge(projectId: string, bridgeId: string) {
+    return request<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/bridges/${encodeURIComponent(bridgeId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  listCollabRoles() {
+    return request<CollabRolesResponse>('/api/collab/roles');
+  },
+  claimCollabRole(payload: {
+    roleKey: GrowthRoleKey;
+    focusArea: string;
+    commitmentNote?: string;
+    projectId?: string | null;
+    status?: GrowthRoleClaimStatus;
+  }) {
+    return request<{ claim: GrowthRoleClaimDTO }>('/api/collab/roles/claim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCollabRoleClaim(
+    id: string,
+    payload: {
+      focusArea?: string;
+      commitmentNote?: string;
+      projectId?: string | null;
+      status?: GrowthRoleClaimStatus;
+    }
+  ) {
+    return request<{ claim: GrowthRoleClaimDTO }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  releaseCollabRoleClaim(id: string) {
+    return request<{ ok: boolean; id: string }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  // PWA Notifications & Web Push
+  getNotificationConfig() {
+    return request<{ pushSupportedOnServer: boolean; vapidPublicKey: string | null }>(
+      '/api/notifications/config'
+    );
+  },
+  listNotifications() {
+    return request<{ notifications: NotificationDTO[]; unreadCount: number }>('/api/notifications');
+  },
+  markNotificationRead(id: string) {
+    return request<{ ok: boolean; unreadCount: number }>(
+      `/api/notifications/${encodeURIComponent(id)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+  markAllNotificationsRead() {
+    return request<{ ok: boolean; unreadCount: number }>('/api/notifications/read-all', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listPushSubscriptions() {
+    return request<{ subscriptions: PushSubscriptionSummaryDTO[] }>(
+      '/api/notifications/subscriptions'
+    );
+  },
+  subscribePush(payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string | null;
+  }) {
+    return request<{ subscription: PushSubscriptionSummaryDTO }>(
+      '/api/notifications/subscriptions',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  unsubscribePush(payload: { id?: string; endpoint?: string }) {
+    return request<{ ok: boolean }>('/api/notifications/subscriptions', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+  sendTestNotification() {
+    return request<{
+      notification: NotificationDTO | null;
+      pushConfigured: boolean;
+      pushAttempted: number;
+      pushDelivered: number;
+      pushFailed: number;
+    }>('/api/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

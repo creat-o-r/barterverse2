@@ -28,6 +28,7 @@ export interface CreateItemFormProps {
   onUserUpdated?: () => Promise<void> | void;
   onCreated: () => void;
   onCancel?: () => void;
+  onOpenLocations?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -79,6 +80,7 @@ export function CreateItemForm({
   onUserUpdated,
   onCreated,
   onCancel,
+  onOpenLocations: _onOpenLocations,
   onNotify,
 }: CreateItemFormProps) {
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');

@@ -24,6 +24,7 @@ import {
   type ItemLocationEntry,
   type ItemStatus,
   type LogisticsPreferences,
+  type NotificationKind,
   type OutcomeEventType,
   type RawEdgeFeatures,
   type StrategyWeights,
@@ -35,8 +36,18 @@ import {
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleKey,
+  NodeProfile,
   PeerStatus,
 } from '../core/network/protocol';
+import type {
+  CommsCardType,
+  CommsRoomScope,
+  CommsSenderKind,
+  ProjectBridgeEvent,
+  ProjectBridgeKind,
+} from '../core/comms/types';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -550,6 +561,33 @@ export const collabVotes = pgTable(
   (t) => [uniqueIndex('collab_votes_entry_user_uniq').on(t.entryId, t.userId)]
 );
 
+export const nodeSettings = pgTable('node_settings', {
+  key: text('key').primaryKey(),
+  valueJson: jsonb('value_json').$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const collabRoleClaims = pgTable(
+  'collab_role_claims',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roleKey: text('role_key').$type<GrowthRoleKey>().notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    focusArea: text('focus_area').notNull(),
+    commitmentNote: text('commitment_note').notNull().default(''),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    status: text('status').$type<GrowthRoleClaimStatus>().notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('collab_role_claims_role_user_uniq').on(t.roleKey, t.userId),
+    index('collab_role_claims_role_status_idx').on(t.roleKey, t.status, t.createdAt),
+  ]
+);
+
 export const networkPeers = pgTable(
   'network_peers',
   {
@@ -559,11 +597,208 @@ export const networkPeers = pgTable(
     name: text('name').notNull(),
     protocolVersion: text('protocol_version').notNull().default('barterverse/0.1'),
     region: text('region'),
+    profile: text('profile').$type<NodeProfile>().notNull().default('full'),
+    publicKey: text('public_key'),
     status: text('status').$type<PeerStatus>().notNull().default('proposed'),
     capabilitiesJson: jsonb('capabilities_json').$type<string[]>().notNull().default([]),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    lastSyncError: text('last_sync_error'),
+    syncedItemsCount: integer('synced_items_count').notNull().default(0),
     addedByUserId: text('added_by_user_id').references(() => user.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('network_peers_status_idx').on(t.status, t.createdAt)]
+);
+
+export const remoteItems = pgTable(
+  'remote_items',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    peerId: text('peer_id')
+      .notNull()
+      .references(() => networkPeers.id, { onDelete: 'cascade' }),
+    originNode: text('origin_node').notNull(),
+    canonicalUri: text('canonical_uri').notNull().unique(),
+    remoteItemId: text('remote_item_id').notNull(),
+    intent: text('intent').$type<ItemIntent>().notNull(),
+    itemKind: text('item_kind').$type<ItemKind>().notNull().default('physical'),
+    flexibility: text('flexibility').$type<Flexibility>().notNull().default('category'),
+    condition: text('condition').$type<ItemCondition>().notNull().default('good'),
+    category: text('category').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    imageUrls: jsonb('image_urls').$type<string[]>().notNull().default([]),
+    specifications: jsonb('specifications').$type<Record<string, string>>().notNull().default({}),
+    estimatedValueTier: integer('estimated_value_tier').notNull().default(3),
+    deliveryMethods: jsonb('delivery_methods')
+      .$type<DeliveryMethod[]>()
+      .notNull()
+      .default(['public_meetup']),
+    displayArea: text('display_area'),
+    desiredCategories: jsonb('desired_categories').$type<string[]>().notNull().default([]),
+    desiredSummary: text('desired_summary'),
+    ownerHandle: text('owner_handle').notNull(),
+    ownerRatingAvg: doublePrecision('owner_rating_avg').notNull().default(0),
+    ownerTradesCompleted: integer('owner_trades_completed').notNull().default(0),
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    remoteUpdatedAt: timestamp('remote_updated_at', { withTimezone: true }).notNull().defaultNow(),
+    syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('remote_items_peer_updated_idx').on(t.peerId, t.remoteUpdatedAt),
+    index('remote_items_intent_cat_idx').on(t.intent, t.category),
+  ]
+);
+
+export const commsRooms = pgTable(
+  'comms_rooms',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomKey: text('room_key').notNull().unique(),
+    scope: text('scope').$type<CommsRoomScope>().notNull(),
+    entityId: text('entity_id').notNull(),
+    title: text('title').notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    lastMessagePreview: text('last_message_preview'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('comms_rooms_scope_entity_idx').on(t.scope, t.entityId),
+    index('comms_rooms_last_msg_idx').on(t.lastMessageAt),
+  ]
+);
+
+export const commsRoomMembers = pgTable(
+  'comms_room_members',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    role: text('role').$type<'member' | 'owner' | 'moderator'>().notNull().default('member'),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+    muted: boolean('muted').notNull().default(false),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('comms_room_members_uniq').on(t.roomId, t.userId),
+    index('comms_room_members_user_idx').on(t.userId, t.lastReadAt),
+  ]
+);
+
+export const commsMessages = pgTable(
+  'comms_messages',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    roomKey: text('room_key').notNull(),
+    senderUserId: text('sender_user_id').references(() => user.id, { onDelete: 'set null' }),
+    senderName: text('sender_name').notNull(),
+    senderKind: text('sender_kind').$type<CommsSenderKind>().notNull().default('user'),
+    body: text('body').notNull(),
+    cardType: text('card_type').$type<CommsCardType | null>(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('comms_messages_room_key_idx').on(t.roomKey, t.createdAt),
+    index('comms_messages_room_id_idx').on(t.roomId, t.createdAt),
+  ]
+);
+
+export const federatedThreads = pgTable(
+  'federated_threads',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roomId: text('room_id')
+      .notNull()
+      .unique()
+      .references(() => commsRooms.id, { onDelete: 'cascade' }),
+    peerOrigin: text('peer_origin').notNull(),
+    peerNodeId: text('peer_node_id').notNull(),
+    peerName: text('peer_name').notNull(),
+    remoteThreadId: text('remote_thread_id').notNull(),
+    canonicalItemUri: text('canonical_item_uri'),
+    localUserId: text('local_user_id').references(() => user.id, { onDelete: 'set null' }),
+    remoteUserHandle: text('remote_user_handle').notNull(),
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('federated_threads_peer_thread_uniq').on(t.peerOrigin, t.remoteThreadId)]
+);
+
+export const projectBridges = pgTable(
+  'project_bridges',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<ProjectBridgeKind>().notNull(),
+    label: text('label').notNull(),
+    webhookUrl: text('webhook_url').notNull(),
+    eventsJson: jsonb('events_json')
+      .$type<ProjectBridgeEvent[]>()
+      .notNull()
+      .default(['item_added', 'missing_hop', 'message']),
+    enabled: boolean('enabled').notNull().default(true),
+    createdByUserId: text('created_by_user_id').references(() => user.id, { onDelete: 'set null' }),
+    lastDeliveredAt: timestamp('last_delivered_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('project_bridges_project_idx').on(t.projectId)]
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<NotificationKind>().notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    url: text('url').notNull().default('/'),
+    entityType: text('entity_type'),
+    entityId: text('entity_id'),
+    actorUserId: text('actor_user_id').references(() => user.id, { onDelete: 'set null' }),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('notifications_user_created_idx').on(t.userId, t.createdAt),
+    index('notifications_user_read_idx').on(t.userId, t.readAt),
+  ]
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    deviceLabel: text('device_label'),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+    failureCount: integer('failure_count').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('push_subscriptions_user_idx').on(t.userId)]
 );

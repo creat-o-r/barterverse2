@@ -1,6 +1,14 @@
 import type { PgDatabase } from 'drizzle-orm/pg-core';
 import type * as schema from '../db/schema';
+import type {
+  CommsCardType,
+  CommsMessageDTO,
+  CommsPresenceDTO,
+  CommsRoomScope,
+  CommsSenderKind,
+} from './comms/types';
 import type { ChatMessageDTO, JobType, RealtimeEvent } from './domain/types';
+import type { NodeProfile } from './network/protocol';
 
 export type DrizzleDb = PgDatabase<any, typeof schema>;
 
@@ -21,10 +29,33 @@ export interface NewChatMessageInput {
   metadataJson?: Record<string, unknown> | null;
 }
 
+export interface NewCommsMessageInput {
+  roomKey: string;
+  scope: CommsRoomScope;
+  entityId: string;
+  roomTitle?: string;
+  senderUserId: string | null;
+  senderName: string;
+  senderKind: CommsSenderKind;
+  body: string;
+  cardType?: CommsCardType | null;
+  metadataJson?: Record<string, unknown> | null;
+}
+
 export interface RealtimeHubPort {
   publish(tradeOfferId: string, event: RealtimeEvent): Promise<void>;
   getMessages(tradeOfferId: string, limit?: number): Promise<ChatMessageDTO[]>;
   appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO>;
+  publishRoom?(roomKey: string, event: RealtimeEvent): Promise<void>;
+  getRoomMessages?(roomKey: string, limit?: number): Promise<CommsMessageDTO[]>;
+  appendRoomMessage?(msg: NewCommsMessageInput): Promise<CommsMessageDTO>;
+  updateRoomMessageMetadata?(
+    roomKey: string,
+    messageId: string,
+    metadataJson: Record<string, unknown>
+  ): Promise<CommsMessageDTO | null>;
+  getRoomPresence?(roomKey: string): Promise<CommsPresenceDTO>;
+  publishUserInbox?(userId: string, event: RealtimeEvent): Promise<void>;
 }
 
 export interface ObjectStorePort {
@@ -84,5 +115,14 @@ export interface AppPorts {
   nodeName?: string;
   nodeRegion?: string;
   nodeMode?: 'standalone' | 'federated';
+  nodeProfile?: NodeProfile;
+  bootstrapPeers?: string[];
+  allowLocalPeers?: boolean;
+  nodeSigningPrivateKey?: string;
   openSourceRepo?: string;
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  vapidSubject?: string;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  pushFetch?: typeof fetch;
 }

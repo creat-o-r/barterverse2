@@ -214,10 +214,26 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await signInAsDemo(page, 'Alice');
 
+    // All collaborative UI (Co-Design, Roles, Test Lab, Network, QA on) stays hidden in Regular mode
+    await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-network')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Co-Design' })).toHaveCount(0);
+
+    // Switch to Experiments mode to reveal Open Lab & Network footer tools
+    await page.getByTestId('ui-mode-experiments').click();
+    await expect(page.getByTestId('footer-collab-design')).toBeVisible();
+
     await page.getByRole('button', { name: 'Co-Design' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Open Lab & Network' })).toBeVisible();
     await expect(dialog.getByTestId('open-lab-cicd-strip')).toBeVisible();
+    await expect(dialog.getByTestId('open-lab-staging-link')).toBeVisible();
+    await expect(dialog.getByTestId('open-lab-staging-link')).toHaveAttribute(
+      'href',
+      'https://barterverse2-staging.tlayenplatform.workers.dev'
+    );
     await expect(dialog.getByRole('link', { name: /CI Workflow/i })).toBeVisible();
 
     const uniqueProposal = `Minimalist E2E RFC ${Date.now()}`;
@@ -228,6 +244,40 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       .fill('Keep collaborative controls tucked cleanly in the footer modal.');
     await dialog.getByRole('button', { name: 'Share Proposal' }).click();
     await expect(dialog.getByText(uniqueProposal)).toBeVisible();
+
+    // Community Roles tab: verify summary strip, seeded claims, claiming/completing/releasing a role, and outreach ideas
+    await dialog.getByRole('tab', { name: 'Community Roles' }).click();
+    await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
+    await expect(dialog.getByTestId('growth-role-card-pool_captain')).toContainText(
+      'Bay Area Camera & Studio Pool'
+    );
+
+    const giftCard = dialog.getByTestId('growth-role-card-gift_catalyst');
+    await expect(giftCard).toBeVisible();
+    await giftCard.getByRole('button', { name: 'Claim Role' }).click();
+    const roleFocus = `Mission Gift-It-Forward ${Date.now()}`;
+    await giftCard.getByLabel(/Group, topic, or neighborhood/i).fill(roleFocus);
+    await giftCard.getByRole('button', { name: 'Confirm Claim' }).click();
+    await expect(giftCard.getByText(roleFocus)).toBeVisible();
+
+    await giftCard.getByRole('button', { name: 'Mark Done' }).click();
+    await expect(giftCard.getByText('completed', { exact: true })).toBeVisible();
+    await giftCard.getByRole('button', { name: 'Leave Role' }).click();
+    await expect(giftCard.getByText(roleFocus)).toHaveCount(0);
+
+    const campaignTitle = `Indie Skill Swap Weekend ${Date.now()}`;
+    await dialog.getByRole('button', { name: 'Suggest Outreach Idea' }).click();
+    await dialog.getByLabel(/Title \*/i).fill(campaignTitle);
+    await dialog
+      .getByLabel(/Details & group/i)
+      .fill('Invite 15 indie builders into a shared skill-swap pool over the weekend.');
+    await dialog.getByRole('button', { name: 'Share Idea' }).click();
+    await expect(
+      dialog.getByRole('tabpanel', { name: 'Community Roles' }).getByText(campaignTitle)
+    ).toBeVisible();
+
+    const dialogText = await dialog.innerText();
+    expect(dialogText).not.toMatch(/\$\d+|\${2,}/);
 
     await dialog.getByRole('tab', { name: 'Test Lab' }).click();
     await expect(dialog.getByText('Golden Benchmark Suite')).toBeVisible();
@@ -243,6 +293,24 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
     await expect(page.getByRole('button', { name: 'QA on' })).toBeVisible();
+
+    // Footer Roles button opens directly onto the Community Roles tab
+    await page.getByRole('button', { name: 'Roles', exact: true }).click();
+    await expect(dialog.getByRole('tab', { name: 'Community Roles' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
+
+    // Switching back to Regular mode hides all collab footer tools and QA pill again
+    await page.getByTestId('ui-mode-regular').click();
+    await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
+    await expect(page.getByTestId('footer-collab-network')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'QA on' })).toHaveCount(0);
+
     expect(pageErrors).toEqual([]);
   });
 
@@ -361,17 +429,10 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(profileDialog).toBeVisible();
     await profileDialog.getByRole('button', { name: /Close/i }).first().click();
 
-    await accountBtn.click();
-    await expect(accountPopover).toBeVisible();
-    await accountPopover.getByRole('button', { name: 'Sign Out' }).click();
-    await expect(page.getByRole('button', { name: 'Sign In' }).first()).toBeVisible();
-
-    // Mobile 375x812 (signed out + signed in)
-    await page.setViewportSize({ width: 375, height: 812 });
+    // Narrow tablet 640x812 while signed in (collapsed header popover without bottom nav)
+    await page.setViewportSize({ width: 640, height: 812 });
     await expect(header).not.toHaveClass(/is-wide/);
-
-    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
-    expect(mobileOverflow).toBeLessThanOrEqual(375);
+    await expect(page.locator('nav')).toHaveCount(1);
 
     const navMenuBtn = page.getByTestId('nav-menu-button');
     const navList = page.getByTestId('primary-nav-list');
@@ -381,13 +442,35 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await navList.getByRole('button', { name: /Matches & Cycles/i }).click();
     await expect(
-      page.getByRole('heading', { name: /Sign in to see your matches/i })
+      page.getByRole('heading', { name: /Matches & 3-Way Swaps/i })
     ).toBeVisible();
     await expect(navList).toBeHidden();
     await expect(navList.locator('button', { hasText: 'Matches' })).toHaveAttribute(
       'aria-current',
       'page'
     );
+
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
+    await accountPopover.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('button', { name: 'Sign In' }).first()).toBeVisible();
+
+    // Mobile 375x812 (single bottom nav, no redundant hamburger)
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.getByTestId('nav-menu-button')).toHaveCount(0);
+    await expect(page.locator('nav')).toHaveCount(1);
+    await expect(page.getByTestId('mobile-bottom-nav')).toBeVisible();
+
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileOverflow).toBeLessThanOrEqual(375);
+
+    await page.getByTestId('mobile-nav-discover').click();
+    await expect(page.getByTestId('mobile-nav-discover')).toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('mobile-nav-matches').click();
+    await expect(page.getByTestId('mobile-nav-matches')).toHaveAttribute('aria-current', 'page');
+    await expect(
+      page.getByRole('heading', { name: /Sign in to see your matches/i })
+    ).toBeVisible();
 
     // Also verify zero horizontal overflow on 375px when signed in + inline top-bar compose pill
     await page.getByRole('button', { name: 'Sign In' }).first().click();
@@ -764,6 +847,76 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test('makes Profile & Preferences easy to reach and saves locations via place search or coordinates', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // No separate Preferences icon clutters the top bar — unified in Account / Profile & Settings
+    await expect(page.getByTestId('nav-preferences-button')).toHaveCount(0);
+
+    await page.getByTestId('account-menu-button').click();
+    await page.getByTestId('account-profile-button').click();
+    const profileDialog = page.getByRole('dialog');
+    await expect(
+      profileDialog.getByRole('heading', { name: /Trader Profile & Settings/i })
+    ).toBeVisible();
+    await expect(profileDialog.getByTestId('profile-section-nav')).toBeVisible();
+
+    // Appearance & AI settings are unified inside the Profile modal
+    const appearanceSection = profileDialog.getByTestId('profile-appearance-ai-section');
+    await expect(appearanceSection).toBeVisible();
+    await appearanceSection.getByRole('button', { name: 'Dark' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await appearanceSection.getByRole('button', { name: 'Light' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(profileDialog.getByTestId('profile-configure-ai-button')).toBeVisible();
+
+    // Raw manual lat/lng starts collapsed in a native <details>
+    await expect(profileDialog.getByTestId('location-manual-coords')).not.toHaveAttribute('open', '');
+
+    // Add a location via city search + quick label preset
+    await profileDialog.getByTestId('location-search-input').fill('Auckland');
+    await profileDialog.getByTestId('location-suggestion-0').click();
+    await expect(profileDialog.getByTestId('location-selected-preview')).toBeVisible();
+    await profileDialog.getByTestId('location-preset-studio').click();
+    await profileDialog.getByTestId('location-save-button').click();
+
+    const studioRow = profileDialog.locator('[data-testid^="saved-location-row-"]', {
+      hasText: 'Auckland, NZ',
+    });
+    await expect(studioRow).toBeVisible();
+    await studioRow.getByRole('button', { name: 'Set default' }).click();
+    await expect(studioRow.getByText('Default', { exact: true })).toBeVisible();
+
+    // Add a location by pasting coordinates directly into the search bar
+    await profileDialog.getByTestId('location-search-input').fill('40.7128, -74.0060');
+    await profileDialog.getByTestId('location-use-pasted-coords').click();
+    await profileDialog.getByTestId('location-label-input').fill('NYC Trip');
+    await profileDialog.getByTestId('location-area-input').fill('Lower Manhattan');
+    await profileDialog.getByTestId('location-save-button').click();
+    await expect(
+      profileDialog.locator('[data-testid^="saved-location-row-"]', {
+        hasText: 'Lower Manhattan',
+      })
+    ).toBeVisible();
+
+    await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+    await expect(profileDialog).toBeHidden();
+
+    // Discover preference pill shows updated default location and opens Profile straight to Locations
+    const discoverPrefBtn = page.getByTestId('discover-preferences-button');
+    await expect(discoverPrefBtn).toContainText('Auckland, NZ');
+    await discoverPrefBtn.click();
+    await expect(profileDialog.getByTestId('profile-locations-section')).toBeVisible();
+    await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
+
+    expect(pageErrors).toEqual([]);
+  });
+
   test('dynamically filters listings by trader only when a trader profile is clicked', async ({
     page,
   }) => {
@@ -1043,6 +1196,64 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByTestId('mobile-active-trader-chip').click();
     await expect(page.getByTestId('active-trader-banner')).toHaveCount(0);
     await expect(page.getByTestId('mobile-active-trader-chip')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('opens listing in full-page detail view with URL sync, sticky swap sidebar, and related listings', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    // 1. Signed-out visitor opens a listing -> full-page viewport coverage + URL sync
+    const firstCard = page.locator('main article').first();
+    await expect(firstCard).toBeVisible();
+    await firstCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-topbar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-sidebar')).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-signin-cta')).toBeVisible();
+
+    await expect(page).toHaveURL(/\/items\/.+/);
+    const box = await detailDialog.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(1278);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(718);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
+    await expect(page).toHaveURL(/\/$/);
+
+    // 2. Signed in -> sticky swap sidebar, related listing navigation, and 375px mobile zero-overflow
+    await signInAsDemo(page, 'Alice');
+    const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCard).toBeVisible();
+    await benCard.getByRole('button', { name: 'Details' }).click();
+
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
+
+    const relatedCards = detailDialog.getByTestId('item-detail-related-card');
+    if ((await relatedCards.count()) > 0) {
+      const initialUrl = page.url();
+      await relatedCards.first().click();
+      await expect(detailDialog).toBeVisible();
+      await expect(page.url()).not.toBe(initialUrl);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileDetailOverflow = await detailDialog.evaluate((el) => {
+      const scroller = el.querySelector('.overflow-y-auto');
+      return scroller ? scroller.scrollWidth : el.scrollWidth;
+    });
+    expect(mobileDetailOverflow).toBeLessThanOrEqual(375);
+
+    await detailDialog.getByTestId('item-detail-back-button').click();
+    await expect(detailDialog).toBeHidden();
     expect(pageErrors).toEqual([]);
   });
 });

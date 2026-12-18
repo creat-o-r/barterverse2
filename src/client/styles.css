@@ -267,6 +267,18 @@ dialog[data-size="xl"] {
   max-width: min(96vw, 68rem);
 }
 
+dialog[data-size="full"] {
+  max-width: 100vw;
+  max-height: 100dvh;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: var(--bg-canvas);
+}
+
 dialog[open] {
   display: flex;
   flex-direction: column;
@@ -672,43 +684,50 @@ dialog::backdrop {
   color: var(--brand-primary);
 }
 
-/* Account menu popover */
-[popover].bv-account-popover {
+/* Account & Notification popovers */
+[popover].bv-account-popover,
+[popover].bv-notifications-popover {
   opacity: 0;
   transition: opacity 0.16s ease-out, translate 0.16s ease-out, display 0.16s ease-out, overlay 0.16s ease-out;
   transition-behavior: allow-discrete;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [popover].bv-account-popover {
+  [popover].bv-account-popover,
+  [popover].bv-notifications-popover {
     translate: 0 -4px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [popover].bv-account-popover {
+  [popover].bv-account-popover,
+  [popover].bv-notifications-popover {
     transition: opacity 0.08s ease-out, display 0.08s ease-out, overlay 0.08s ease-out;
     transition-behavior: allow-discrete;
   }
 }
 
-[popover].bv-account-popover:is(:popover-open, .\:popover-open) {
+[popover].bv-account-popover:is(:popover-open, .\:popover-open),
+[popover].bv-notifications-popover:is(:popover-open, .\:popover-open) {
   opacity: 1;
 }
 
 @starting-style {
-  [popover].bv-account-popover:is(:popover-open, .\:popover-open) {
+  [popover].bv-account-popover:is(:popover-open, .\:popover-open),
+  [popover].bv-notifications-popover:is(:popover-open, .\:popover-open) {
     opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [popover].bv-account-popover:is(:popover-open, .\:popover-open) {
+  [popover].bv-account-popover:is(:popover-open, .\:popover-open),
+  [popover].bv-notifications-popover:is(:popover-open, .\:popover-open) {
     translate: 0 0;
   }
 
   @starting-style {
-    [popover].bv-account-popover:is(:popover-open, .\:popover-open) {
+    [popover].bv-account-popover:is(:popover-open, .\:popover-open),
+    [popover].bv-notifications-popover:is(:popover-open, .\:popover-open) {
       translate: 0 -4px;
     }
   }
@@ -719,8 +738,20 @@ dialog::backdrop {
     anchor-name: --bv-account-trigger;
   }
 
+  .bv-notifications-trigger {
+    anchor-name: --bv-notifications-trigger;
+  }
+
   [popover].bv-account-popover {
     position-anchor: --bv-account-trigger;
+    inset: auto;
+    margin: 0.5rem 0 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+
+  [popover].bv-notifications-popover {
+    position-anchor: --bv-notifications-trigger;
     inset: auto;
     margin: 0.5rem 0 0 0;
     position-area: block-end span-inline-start;
@@ -729,10 +760,26 @@ dialog::backdrop {
 }
 
 @supports not (position-area: block-end) {
-  [popover].bv-account-popover {
+  [popover].bv-account-popover,
+  [popover].bv-notifications-popover {
     position: fixed;
     inset: 4.5rem 1rem auto auto;
     margin: 0;
+  }
+}
+
+/* Mobile PWA safe-area spacing & bottom tab bar clearance */
+.bv-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.bv-mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 639px) {
+  .bv-app-footer {
+    padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
   }
 }
 

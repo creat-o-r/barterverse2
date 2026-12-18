@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CommsMessageDTO, CommsRoomScope } from '../comms/types';
 
 export const ITEM_INTENTS = ['offer_trade', 'offer_gift', 'want'] as const;
 export type ItemIntent = (typeof ITEM_INTENTS)[number];
@@ -92,8 +93,41 @@ export const OUTCOME_EVENT_TYPES = [
 ] as const;
 export type OutcomeEventType = (typeof OUTCOME_EVENT_TYPES)[number];
 
-export const JOB_TYPES = ['materialize_edges', 'frontier_judge_sample', 'fit_weights'] as const;
+export const JOB_TYPES = [
+  'materialize_edges',
+  'frontier_judge_sample',
+  'fit_weights',
+  'sync_peer_feeds',
+] as const;
 export type JobType = (typeof JOB_TYPES)[number];
+
+export const NOTIFICATION_KINDS = [
+  'trade_proposed',
+  'trade_accepted',
+  'trade_completed',
+  'trade_cancelled',
+  'trade_message',
+  'trade_rated',
+  'match_found',
+  'system',
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export interface NotificationPreferences {
+  pushEnabled: boolean;
+  tradeOffers: boolean;
+  tradeMessages: boolean;
+  tradeRatings: boolean;
+  matchAlerts: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  pushEnabled: true,
+  tradeOffers: true,
+  tradeMessages: true,
+  tradeRatings: true,
+  matchAlerts: true,
+};
 
 export interface UserPreferences {
   motivations: Motivation[];
@@ -102,6 +136,31 @@ export interface UserPreferences {
   openToChainDelivery: boolean;
   minMatchScore: number;
   autoInferPreferences: boolean;
+  notifications?: NotificationPreferences;
+}
+
+export interface NotificationDTO {
+  id: string;
+  userId: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  url: string;
+  entityType: string | null;
+  entityId: string | null;
+  actorUserId: string | null;
+  metadataJson: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface PushSubscriptionSummaryDTO {
+  id: string;
+  endpoint: string;
+  deviceLabel: string | null;
+  createdAt: string;
+  lastSuccessAt: string | null;
+  failureCount: number;
 }
 
 export interface LogisticsPreferences {
@@ -118,6 +177,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   openToChainDelivery: false,
   minMatchScore: 0.4,
   autoInferPreferences: false,
+  notifications: DEFAULT_NOTIFICATION_PREFERENCES,
 };
 
 export const DEFAULT_LOGISTICS_PREFERENCES: LogisticsPreferences = {
@@ -397,7 +457,20 @@ export interface ChatMessageDTO {
 export type RealtimeEvent =
   | { type: 'chat_message'; message: ChatMessageDTO }
   | { type: 'typing'; userId: string; userName: string; isTyping: boolean }
-  | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus };
+  | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus }
+  | { type: 'comms_message'; roomKey: string; message: CommsMessageDTO }
+  | { type: 'comms_message_updated'; roomKey: string; message: CommsMessageDTO }
+  | { type: 'presence'; roomKey: string; count: number; users: Array<{ userId: string; userName: string }> }
+  | {
+      type: 'inbox_event';
+      roomKey: string;
+      scope: CommsRoomScope;
+      entityId: string;
+      title: string;
+      preview: string;
+      senderName: string;
+      createdAt: string;
+    };
 
 /**
  * Silently infers an internal 1-5 fairness band from listing metadata when the caller

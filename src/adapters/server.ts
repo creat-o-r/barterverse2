@@ -11,14 +11,30 @@ import { Hono } from 'hono';
 import postgres from 'postgres';
 import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
+import {
+  canAccessCommsRoom,
+  dbAppendRoomMessage,
+  dbGetRoomMessages,
+  dbUpdateRoomMessageMetadata,
+} from '../core/comms/rooms';
+import {
+  buildRoomKey,
+  COMMS_ROOM_SCOPES,
+  type CommsMessageDTO,
+  type CommsPresenceDTO,
+  type CommsRoomScope,
+  parseRoomKey,
+} from '../core/comms/types';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
+import { bootstrapConfiguredPeers } from '../core/network/federation';
 import type {
   AppPorts,
   DbPort,
   DrizzleDb,
   JobRunnerPort,
   NewChatMessageInput,
+  NewCommsMessageInput,
   ObjectStorePort,
   RealtimeHubPort,
 } from '../core/ports';
@@ -27,7 +43,6 @@ import * as schema from '../db/schema';
 import {
   backgroundJobs,
   chatMessages,
-  chatThreads,
   tradeParticipants,
   user,
 } from '../db/schema';
@@ -39,6 +54,13 @@ interface WsPeer {
   close?(code?: number, reason?: string): void;
   readyState?: number;
 }
+
+interface PeerIdentity {
+  userId: string;
+  userName: string;
+}
+
+const serverPeerIdentityMap = new WeakMap<WsPeer, PeerIdentity>();
 
 async function bodyToUint8Array(
   body: Uint8Array | ReadableStream<Uint8Array>
@@ -161,8 +183,8 @@ export async function startProductionServer(): Promise<void> {
   };
 
   const rooms = new Map<string, Set<WsPeer>>();
-  const broadcastLocal = (tradeOfferId: string, event: RealtimeEvent) => {
-    const peers = rooms.get(tradeOfferId);
+  const broadcastLocal = (channelKey: string, event: RealtimeEvent) => {
+    const peers = rooms.get(channelKey);
     if (!peers || peers.size === 0) return;
     const serialized = JSON.stringify(event);
     for (const peer of Array.from(peers)) {
@@ -187,7 +209,20 @@ export async function startProductionServer(): Promise<void> {
           event?: RealtimeEvent;
         };
         if (parsed.tradeOfferId && parsed.event) {
-          broadcastLocal(parsed.tradeOfferId, parsed.event);
+          broadcastLocal(buildRoomKey('trade', parsed.tradeOfferId), parsed.event);
+        }
+      } catch {
+        // Ignore malformed notify payloads
+      }
+    });
+    await sqlClient.listen('comms_room', (rawPayload) => {
+      try {
+        const parsed = JSON.parse(rawPayload) as {
+          channelKey?: string;
+          event?: RealtimeEvent;
+        };
+        if (parsed.channelKey && parsed.event) {
+          broadcastLocal(parsed.channelKey, parsed.event);
         }
       } catch {
         // Ignore malformed notify payloads
@@ -198,21 +233,40 @@ export async function startProductionServer(): Promise<void> {
     console.warn('[server] Postgres LISTEN unavailable, falling back to local WS broadcast:', err);
   }
 
+  const toChatDto = (dto: CommsMessageDTO): ChatMessageDTO => ({
+    id: dto.id,
+    tradeOfferId: dto.entityId,
+    senderUserId: dto.senderUserId,
+    senderName: dto.senderName,
+    senderKind: dto.senderKind === 'federated' ? 'system' : dto.senderKind,
+    body: dto.body,
+    metadataJson: dto.metadataJson ?? null,
+    createdAt: dto.createdAt,
+  });
+
+  const publishChannel = async (channelKey: string, event: RealtimeEvent): Promise<void> => {
+    const payload = JSON.stringify({ channelKey, event });
+    if (listenerReady && Buffer.byteLength(payload, 'utf8') < 7500) {
+      try {
+        await sqlClient`SELECT pg_notify('comms_room', ${payload})`;
+        return;
+      } catch {
+        // Fall through to local fan-out
+      }
+    }
+    broadcastLocal(channelKey, event);
+  };
+
   const realtime: RealtimeHubPort = {
     async publish(tradeOfferId: string, event: RealtimeEvent): Promise<void> {
-      const payload = JSON.stringify({ tradeOfferId, event });
-      if (listenerReady && Buffer.byteLength(payload, 'utf8') < 7500) {
-        try {
-          await sqlClient`SELECT pg_notify('trade_chat', ${payload})`;
-          return;
-        } catch {
-          // Fall through to local fan-out
-        }
-      }
-      broadcastLocal(tradeOfferId, event);
+      await publishChannel(buildRoomKey('trade', tradeOfferId), event);
     },
 
     async getMessages(tradeOfferId: string, limit = 100): Promise<ChatMessageDTO[]> {
+      const commsMsgs = await dbGetRoomMessages(dbPort, buildRoomKey('trade', tradeOfferId), limit);
+      if (commsMsgs.length > 0) {
+        return commsMsgs.map(toChatDto);
+      }
       const rows = await dbPort.drizzle
         .select({
           id: chatMessages.id,
@@ -249,47 +303,79 @@ export async function startProductionServer(): Promise<void> {
     },
 
     async appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO> {
-      const now = new Date();
-      await dbPort.drizzle
-        .insert(chatThreads)
-        .values({
-          tradeOfferId: msg.tradeOfferId,
-          lastMessageAt: now,
-          summaryJson: {},
-          createdAt: now,
-        })
-        .onConflictDoNothing();
-
-      const [inserted] = await dbPort.drizzle
-        .insert(chatMessages)
-        .values({
-          tradeOfferId: msg.tradeOfferId,
-          senderUserId: msg.senderUserId,
-          senderKind: msg.senderKind,
-          body: msg.body,
-          metadataJson: msg.metadataJson ?? null,
-          createdAt: now,
-        })
-        .returning();
-
-      await dbPort.drizzle
-        .update(chatThreads)
-        .set({ lastMessageAt: now })
-        .where(eq(chatThreads.tradeOfferId, msg.tradeOfferId));
-
-      const dto: ChatMessageDTO = {
-        id: inserted.id,
-        tradeOfferId: inserted.tradeOfferId,
-        senderUserId: inserted.senderUserId,
+      const dto = await realtime.appendRoomMessage!({
+        roomKey: buildRoomKey('trade', msg.tradeOfferId),
+        scope: 'trade',
+        entityId: msg.tradeOfferId,
+        senderUserId: msg.senderUserId,
         senderName: msg.senderName,
-        senderKind: inserted.senderKind,
-        body: inserted.body,
-        metadataJson: inserted.metadataJson ?? null,
-        createdAt: inserted.createdAt.toISOString(),
-      };
+        senderKind: msg.senderKind,
+        body: msg.body,
+        metadataJson: msg.metadataJson ?? null,
+      });
+      return toChatDto(dto);
+    },
 
-      await realtime.publish(msg.tradeOfferId, { type: 'chat_message', message: dto });
+    async publishRoom(roomKey: string, event: RealtimeEvent): Promise<void> {
+      await publishChannel(roomKey, event);
+    },
+
+    async getRoomMessages(roomKey: string, limit = 100): Promise<CommsMessageDTO[]> {
+      return dbGetRoomMessages(dbPort, roomKey, limit);
+    },
+
+    async appendRoomMessage(msg: NewCommsMessageInput): Promise<CommsMessageDTO> {
+      const dto = await dbAppendRoomMessage(dbPort, msg);
+      await publishChannel(msg.roomKey, {
+        type: 'comms_message',
+        roomKey: msg.roomKey,
+        message: dto,
+      });
+      if (msg.scope === 'trade') {
+        await publishChannel(msg.roomKey, {
+          type: 'chat_message',
+          message: toChatDto(dto),
+        });
+      }
       return dto;
+    },
+
+    async updateRoomMessageMetadata(
+      roomKey: string,
+      messageId: string,
+      metadataJson: Record<string, unknown>
+    ): Promise<CommsMessageDTO | null> {
+      const updated = await dbUpdateRoomMessageMetadata(dbPort, roomKey, messageId, metadataJson);
+      if (updated) {
+        await publishChannel(roomKey, {
+          type: 'comms_message_updated',
+          roomKey,
+          message: updated,
+        });
+      }
+      return updated;
+    },
+
+    async getRoomPresence(roomKey: string): Promise<CommsPresenceDTO> {
+      const peers = rooms.get(roomKey);
+      const uniqueUsers = new Map<string, string>();
+      if (peers) {
+        for (const peer of peers) {
+          const ident = serverPeerIdentityMap.get(peer);
+          if (ident) {
+            uniqueUsers.set(ident.userId, ident.userName);
+          }
+        }
+      }
+      const users = Array.from(uniqueUsers.entries()).map(([userId, userName]) => ({
+        userId,
+        userName,
+      }));
+      return { roomKey, count: users.length, users };
+    },
+
+    async publishUserInbox(userId: string, event: RealtimeEvent): Promise<void> {
+      await publishChannel(`inbox:${userId}`, event);
     },
   };
 
@@ -322,6 +408,9 @@ export async function startProductionServer(): Promise<void> {
     },
   };
 
+  const envName =
+    process.env.ENVIRONMENT ??
+    (process.env.NODE_ENV === 'production' ? 'production' : 'development');
   const ports: AppPorts = {
     db: dbPort,
     realtime,
@@ -330,9 +419,7 @@ export async function startProductionServer(): Promise<void> {
     ai: createPlatformAI(process.env),
     indexHtmlTemplate: readLocalIndexHtmlTemplate,
     isDev: process.env.NODE_ENV !== 'production',
-    environment:
-      process.env.ENVIRONMENT ??
-      (process.env.NODE_ENV === 'production' ? 'production' : 'development'),
+    environment: envName,
     emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
     baseUrl: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
     authSecret: process.env.BETTER_AUTH_SECRET,
@@ -342,21 +429,51 @@ export async function startProductionServer(): Promise<void> {
     nodeName: process.env.NODE_NAME,
     nodeRegion: process.env.NODE_REGION,
     nodeMode: process.env.NODE_MODE === 'federated' ? 'federated' : 'standalone',
+    nodeProfile:
+      process.env.NODE_PROFILE?.trim() === 'protocol_only' ? 'protocol_only' : 'full',
+    bootstrapPeers: (process.env.BOOTSTRAP_PEERS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    allowLocalPeers:
+      process.env.ALLOW_LOCAL_PEERS === 'true' && envName !== 'production',
+    nodeSigningPrivateKey: process.env.NODE_SIGNING_PRIVATE_KEY,
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || undefined,
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() || undefined,
+    vapidSubject: process.env.VAPID_SUBJECT?.trim() || undefined,
+    waitUntil: (promise) => {
+      void promise.catch(() => undefined);
+    },
   };
   portsRef = ports;
 
   if (process.env.AUTO_SEED === 'true') {
     await seedDatabase(ports);
   }
+  if (ports.bootstrapPeers && ports.bootstrapPeers.length > 0) {
+    await bootstrapConfiguredPeers(ports).catch(() => undefined);
+  }
 
   const { app, auth } = createApp(ports);
   const hostApp = new Hono();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app: hostApp });
 
+  const broadcastPresence = async (roomKey: string) => {
+    if (!realtime.getRoomPresence || !realtime.publishRoom) return;
+    const presence = await realtime.getRoomPresence(roomKey);
+    await realtime.publishRoom(roomKey, {
+      type: 'presence',
+      roomKey,
+      count: presence.count,
+      users: presence.users,
+    });
+  };
+
   hostApp.get(
     '/ws/trades/:tradeId',
     upgradeWebSocket(async (c) => {
       const tradeId = c.req.param('tradeId') ?? '';
+      const roomKey = buildRoomKey('trade', tradeId);
       const session = await auth.api.getSession({ headers: c.req.raw.headers });
       let allowedUser: { id: string; name: string } | null = null;
 
@@ -385,12 +502,14 @@ export async function startProductionServer(): Promise<void> {
             ws.close(4401, 'Unauthorized');
             return;
           }
-          let set = rooms.get(tradeId);
+          let set = rooms.get(roomKey);
           if (!set) {
             set = new Set();
-            rooms.set(tradeId, set);
+            rooms.set(roomKey, set);
           }
+          serverPeerIdentityMap.set(ws, { userId: allowedUser.id, userName: allowedUser.name });
           set.add(ws);
+          void broadcastPresence(roomKey);
         },
         async onMessage(evt) {
           if (!allowedUser) return;
@@ -426,7 +545,122 @@ export async function startProductionServer(): Promise<void> {
           }
         },
         onClose(_evt, ws) {
-          rooms.get(tradeId)?.delete(ws);
+          rooms.get(roomKey)?.delete(ws);
+          void broadcastPresence(roomKey);
+        },
+      };
+    })
+  );
+
+  hostApp.get(
+    '/ws/rooms/:scope/:entityId',
+    upgradeWebSocket(async (c) => {
+      const rawScope = c.req.param('scope') ?? '';
+      const entityId = decodeURIComponent(c.req.param('entityId') ?? '');
+      const session = await auth.api.getSession({ headers: c.req.raw.headers });
+      let allowedUser: { id: string; name: string } | null = null;
+      let roomKey = '';
+
+      if (
+        session?.user?.id &&
+        (COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope) &&
+        entityId
+      ) {
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(dbPort, session.user.id, scope, entityId);
+        if (access.ok) {
+          allowedUser = {
+            id: session.user.id,
+            name: session.user.name || 'Trader',
+          };
+          roomKey = buildRoomKey(scope, entityId);
+        }
+      }
+
+      return {
+        onOpen(_evt, ws) {
+          if (!allowedUser || !roomKey) {
+            ws.close(4401, 'Unauthorized');
+            return;
+          }
+          let set = rooms.get(roomKey);
+          if (!set) {
+            set = new Set();
+            rooms.set(roomKey, set);
+          }
+          serverPeerIdentityMap.set(ws, { userId: allowedUser.id, userName: allowedUser.name });
+          set.add(ws);
+          void broadcastPresence(roomKey);
+        },
+        async onMessage(evt) {
+          if (!allowedUser || !roomKey) return;
+          const parsedKey = parseRoomKey(roomKey);
+          if (!parsedKey) return;
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
+            const payload = JSON.parse(raw) as {
+              type?: string;
+              body?: string;
+              isTyping?: boolean;
+            };
+            if (payload.type === 'typing' && realtime.publishRoom) {
+              await realtime.publishRoom(roomKey, {
+                type: 'typing',
+                userId: allowedUser.id,
+                userName: allowedUser.name,
+                isTyping: Boolean(payload.isTyping),
+              });
+            } else if (
+              (payload.type === 'chat_message' || payload.type === 'message') &&
+              typeof payload.body === 'string' &&
+              payload.body.trim().length > 0 &&
+              realtime.appendRoomMessage
+            ) {
+              await realtime.appendRoomMessage({
+                roomKey,
+                scope: parsedKey.scope,
+                entityId: parsedKey.entityId,
+                senderUserId: allowedUser.id,
+                senderName: allowedUser.name,
+                senderKind: 'user',
+                body: payload.body.trim(),
+              });
+            }
+          } catch {
+            // Ignore malformed WS messages
+          }
+        },
+        onClose(_evt, ws) {
+          if (!roomKey) return;
+          rooms.get(roomKey)?.delete(ws);
+          void broadcastPresence(roomKey);
+        },
+      };
+    })
+  );
+
+  hostApp.get(
+    '/ws/inbox',
+    upgradeWebSocket(async (c) => {
+      const session = await auth.api.getSession({ headers: c.req.raw.headers });
+      const inboxKey = session?.user?.id ? `inbox:${session.user.id}` : '';
+      return {
+        onOpen(_evt, ws) {
+          if (!inboxKey) {
+            ws.close(4401, 'Unauthorized');
+            return;
+          }
+          let set = rooms.get(inboxKey);
+          if (!set) {
+            set = new Set();
+            rooms.set(inboxKey, set);
+          }
+          set.add(ws);
+        },
+        onClose(_evt, ws) {
+          if (inboxKey) {
+            rooms.get(inboxKey)?.delete(ws);
+          }
         },
       };
     })
@@ -435,7 +669,16 @@ export async function startProductionServer(): Promise<void> {
   hostApp.route('/', app);
 
   const distClientDir = path.resolve(process.cwd(), 'dist/client');
-  if (existsSync(distClientDir)) {
+  if (ports.nodeProfile !== 'protocol_only' && existsSync(distClientDir)) {
+    hostApp.use('/sw.js', async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      c.header('Service-Worker-Allowed', '/');
+    });
+    hostApp.use('/manifest.webmanifest', async (c, next) => {
+      await next();
+      c.header('Content-Type', 'application/manifest+json; charset=utf-8');
+    });
     hostApp.use('/*', serveStatic({ root: './dist/client' }));
     hostApp.get('*', async (c) => {
       if (

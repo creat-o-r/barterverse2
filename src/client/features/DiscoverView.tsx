@@ -3,16 +3,20 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Camera,
+  ExternalLink,
   Filter,
   Gift,
   Globe,
   LocateFixed,
   MapPin,
+  MessageCircle,
   Package,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   User,
   Wrench,
@@ -37,9 +41,11 @@ import {
   api,
   type ItemDTO,
   type ItemsFilterParams,
+  type RemoteItemDTO,
   type TraderFilterRef,
   type UserProfileDTO,
 } from '../lib/api';
+import type { ProfileSection } from './ProfileModal';
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
@@ -49,8 +55,11 @@ interface DiscoverViewProps {
   onClearTrader?: () => void;
   onSelectItem: (item: ItemDTO) => void;
   onEditItem?: (item: ItemDTO) => void;
+  onAskItem?: (item: ItemDTO) => void;
+  onMessageRemoteItem?: (remote: RemoteItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onOpenCreateItem: () => void;
+  onOpenProfile?: (section?: ProfileSection) => void;
   onStartQuickList?: (prompt?: string) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
   onUserUpdated?: () => Promise<void> | void;
@@ -120,8 +129,11 @@ export function DiscoverView({
   onClearTrader,
   onSelectItem,
   onEditItem,
+  onAskItem,
+  onMessageRemoteItem,
   onFindMatches,
   onOpenCreateItem,
+  onOpenProfile,
   onStartQuickList,
   onRefineInQuickList,
   onUserUpdated,
@@ -141,6 +153,7 @@ export function DiscoverView({
   const [bulkLocations, setBulkLocations] = useState<ItemLocationEntry[]>([]);
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
   const [applyingBulk, setApplyingBulk] = useState(false);
+  const [includeFederated, setIncludeFederated] = useState(false);
   const [viewMine, setViewMine] = useState(false);
   const [filters, setFilters] = useState<Omit<ItemsFilterParams, 'ownerId'>>({
     q: '',
@@ -259,6 +272,29 @@ export function DiscoverView({
     enabled: Boolean(isMyListings && user?.id),
   });
 
+  const remoteQuery = useQuery({
+    queryKey: [
+      'remote-items',
+      {
+        q: effectiveFilters.q,
+        intent: effectiveFilters.intent,
+        category: effectiveFilters.category,
+        itemKind: effectiveFilters.itemKind,
+      },
+    ],
+    queryFn: () =>
+      api.listRemoteItems({
+        q: effectiveFilters.q,
+        intent: effectiveFilters.intent,
+        category: effectiveFilters.category,
+        itemKind: effectiveFilters.itemKind,
+        limit: 12,
+      }),
+    enabled: includeFederated && !isMyListings,
+  });
+
+  const remoteItems: RemoteItemDTO[] = remoteQuery.data?.items ?? [];
+
   function applySearch(e: React.FormEvent) {
     e.preventDefault();
     setFilters((prev) => ({ ...prev, q: searchInput.trim(), page: 1 }));
@@ -357,6 +393,8 @@ export function DiscoverView({
     (i) => i.status !== 'available' && i.status !== 'traded' && i.status !== 'archived'
   ).length;
   const mySwappedCount = summaryItems.filter((i) => i.status === 'traded').length;
+  const defaultLocation = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
+  const maxDistanceKm = user?.logisticsPreferences?.maxDistanceKm ?? 25;
 
   return (
     <section className="space-y-5">
@@ -426,6 +464,23 @@ export function DiscoverView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {user && onOpenProfile ? (
+              <button
+                type="button"
+                data-testid="discover-preferences-button"
+                onClick={() => onOpenProfile('locations')}
+                title="Change location, distance radius & matching preferences"
+                className="bv-btn bv-btn-secondary text-xs max-w-full"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {defaultLocation
+                    ? `${defaultLocation.displayArea} · ${maxDistanceKm} km`
+                    : 'Set location & prefs'}
+                </span>
+                <SlidersHorizontal className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+              </button>
+            ) : null}
             {experimentsMode && hasAnyActiveFilter ? (
               <button
                 type="button"
@@ -856,6 +911,20 @@ export function DiscoverView({
                   My Items
                 </button>
               ) : null}
+              <button
+                type="button"
+                data-testid="toggle-federated-network"
+                aria-pressed={includeFederated}
+                onClick={() => setIncludeFederated((v) => !v)}
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  includeFederated
+                    ? 'bg-[var(--accent-indigo)] text-white'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Other communities</span>
+              </button>
             </div>
 
             {/* Mobile-only active filter chips when collapsed */}
@@ -1860,6 +1929,17 @@ export function DiscoverView({
                       </>
                     ) : (
                       <>
+                        {experimentsMode && !isOwn && onAskItem ? (
+                          <button
+                            type="button"
+                            onClick={() => onAskItem(item)}
+                            title="Ask a question in Q&A"
+                            className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Ask</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => onSelectItem(item)}
@@ -1931,6 +2011,152 @@ export function DiscoverView({
               Next
             </button>
           </div>
+        </div>
+      ) : null}
+
+      {/* From Other Communities */}
+      {includeFederated && !isMyListings ? (
+        <div className="space-y-3 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+              <Globe className="w-4 h-4 text-[var(--accent-indigo)]" />
+              <span>From Other Communities ({remoteQuery.data?.total ?? remoteItems.length})</span>
+            </h2>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Shared listings from connected BarterVerse communities
+            </span>
+          </div>
+
+          {remoteQuery.isLoading ? (
+            <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
+              Loading listings from other communities…
+            </div>
+          ) : remoteItems.length === 0 ? (
+            <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
+              {experimentsMode
+                ? 'No listings from other communities yet. Connect another community hub in Open Lab → Network.'
+                : 'No listings from other communities yet. Switch to Experiments in the footer to connect hubs in Open Lab → Network.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {remoteItems.map((remote) => {
+                const badge = intentBadge(remote.intent);
+                const BadgeIcon = badge.Icon;
+                let originHost = remote.originNode;
+                try {
+                  originHost = new URL(remote.originNode).host;
+                } catch {
+                  // Keep string fallback
+                }
+                return (
+                  <article
+                    key={remote.id}
+                    data-testid="federated-item-card"
+                    className="bv-card overflow-hidden flex flex-col justify-between"
+                  >
+                    <div>
+                      {remote.imageUrls[0] ? (
+                        <div className="aspect-[16/9] w-full overflow-hidden bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
+                          <img
+                            src={remote.imageUrls[0]}
+                            alt={remote.name}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                        </div>
+                      ) : null}
+                      <div className="p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                              style={{ backgroundColor: badge.bg, color: badge.fg }}
+                            >
+                              <BadgeIcon className="w-3 h-3" />
+                              {badge.label}
+                            </span>
+                            <span className="rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-indigo)]">
+                              From {remote.peerName || originHost}
+                            </span>
+                            {remote.signatureVerified ? (
+                              <span
+                                title="Ed25519 signature verified"
+                                className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-emerald-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-emerald)]"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                Verified
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                            {remote.category}
+                          </span>
+                        </div>
+
+                        <h3 className="text-base font-bold text-[var(--text-primary)] line-clamp-1">
+                          {remote.name}
+                        </h3>
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                          {remote.description}
+                        </p>
+                        {remote.desiredSummary ? (
+                          <p className="text-[11px] rounded-lg px-2.5 py-1.5 bg-[var(--bg-subtle)] text-[var(--text-secondary)] line-clamp-1">
+                            <strong className="text-[var(--text-primary)]">Takes in return:</strong>{' '}
+                            {remote.desiredSummary}
+                          </p>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                          {remote.displayArea ? (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3 h-3" />
+                              {remote.displayArea}
+                            </span>
+                          ) : null}
+                          <span>· {remote.condition.replace('_', ' ')}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {remote.ownerHandle}
+                        </span>
+                        <TrustBadge
+                          tradesCompleted={remote.ownerTradesCompleted}
+                          ratingAvg={remote.ownerRatingAvg}
+                          compact
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {experimentsMode && onMessageRemoteItem ? (
+                          <button
+                            type="button"
+                            data-testid="federated-message-button"
+                            onClick={() => onMessageRemoteItem(remote)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            <MessageCircle className="w-3 h-3" aria-hidden="true" />
+                            <span>Message</span>
+                          </button>
+                        ) : null}
+                        <a
+                          href={remote.canonicalUri}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Open on ${originHost}`}
+                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>View listing</span>
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : null}
     </section>

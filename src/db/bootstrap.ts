@@ -391,6 +391,26 @@ const BOOTSTRAP_STATEMENTS: string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "collab_votes_entry_user_uniq" ON "collab_votes" ("entry_id", "user_id");`,
 
+  `CREATE TABLE IF NOT EXISTS "node_settings" (
+    "key" text PRIMARY KEY NOT NULL,
+    "value_json" jsonb NOT NULL,
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS "collab_role_claims" (
+    "id" text PRIMARY KEY NOT NULL,
+    "role_key" text NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "focus_area" text NOT NULL,
+    "commitment_note" text NOT NULL DEFAULT '',
+    "project_id" text REFERENCES "projects"("id") ON DELETE SET NULL,
+    "status" text NOT NULL DEFAULT 'active',
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "collab_role_claims_role_user_uniq" ON "collab_role_claims" ("role_key", "user_id");`,
+  `CREATE INDEX IF NOT EXISTS "collab_role_claims_role_status_idx" ON "collab_role_claims" ("role_key", "status", "created_at");`,
+
   `CREATE TABLE IF NOT EXISTS "network_peers" (
     "id" text PRIMARY KEY NOT NULL,
     "origin" text NOT NULL UNIQUE,
@@ -398,13 +418,157 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "name" text NOT NULL,
     "protocol_version" text NOT NULL DEFAULT 'barterverse/0.1',
     "region" text,
+    "profile" text NOT NULL DEFAULT 'full',
+    "public_key" text,
     "status" text NOT NULL DEFAULT 'proposed',
     "capabilities_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
     "last_seen_at" timestamptz,
+    "last_synced_at" timestamptz,
+    "last_sync_error" text,
+    "synced_items_count" integer NOT NULL DEFAULT 0,
     "added_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
     "created_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "profile" text NOT NULL DEFAULT 'full';`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "public_key" text;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "last_synced_at" timestamptz;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "last_sync_error" text;`,
+  `ALTER TABLE "network_peers" ADD COLUMN IF NOT EXISTS "synced_items_count" integer NOT NULL DEFAULT 0;`,
   `CREATE INDEX IF NOT EXISTS "network_peers_status_idx" ON "network_peers" ("status", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "remote_items" (
+    "id" text PRIMARY KEY NOT NULL,
+    "peer_id" text NOT NULL REFERENCES "network_peers"("id") ON DELETE CASCADE,
+    "origin_node" text NOT NULL,
+    "canonical_uri" text NOT NULL UNIQUE,
+    "remote_item_id" text NOT NULL,
+    "intent" text NOT NULL,
+    "item_kind" text NOT NULL DEFAULT 'physical',
+    "flexibility" text NOT NULL DEFAULT 'category',
+    "condition" text NOT NULL DEFAULT 'good',
+    "category" text NOT NULL,
+    "name" text NOT NULL,
+    "description" text NOT NULL,
+    "image_urls" jsonb NOT NULL DEFAULT '[]'::jsonb,
+    "specifications" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "estimated_value_tier" integer NOT NULL DEFAULT 3,
+    "delivery_methods" jsonb NOT NULL DEFAULT '["public_meetup"]'::jsonb,
+    "display_area" text,
+    "desired_categories" jsonb NOT NULL DEFAULT '[]'::jsonb,
+    "desired_summary" text,
+    "owner_handle" text NOT NULL,
+    "owner_rating_avg" double precision NOT NULL DEFAULT 0,
+    "owner_trades_completed" integer NOT NULL DEFAULT 0,
+    "signature_verified" boolean NOT NULL DEFAULT false,
+    "remote_updated_at" timestamptz NOT NULL DEFAULT now(),
+    "synced_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "remote_items_peer_updated_idx" ON "remote_items" ("peer_id", "remote_updated_at");`,
+  `CREATE INDEX IF NOT EXISTS "remote_items_intent_cat_idx" ON "remote_items" ("intent", "category");`,
+
+  `CREATE TABLE IF NOT EXISTS "comms_rooms" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_key" text NOT NULL UNIQUE,
+    "scope" text NOT NULL,
+    "entity_id" text NOT NULL,
+    "title" text NOT NULL,
+    "metadata_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "last_message_at" timestamptz,
+    "last_message_preview" text,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "comms_rooms_scope_entity_idx" ON "comms_rooms" ("scope", "entity_id");`,
+  `CREATE INDEX IF NOT EXISTS "comms_rooms_last_msg_idx" ON "comms_rooms" ("last_message_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "comms_room_members" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "role" text NOT NULL DEFAULT 'member',
+    "last_read_at" timestamptz,
+    "muted" boolean NOT NULL DEFAULT false,
+    "joined_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "comms_room_members_uniq" ON "comms_room_members" ("room_id", "user_id");`,
+  `CREATE INDEX IF NOT EXISTS "comms_room_members_user_idx" ON "comms_room_members" ("user_id", "last_read_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "comms_messages" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "room_key" text NOT NULL,
+    "sender_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "sender_name" text NOT NULL,
+    "sender_kind" text NOT NULL DEFAULT 'user',
+    "body" text NOT NULL,
+    "card_type" text,
+    "metadata_json" jsonb,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "comms_messages_room_key_idx" ON "comms_messages" ("room_key", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "comms_messages_room_id_idx" ON "comms_messages" ("room_id", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "federated_threads" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL UNIQUE REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "peer_origin" text NOT NULL,
+    "peer_node_id" text NOT NULL,
+    "peer_name" text NOT NULL,
+    "remote_thread_id" text NOT NULL,
+    "canonical_item_uri" text,
+    "local_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "remote_user_handle" text NOT NULL,
+    "signature_verified" boolean NOT NULL DEFAULT false,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "federated_threads_peer_thread_uniq" ON "federated_threads" ("peer_origin", "remote_thread_id");`,
+
+  `CREATE TABLE IF NOT EXISTS "project_bridges" (
+    "id" text PRIMARY KEY NOT NULL,
+    "project_id" text NOT NULL REFERENCES "projects"("id") ON DELETE CASCADE,
+    "kind" text NOT NULL,
+    "label" text NOT NULL,
+    "webhook_url" text NOT NULL,
+    "events_json" jsonb NOT NULL DEFAULT '["item_added","missing_hop","message"]'::jsonb,
+    "enabled" boolean NOT NULL DEFAULT true,
+    "created_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "last_delivered_at" timestamptz,
+    "last_error" text,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "project_bridges_project_idx" ON "project_bridges" ("project_id");`,
+  `CREATE TABLE IF NOT EXISTS "notifications" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "kind" text NOT NULL,
+    "title" text NOT NULL,
+    "body" text NOT NULL,
+    "url" text NOT NULL DEFAULT '/',
+    "entity_type" text,
+    "entity_id" text,
+    "actor_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "metadata_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "read_at" timestamptz,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_created_idx" ON "notifications" ("user_id", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_read_idx" ON "notifications" ("user_id", "read_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "push_subscriptions" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "endpoint" text NOT NULL UNIQUE,
+    "p256dh" text NOT NULL,
+    "auth" text NOT NULL,
+    "user_agent" text,
+    "device_label" text,
+    "last_success_at" timestamptz,
+    "last_failure_at" timestamptz,
+    "failure_count" integer NOT NULL DEFAULT 0,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "push_subscriptions_user_idx" ON "push_subscriptions" ("user_id");`,
 ];
 
 export async function bootstrapDatabase(execSql: (stmt: string) => Promise<void>): Promise<void> {
