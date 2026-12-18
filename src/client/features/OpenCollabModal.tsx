@@ -24,9 +24,11 @@ import {
 import {
   COLLAB_ENTRY_STATUSES,
   OPEN_SOURCE_REPO_URL,
+  PRODUCTION_DEPLOY_URL,
   PROTOCOL_FEED_TEMPLATE,
   PROTOCOL_MANIFEST_TEMPLATE,
   PROTOCOL_WORKER_SNIPPET,
+  STAGING_DEPLOY_URL,
   TEST_CASE_OUTCOMES,
   buildOneClickDeployLinks,
   type CollabEntryStatus,
@@ -480,6 +482,9 @@ export function OpenCollabModal({
   const cicd = summary?.cicd;
   const workflowUrl = cicd?.workflowUrl ?? `${OPEN_SOURCE_REPO_URL}/actions/workflows/ci.yml`;
   const pullsUrl = cicd?.pullsUrl ?? `${OPEN_SOURCE_REPO_URL}/pulls`;
+  const stagingUrl = cicd?.stagingUrl ?? STAGING_DEPLOY_URL;
+  const productionUrl = cicd?.productionUrl ?? PRODUCTION_DEPLOY_URL;
+  const isOnStaging = cicd?.environment === 'staging';
   const shortReleaseSha = cicd?.gitSha ? cicd.gitSha.slice(0, 7) : 'local';
   const cicdStages = cicd?.stages ?? [
     { id: 'fast-gate', label: 'Fast Gate + Lab' },
@@ -552,63 +557,119 @@ export function OpenCollabModal({
           })}
         </div>
 
-        {/* Live CI/CD Release & Gate Strip */}
+        {/* Live Staging Sandbox & CI/CD Release Banner */}
         <div
           data-testid="open-lab-cicd-strip"
-          className="mt-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          className="mt-3 rounded-xl border border-[var(--brand-primary)]/35 bg-[var(--brand-soft)]/25 overflow-hidden text-[11px]"
         >
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2 py-0.5 font-mono font-semibold text-[10px] text-[var(--text-secondary)]">
-              {cicd?.environment ?? 'local'}
-            </span>
-            {cicd?.commitUrl ? (
+          <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <FlaskConical
+                className="h-4 w-4 text-[var(--brand-primary)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    Staging Sandbox
+                  </span>
+                  {isOnStaging ? (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                      style={{
+                        background: 'var(--accent-emerald-soft)',
+                        color: 'var(--accent-emerald)',
+                      }}
+                    >
+                      Current
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Test pre-release builds &amp; demo trader accounts on live staging.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <a
-                href={cicd.commitUrl}
+                href={stagingUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono text-[10px] text-[var(--brand-primary)] hover:underline"
-                title={cicd.gitSha ?? undefined}
+                data-testid="open-lab-staging-link"
+                className="bv-btn bv-btn-primary text-xs py-1.5 px-3 shrink-0"
               >
-                sha {shortReleaseSha}
+                <span>Open Staging</span>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               </a>
-            ) : (
-              <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                sha {shortReleaseSha}
-              </span>
-            )}
-            <span
-              data-testid="open-lab-gate-status"
-              className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-              style={
-                gate
-                  ? gate.passed
-                    ? { background: 'var(--accent-emerald-soft)', color: 'var(--accent-emerald)' }
-                    : { background: 'rgba(225, 29, 72, 0.12)', color: 'var(--accent-rose)' }
-                  : { background: 'var(--bg-surface)', color: 'var(--text-secondary)' }
-              }
-            >
-              {gate ? `CI Gate: ${gate.passed ? 'PASS' : 'FAIL'}` : 'CI Gate: Ready'}
-            </span>
+              {isOnStaging ? (
+                <a
+                  href={productionUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+                >
+                  <span>Open Production</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              ) : null}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={workflowUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-[var(--brand-primary)] hover:underline"
-            >
-              <span>CI Workflow</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-            <a
-              href={pullsUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
-            >
-              <span>PRs</span>
-            </a>
+          <div className="border-t border-[var(--border-default)]/70 bg-[var(--bg-subtle)]/60 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2 py-0.5 font-mono font-semibold text-[10px] text-[var(--text-secondary)]">
+                {cicd?.environment ?? 'local'}
+              </span>
+              {cicd?.commitUrl ? (
+                <a
+                  href={cicd.commitUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-[10px] text-[var(--brand-primary)] hover:underline"
+                  title={cicd.gitSha ?? undefined}
+                >
+                  sha {shortReleaseSha}
+                </a>
+              ) : (
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  sha {shortReleaseSha}
+                </span>
+              )}
+              <span
+                data-testid="open-lab-gate-status"
+                className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                style={
+                  gate
+                    ? gate.passed
+                      ? { background: 'var(--accent-emerald-soft)', color: 'var(--accent-emerald)' }
+                      : { background: 'rgba(225, 29, 72, 0.12)', color: 'var(--accent-rose)' }
+                    : { background: 'var(--bg-surface)', color: 'var(--text-secondary)' }
+                }
+              >
+                {gate ? `CI Gate: ${gate.passed ? 'PASS' : 'FAIL'}` : 'CI Gate: Ready'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href={workflowUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[var(--brand-primary)] hover:underline"
+              >
+                <span>CI Workflow</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+              <a
+                href={pullsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+              >
+                <span>PRs</span>
+              </a>
+            </div>
           </div>
         </div>
 
