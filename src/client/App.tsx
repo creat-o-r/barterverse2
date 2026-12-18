@@ -23,6 +23,7 @@ import { clearAiLastError } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
+import { getStoredExperimentsMode, saveExperimentsMode } from './lib/experiments';
 import { getStoredQaMode, saveQaMode } from './lib/qa-mode';
 import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 
@@ -46,6 +47,7 @@ export function App() {
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabTab, setCollabTab] = useState<CollabTab>('design');
   const [qaMode, setQaMode] = useState<boolean>(() => getStoredQaMode());
+  const [experimentsMode, setExperimentsMode] = useState<boolean>(() => getStoredExperimentsMode());
   const [prefillTestCase, setPrefillTestCase] = useState<TestCaseDraft | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -157,6 +159,18 @@ export function App() {
     notify('info', enabled ? 'Optional QA Mode enabled' : 'QA Mode disabled');
   }
 
+  function handleToggleExperiments(enabled: boolean) {
+    saveExperimentsMode(enabled);
+    setExperimentsMode(enabled);
+    notify(
+      'info',
+      enabled ? 'Experiments UI enabled' : 'Switched to Regular UI',
+      enabled
+        ? 'Clearer Offers/Wants, My Listings hub, and Search-to-AI active.'
+        : undefined
+    );
+  }
+
   function handleOpenCollab(tab: CollabTab) {
     setCollabTab(tab);
     setCollabOpen(true);
@@ -211,12 +225,19 @@ export function App() {
         {activeTab === 'discover' ? (
           <DiscoverView
             user={user}
+            experimentsMode={experimentsMode}
             onSelectItem={setSelectedItem}
             onFindMatches={(item) => {
               setMatchesItemId(item.id);
               setActiveTab('matches');
             }}
             onOpenCreateItem={() => openList('single')}
+            onStartQuickList={(promptText) => openList('quick', promptText)}
+            onRefineInQuickList={(item) => {
+              setQuickListRefineItem(item);
+              setListMode('quick');
+              setActiveTab('list');
+            }}
           />
         ) : null}
 
@@ -226,6 +247,7 @@ export function App() {
             onChangeMode={setListMode}
             user={user}
             byoConnection={byoConnection}
+            experimentsMode={experimentsMode}
             initialQuickPrompt={quickPromptReq}
             onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
             initialRefineItem={quickListRefineItem}
@@ -285,6 +307,8 @@ export function App() {
 
       <CollabFooter
         qaMode={qaMode}
+        experimentsMode={experimentsMode}
+        onToggleExperiments={handleToggleExperiments}
         onOpenCollab={handleOpenCollab}
       />
 
@@ -308,6 +332,7 @@ export function App() {
         item={selectedItem}
         onClose={() => setSelectedItem(null)}
         user={user}
+        experimentsMode={experimentsMode}
         onFindMatches={(item) => {
           setMatchesItemId(item.id);
           setActiveTab('matches');
