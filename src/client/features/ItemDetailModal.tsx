@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
   Ban,
@@ -9,10 +9,12 @@ import {
   Copy,
   Flag,
   Globe,
+  Layers,
   Mail,
   MapPin,
   MessageCircle,
   Pencil,
+  Plus,
   Share2,
   Sparkles,
   Trash2,
@@ -28,6 +30,7 @@ import { intentBadge } from './DiscoverView';
 
 interface ItemDetailModalProps {
   item: ItemDTO | null;
+  onSelectItem?: (item: ItemDTO) => void;
   onClose: () => void;
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
@@ -44,6 +47,7 @@ interface ItemDetailModalProps {
 
 export function ItemDetailModal({
   item,
+  onSelectItem,
   onClose,
   user,
   experimentsMode = false,
@@ -57,12 +61,20 @@ export function ItemDetailModal({
   onOpenTrade,
   onNotify,
 }: ItemDetailModalProps) {
+  const qc = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [showShareFallback, setShowShareFallback] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
   const [reportReason, setReportReason] = useState('');
   const [proposeMyItemId, setProposeMyItemId] = useState('');
   const [proposeNotes, setProposeNotes] = useState('');
+  const [isPartialOffer, setIsPartialOffer] = useState(false);
+  const [specifiedScope, setSpecifiedScope] = useState('');
+  const [targetSubListingId, setTargetSubListingId] = useState('');
+  const [showAddSubForm, setShowAddSubForm] = useState(false);
+  const [subName, setSubName] = useState('');
+  const [subDesc, setSubDesc] = useState('');
+  const [savingSub, setSavingSub] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [savingImages, setSavingImages] = useState(false);
@@ -77,9 +89,22 @@ export function ItemDetailModal({
   useEffect(() => {
     setActivePhotoIdx(0);
     setEditing(false);
-  }, [item?.id]);
+    setShowAddSubForm(false);
+    setSubName('');
+    setSubDesc('');
+    setIsPartialOffer(item?.listingScope === 'general');
+    setSpecifiedScope('');
+    setTargetSubListingId('');
+  }, [item?.id, item?.listingScope]);
 
-  const isOwn = Boolean(user && item && user.id === item.ownerId);
+  const detailQuery = useQuery({
+    queryKey: ['item-detail', item?.id],
+    queryFn: () => api.getItem(item!.id),
+    enabled: Boolean(item?.id),
+  });
+
+  const detailItem = detailQuery.data?.item ?? item;
+  const isOwn = Boolean(user && detailItem && user.id === detailItem.ownerId);
 
   const myItemsQuery = useQuery({
     queryKey: ['my-available-items', user?.id],
@@ -89,10 +114,10 @@ export function ItemDetailModal({
         status: 'available',
         limit: 50,
       }),
-    enabled: Boolean(user && item && !isOwn),
+    enabled: Boolean(user && detailItem && !isOwn),
   });
 
-  if (!item) {
+  if (!detailItem) {
     return (
       <ModalDialog open={false} onClose={onClose} title="Item">
         <div />
@@ -100,9 +125,9 @@ export function ItemDetailModal({
     );
   }
 
-  const badge = intentBadge(item.intent);
-  const shareUrl = `${window.location.origin}/items/${encodeURIComponent(item.id)}`;
-  const shareText = `${item.name} on BarterVerse v2 — ${item.intent.replace('_', ' ')}`;
+  const badge = intentBadge(detailItem.intent);
+  const shareUrl = `${window.location.origin}/items/${encodeURIComponent(detailItem.id)}`;
+  const shareText = `${detailItem.name} on BarterVerse v2 — ${detailItem.intent.replace('_', ' ')}`;
 
   async function handleShare() {
     if (navigator.share) {
@@ -131,23 +156,81 @@ export function ItemDetailModal({
     }
   }
 
+  async function handleAddSubListing(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detailItem || subName.trim().length < 2) return;
+    setSavingSub(true);
+    try {
+      const res = await api.createSubListing(detailItem.id, {
+        name: subName.trim(),
+        category: detailItem.category,
+        description: subDesc.trim() || undefined,
+        specifications: {},
+      });
+      setSubName('');
+      setSubDesc('');
+      setShowAddSubForm(false);
+      await qc.invalidateQueries({ queryKey: ['item-detail', detailItem.id] });
+      await qc.invalidateQueries({ queryKey: ['items'] });
+      onNotify('success', 'Sub-listing added', res.item.name);
+    } catch (err) {
+      onNotify('error', 'Failed to add sub-listing', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingSub(false);
+    }
+  }
+
   async function handleProposeDirectTrade() {
-    if (!user || !item) return;
+    if (!user || !detailItem) return;
     const myItems = myItemsQuery.data?.items ?? [];
     const selectedId = proposeMyItemId || myItems[0]?.id;
+    const cleanScope = specifiedScope.trim() || null;
+    const chosenSubId =
+      detailItem.listingScope === 'general' && targetSubListingId ? targetSubListingId : null;
+    const effectivePartial =
+      detailItem.listingScope === 'general' ? !chosenSubId : isPartialOffer;
 
     setBusy(true);
     try {
-      if (item.intent === 'offer_gift') {
+      if (detailItem.intent === 'offer_gift') {
         await api.createTrade({
-          title: `Gift Claim: ${item.name}`,
-          notes: proposeNotes.trim() || `Requesting ${item.name} via Gift It Forward.`,
+          title: chosenSubId
+            ? `Gift Claim (Sub-listing): ${detailItem.name}`
+            : `Gift Claim: ${detailItem.name}`,
+          notes: proposeNotes.trim() || `Requesting ${detailItem.name} via Gift It Forward.`,
+          proposalKind: effectivePartial ? 'partial' : 'full',
           cycleDepth: 2,
           legs: [
             {
-              fromUserId: item.ownerId,
+              fromUserId: detailItem.ownerId,
               toUserId: user.id,
-              itemId: item.id,
+              itemId: detailItem.id,
+              isPartial: effectivePartial,
+              specifiedScope: effectivePartial ? cleanScope : null,
+              subItemId: chosenSubId,
+            },
+          ],
+        });
+      } else if (detailItem.intent === 'want') {
+        if (!selectedId) {
+          onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
+          return;
+        }
+        await api.createTrade({
+          title: effectivePartial
+            ? `Partial Offer for Want: ${detailItem.name}`
+            : `Offer for Want: ${detailItem.name}`,
+          notes: proposeNotes.trim(),
+          proposalKind: effectivePartial || detailItem.listingScope === 'general' ? 'partial' : 'full',
+          cycleDepth: 2,
+          legs: [
+            {
+              fromUserId: user.id,
+              toUserId: detailItem.ownerId,
+              itemId: selectedId,
+              wantItemId: chosenSubId ?? detailItem.id,
+              isPartial: effectivePartial || detailItem.listingScope === 'general',
+              specifiedScope: cleanScope,
             },
           ],
         });
@@ -156,27 +239,38 @@ export function ItemDetailModal({
           onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
           return;
         }
+        const subNameLabel = detailItem.subListings?.find((s) => s.id === chosenSubId)?.name;
         await api.createTrade({
-          title: `Swap: ${item.name}`,
+          title: chosenSubId
+            ? `Swap: ${subNameLabel || detailItem.name}`
+            : effectivePartial
+              ? `Partial Swap: ${detailItem.name}`
+              : `Swap: ${detailItem.name}`,
           notes: proposeNotes.trim(),
+          proposalKind: effectivePartial ? 'partial' : 'full',
           cycleDepth: 2,
           legs: [
             {
               fromUserId: user.id,
-              toUserId: item.ownerId,
+              toUserId: detailItem.ownerId,
               itemId: selectedId,
-              wantItemId: item.id,
+              wantItemId: chosenSubId ?? detailItem.id,
+              isPartial: isPartialOffer && detailItem.listingScope === 'specific',
+              specifiedScope: isPartialOffer && detailItem.listingScope === 'specific' ? cleanScope : null,
             },
             {
-              fromUserId: item.ownerId,
+              fromUserId: detailItem.ownerId,
               toUserId: user.id,
-              itemId: item.id,
+              itemId: detailItem.id,
               wantItemId: selectedId,
+              isPartial: effectivePartial,
+              specifiedScope: effectivePartial ? cleanScope : null,
+              subItemId: chosenSubId,
             },
           ],
         });
       }
-      onNotify('success', 'Trade proposal sent!', `Check Trades & Chat to coordinate with ${item.ownerName}.`);
+      onNotify('success', 'Trade proposal sent!', `Check Trades & Chat to coordinate with ${detailItem.ownerName}.`);
       onProposeTradeSuccess();
       onClose();
     } catch (err) {
@@ -187,11 +281,11 @@ export function ItemDetailModal({
   }
 
   async function handleDelete() {
-    if (!item) return;
+    if (!detailItem) return;
     setBusy(true);
     try {
-      await api.deleteItem(item.id);
-      onNotify('success', 'Listing removed', item.name);
+      await api.deleteItem(detailItem.id);
+      onNotify('success', 'Listing removed', detailItem.name);
       onItemDeleted();
       onClose();
     } catch (err) {
@@ -202,11 +296,11 @@ export function ItemDetailModal({
   }
 
   async function handleBlockOwner() {
-    if (!item) return;
+    if (!detailItem) return;
     setBusy(true);
     try {
-      await api.blockUser(item.ownerId, 'Blocked from item detail');
-      onNotify('info', `Blocked ${item.ownerName}`, 'Their items are now hidden from your matches.');
+      await api.blockUser(detailItem.ownerId, 'Blocked from item detail');
+      onNotify('info', `Blocked ${detailItem.ownerName}`, 'Their items are now hidden from your matches.');
       onItemDeleted();
       onClose();
     } catch (err) {
@@ -218,12 +312,12 @@ export function ItemDetailModal({
 
   async function handleSubmitReport(e: React.FormEvent) {
     e.preventDefault();
-    if (!item || !reportReason.trim()) return;
+    if (!detailItem || !reportReason.trim()) return;
     setBusy(true);
     try {
       await api.createReport({
         targetType: 'item',
-        targetId: item.id,
+        targetId: detailItem.id,
         reason: reportReason.trim(),
         severity: 'medium',
       });
@@ -238,14 +332,15 @@ export function ItemDetailModal({
   }
 
   async function handleOwnerImagesChange(nextUrls: string[]) {
-    if (!item) return;
+    if (!detailItem) return;
     setSavingImages(true);
     try {
-      const res = await api.updateItem(item.id, { imageUrls: nextUrls });
+      const res = await api.updateItem(detailItem.id, { imageUrls: nextUrls });
       setActivePhotoIdx((prev) =>
         nextUrls.length === 0 ? 0 : Math.min(prev, nextUrls.length - 1)
       );
       onItemUpdated?.(res.item);
+      await qc.invalidateQueries({ queryKey: ['item-detail', detailItem.id] });
       onNotify('success', 'Listing photos updated');
     } catch (err) {
       onNotify('error', 'Could not save photos', err instanceof Error ? err.message : undefined);
@@ -255,30 +350,31 @@ export function ItemDetailModal({
   }
 
   function startEditing() {
-    if (!item) return;
-    setEditName(item.name);
-    setEditCategory(item.category);
-    setEditCondition(item.condition);
-    setEditDescription(item.description);
-    setEditDesiredSummary(item.desiredSummary ?? '');
+    if (!detailItem) return;
+    setEditName(detailItem.name);
+    setEditCategory(detailItem.category);
+    setEditCondition(detailItem.condition);
+    setEditDescription(detailItem.description);
+    setEditDesiredSummary(detailItem.desiredSummary ?? '');
     setEditing(true);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
+    if (!detailItem) return;
     setSavingEdit(true);
     try {
-      const res = await api.updateItem(item.id, {
+      const res = await api.updateItem(detailItem.id, {
         name: editName.trim(),
         category: editCategory.trim(),
-        ...(item.itemKind === 'physical' ? { condition: editCondition } : {}),
+        ...(detailItem.itemKind === 'physical' ? { condition: editCondition } : {}),
         description: editDescription.trim(),
-        ...(item.intent === 'offer_trade'
+        ...(detailItem.intent === 'offer_trade'
           ? { desiredSummary: editDesiredSummary.trim() || null }
           : {}),
       });
       onItemUpdated?.(res.item);
+      await qc.invalidateQueries({ queryKey: ['item-detail', detailItem.id] });
       setEditing(false);
       onNotify('success', 'Listing updated', res.item.name);
     } catch (err) {
@@ -289,17 +385,18 @@ export function ItemDetailModal({
   }
 
   const safePhotoIdx =
-    item.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, item.imageUrls.length - 1);
-  const specEntries = Object.entries(item.specifications ?? {});
-  const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== item.id);
+    detailItem.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, detailItem.imageUrls.length - 1);
+  const specEntries = Object.entries(detailItem.specifications ?? {});
+  const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== detailItem.id);
   const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
+  const availableSubListings = (detailItem.subListings ?? []).filter((s) => s.status === 'available');
 
   return (
     <ModalDialog
-      open={Boolean(item)}
+      open={Boolean(detailItem)}
       onClose={onClose}
-      title={item.name}
-      subtitle={`${item.category} · ${item.itemKind}`}
+      title={detailItem.name}
+      subtitle={`${detailItem.category} · ${detailItem.itemKind}${detailItem.listingScope === 'general' ? ' · General Listing' : ''}`}
       size="lg"
       headerActions={
         <button type="button" onClick={handleShare} className="bv-btn bv-btn-secondary text-xs py-1.5">
@@ -343,7 +440,7 @@ export function ItemDetailModal({
                 WhatsApp
               </a>
               <a
-                href={`mailto:?subject=${encodeURIComponent(item.name)}&body=${encodeURIComponent(`${shareText}\n\n${shareUrl}`)}`}
+                href={`mailto:?subject=${encodeURIComponent(detailItem.name)}&body=${encodeURIComponent(`${shareText}\n\n${shareUrl}`)}`}
                 className="bv-btn bv-btn-secondary text-xs py-1.5 no-underline"
               >
                 <Mail className="w-3.5 h-3.5" />
@@ -353,28 +450,28 @@ export function ItemDetailModal({
           </div>
         ) : null}
 
-        {item.imageUrls.length > 0 ? (
+        {detailItem.imageUrls.length > 0 ? (
           <div className="space-y-2" data-testid="item-detail-gallery">
             <div className="relative aspect-[16/10] max-h-80 w-full overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]">
               <img
-                src={item.imageUrls[safePhotoIdx]}
-                alt={`${item.name} photo ${safePhotoIdx + 1}`}
+                src={detailItem.imageUrls[safePhotoIdx]}
+                alt={`${detailItem.name} photo ${safePhotoIdx + 1}`}
                 className="w-full h-full object-contain"
               />
-              {item.imageUrls.length > 1 ? (
+              {detailItem.imageUrls.length > 1 ? (
                 <>
                   <span
                     data-testid="item-detail-photo-counter"
                     className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 text-white px-2.5 py-0.5 text-[11px] font-semibold"
                   >
-                    {safePhotoIdx + 1} / {item.imageUrls.length}
+                    {safePhotoIdx + 1} / {detailItem.imageUrls.length}
                   </span>
                   <button
                     type="button"
                     aria-label="Previous photo"
                     onClick={() =>
                       setActivePhotoIdx(
-                        (safePhotoIdx - 1 + item.imageUrls.length) % item.imageUrls.length
+                        (safePhotoIdx - 1 + detailItem.imageUrls.length) % detailItem.imageUrls.length
                       )
                     }
                     className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/80 p-1.5 border-0 cursor-pointer"
@@ -384,7 +481,7 @@ export function ItemDetailModal({
                   <button
                     type="button"
                     aria-label="Next photo"
-                    onClick={() => setActivePhotoIdx((safePhotoIdx + 1) % item.imageUrls.length)}
+                    onClick={() => setActivePhotoIdx((safePhotoIdx + 1) % detailItem.imageUrls.length)}
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/80 p-1.5 border-0 cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -393,9 +490,9 @@ export function ItemDetailModal({
               ) : null}
             </div>
 
-            {item.imageUrls.length > 1 ? (
+            {detailItem.imageUrls.length > 1 ? (
               <div className="flex flex-wrap gap-2">
-                {item.imageUrls.map((url, idx) => (
+                {detailItem.imageUrls.map((url, idx) => (
                   <button
                     key={`${url}-${idx}`}
                     type="button"
@@ -425,7 +522,7 @@ export function ItemDetailModal({
             <ListingImagePicker
               compact
               label="Manage Photos"
-              images={item.imageUrls}
+              images={detailItem.imageUrls}
               disabled={savingImages}
               onChange={handleOwnerImagesChange}
               onNotify={onNotify}
@@ -441,20 +538,161 @@ export function ItemDetailModal({
           >
             {badge.label}
           </span>
+          {detailItem.listingScope === 'general' ? (
+            <span
+              data-testid="detail-scope-general"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold"
+              style={{
+                backgroundColor: 'var(--accent-indigo-soft)',
+                color: 'var(--accent-indigo)',
+              }}
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>General Listing</span>
+            </span>
+          ) : detailItem.parentItem ? (
+            <button
+              type="button"
+              data-testid="detail-parent-link"
+              onClick={() => onSelectItem?.(detailItem.parentItem!)}
+              className="rounded-full px-2.5 py-1 text-xs font-semibold bg-[var(--accent-indigo-soft)] text-[var(--accent-indigo)] border-0 cursor-pointer hover:opacity-85"
+            >
+              Sub-listing of: {detailItem.parentItem.name}
+            </button>
+          ) : detailItem.parentItemName ? (
+            <span className="rounded-full px-2.5 py-1 text-xs font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+              Sub-listing of: {detailItem.parentItemName}
+            </span>
+          ) : null}
           <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-            Flexibility: {item.flexibility}
+            Flexibility: {detailItem.flexibility}
           </span>
           <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-            Condition: {item.condition.replace('_', ' ')}
+            Condition: {detailItem.condition.replace('_', ' ')}
           </span>
           <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-            Status: {item.status}
+            Status: {detailItem.status}
           </span>
         </div>
 
         <p className="text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-line">
-          {item.description}
+          {detailItem.description}
         </p>
+
+        {/* Specified Sub-Listings section for General Listings */}
+        {detailItem.listingScope === 'general' ? (
+          <div className="bv-card p-3.5 space-y-3" data-testid="detail-sub-listings-section">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Specified Sub-Listings ({detailItem.subListings?.length ?? 0})
+                </h2>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Individual items or portions broken out from this general listing.
+                </p>
+              </div>
+              {isOwn ? (
+                <button
+                  type="button"
+                  data-testid="add-sub-listing-toggle"
+                  onClick={() => setShowAddSubForm((s) => !s)}
+                  className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add Sub-Listing</span>
+                </button>
+              ) : null}
+            </div>
+
+            {isOwn && showAddSubForm ? (
+              <form
+                onSubmit={handleAddSubListing}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-2"
+              >
+                <div>
+                  <label
+                    htmlFor="sub-listing-name"
+                    className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                  >
+                    Sub-Listing Title
+                  </label>
+                  <input
+                    id="sub-listing-name"
+                    required
+                    minLength={2}
+                    maxLength={180}
+                    value={subName}
+                    onChange={(e) => setSubName(e.target.value)}
+                    placeholder="e.g. Godox SL60W LED Video Light"
+                    className="bv-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="sub-listing-desc"
+                    className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                  >
+                    Description (optional)
+                  </label>
+                  <input
+                    id="sub-listing-desc"
+                    value={subDesc}
+                    onChange={(e) => setSubDesc(e.target.value)}
+                    placeholder="Includes Bowens reflector and power cord."
+                    className="bv-input text-xs"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSubForm(false)}
+                    className="bv-btn bv-btn-secondary text-xs py-1"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSub}
+                    data-testid="save-sub-listing-btn"
+                    className="bv-btn bv-btn-primary text-xs py-1"
+                  >
+                    {savingSub ? 'Adding…' : 'Save Sub-Listing'}
+                  </button>
+                </div>
+              </form>
+            ) : null}
+
+            {detailItem.subListings && detailItem.subListings.length > 0 ? (
+              <ul className="space-y-1.5">
+                {detailItem.subListings.map((sub) => (
+                  <li key={sub.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectItem?.(sub)}
+                      className="w-full text-left rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 hover:bg-[var(--bg-subtle)] px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-xs font-bold text-[var(--text-primary)] truncate">
+                          {sub.name}
+                        </span>
+                        <span className="block text-[11px] text-[var(--text-secondary)] truncate">
+                          {sub.description}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-secondary)] shrink-0">
+                        {sub.status}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-[var(--text-muted)]">
+                No specified sub-listings yet — traders can still propose a partial offer directly.
+              </p>
+            )}
+          </div>
+        ) : null}
 
         {specEntries.length > 0 ? (
           <div className="bv-card p-3.5 space-y-2">
@@ -478,7 +716,7 @@ export function ItemDetailModal({
               Logistics
             </h2>
             <p className="text-[var(--text-primary)] inline-flex items-center gap-1.5">
-              {item.itemKind === 'digital' ? (
+              {detailItem.itemKind === 'digital' ? (
                 <>
                   <Globe className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                   <span>Remote / Digital delivery</span>
@@ -486,15 +724,15 @@ export function ItemDetailModal({
               ) : (
                 <>
                   <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                  <span>{item.displayArea || 'Flexible location'}</span>
+                  <span>{detailItem.displayArea || 'Flexible location'}</span>
                 </>
               )}
             </p>
             <p className="text-[var(--text-secondary)]">
-              Methods: {item.deliveryMethods.map((m) => m.replace('_', ' ')).join(', ')}
+              Methods: {detailItem.deliveryMethods.map((m) => m.replace('_', ' ')).join(', ')}
             </p>
-            {item.logisticsNotes ? (
-              <p className="text-[var(--text-muted)]">{item.logisticsNotes}</p>
+            {detailItem.logisticsNotes ? (
+              <p className="text-[var(--text-muted)]">{detailItem.logisticsNotes}</p>
             ) : null}
           </div>
 
@@ -503,10 +741,10 @@ export function ItemDetailModal({
               Trader
             </h2>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[var(--text-primary)]">{item.ownerName}</span>
+              <span className="text-sm font-bold text-[var(--text-primary)]">{detailItem.ownerName}</span>
               <TrustBadge
-                tradesCompleted={item.ownerTradesCompleted}
-                ratingAvg={item.ownerRatingAvg}
+                tradesCompleted={detailItem.ownerTradesCompleted}
+                ratingAvg={detailItem.ownerRatingAvg}
               />
             </div>
             {user && !isOwn ? (
@@ -544,17 +782,17 @@ export function ItemDetailModal({
           </div>
         </div>
 
-        {item.desiredSummary || (item.linkedReturnWants && item.linkedReturnWants.length > 0) ? (
+        {detailItem.desiredSummary || (detailItem.linkedReturnWants && detailItem.linkedReturnWants.length > 0) ? (
           <div className="bv-card p-3.5 space-y-2">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
               Wanted in Return
             </h2>
-            {item.desiredSummary ? (
-              <p className="text-xs text-[var(--text-primary)]">{item.desiredSummary}</p>
+            {detailItem.desiredSummary ? (
+              <p className="text-xs text-[var(--text-primary)]">{detailItem.desiredSummary}</p>
             ) : null}
-            {item.linkedReturnWants && item.linkedReturnWants.length > 0 ? (
+            {detailItem.linkedReturnWants && detailItem.linkedReturnWants.length > 0 ? (
               <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
-                {item.linkedReturnWants.map((w) => (
+                {detailItem.linkedReturnWants.map((w) => (
                   <li key={w.id} className="flex items-center justify-between">
                     <span className="font-semibold text-[var(--text-primary)]">{w.name}</span>
                     <span>{w.category}</span>
@@ -674,7 +912,7 @@ export function ItemDetailModal({
                   className="bv-input text-xs"
                 />
               </div>
-              {item.itemKind === 'physical' ? (
+              {detailItem.itemKind === 'physical' ? (
                 <div>
                   <label
                     htmlFor="detail-edit-condition"
@@ -713,7 +951,7 @@ export function ItemDetailModal({
                   className="bv-textarea text-xs"
                 />
               </div>
-              {item.intent === 'offer_trade' ? (
+              {detailItem.intent === 'offer_trade' ? (
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="detail-edit-desired"
@@ -780,7 +1018,7 @@ export function ItemDetailModal({
                 <button
                   type="button"
                   onClick={() => {
-                    onRefineInQuickList(item);
+                    onRefineInQuickList(detailItem);
                     onClose();
                   }}
                   className="bv-btn bv-btn-secondary text-xs"
@@ -792,7 +1030,7 @@ export function ItemDetailModal({
               <button
                 type="button"
                 onClick={() => {
-                  onFindMatches(item);
+                  onFindMatches(detailItem);
                   onClose();
                 }}
                 className="bv-btn bv-btn-primary text-xs"
@@ -802,12 +1040,88 @@ export function ItemDetailModal({
               </button>
             </div>
           </div>
-        ) : user && item.status === 'available' ? (
+        ) : user && detailItem.status === 'available' ? (
           <div className="bv-card p-4 space-y-3 bg-[var(--bg-subtle)]/40">
-            <h2 className="text-sm font-bold text-[var(--text-primary)]">
-              {item.intent === 'offer_gift' ? 'Request This Gift' : 'Propose Direct Swap'}
-            </h2>
-            {item.intent !== 'offer_gift' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                {detailItem.intent === 'offer_gift'
+                  ? 'Request This Gift'
+                  : detailItem.listingScope === 'general'
+                    ? 'Propose Partial / Sub-Offer'
+                    : detailItem.intent === 'want'
+                      ? 'Offer a Match for This Want'
+                      : 'Propose Direct Swap'}
+              </h2>
+              {detailItem.listingScope === 'general' ? (
+                <span className="text-[11px] font-medium text-[var(--accent-indigo)]">
+                  General listing stays open for other partial offers
+                </span>
+              ) : null}
+            </div>
+
+            {detailItem.listingScope === 'general' && availableSubListings.length > 0 ? (
+              <div>
+                <label
+                  htmlFor="propose-target-sub"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Target Portion / Specified Sub-Listing
+                </label>
+                <select
+                  id="propose-target-sub"
+                  value={targetSubListingId}
+                  onChange={(e) => setTargetSubListingId(e.target.value)}
+                  className="bv-select text-xs"
+                >
+                  <option value="">Partial offer on general listing (specify below)</option>
+                  {availableSubListings.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      Specified sub-listing: {sub.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+
+            {detailItem.listingScope === 'specific' ? (
+              <div className="flex items-center gap-2">
+                <input
+                  id="partial-offer-toggle"
+                  data-testid="partial-offer-toggle"
+                  type="checkbox"
+                  checked={isPartialOffer}
+                  onChange={(e) => setIsPartialOffer(e.target.checked)}
+                />
+                <label
+                  htmlFor="partial-offer-toggle"
+                  className="text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Propose as partial / sub-offer (specify scope without locking full pool)
+                </label>
+              </div>
+            ) : null}
+
+            {(detailItem.listingScope === 'general' && !targetSubListingId) ||
+            (detailItem.listingScope === 'specific' && isPartialOffer) ? (
+              <div>
+                <label
+                  htmlFor="partial-scope-input"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Specific portion or sub-offer scope
+                </label>
+                <input
+                  id="partial-scope-input"
+                  type="text"
+                  value={specifiedScope}
+                  onChange={(e) => setSpecifiedScope(e.target.value)}
+                  placeholder="e.g. Just the C-stand + diffusion cloth, or 2 hours of setup"
+                  className="bv-input text-xs"
+                />
+              </div>
+            ) : null}
+
+            {detailItem.intent !== 'offer_gift' ? (
               <div>
                 <label
                   htmlFor="propose-my-item"
@@ -852,12 +1166,21 @@ export function ItemDetailModal({
             <div className="flex justify-end">
               <button
                 type="button"
-                disabled={busy || (item.intent !== 'offer_gift' && myOfferables.length === 0)}
+                data-testid="send-trade-proposal-btn"
+                disabled={busy || (detailItem.intent !== 'offer_gift' && myOfferables.length === 0)}
                 onClick={handleProposeDirectTrade}
                 className="bv-btn bv-btn-primary text-xs"
               >
                 <ArrowLeftRight className="w-4 h-4" />
-                <span>{busy ? 'Sending…' : item.intent === 'offer_gift' ? 'Claim Gift' : 'Send Trade Proposal'}</span>
+                <span>
+                  {busy
+                    ? 'Sending…'
+                    : detailItem.intent === 'offer_gift'
+                      ? 'Claim Gift'
+                      : detailItem.listingScope === 'general' && !targetSubListingId
+                        ? 'Send Partial Proposal'
+                        : 'Send Trade Proposal'}
+                </span>
               </button>
             </div>
           </div>

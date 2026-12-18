@@ -21,14 +21,17 @@ import type {
   ItemIntent,
   ItemKind,
   ItemStatus,
+  ListingScope,
   LogisticsPreferences,
   MatcherExecutionMode,
   MatchResultCard,
   NotificationDTO,
   NotificationPreferences,
   OutcomeEventType,
+  ProposalKind,
   PushSubscriptionSummaryDTO,
   StrategyWeights,
+  SubListingDraft,
   TradeStatus,
   UserPreferences,
   UserPrivacy,
@@ -102,6 +105,12 @@ export interface ItemDTO {
   ownerRatingAvg: number;
   ownerTradesCompleted: number;
   intent: ItemIntent;
+  listingScope: ListingScope;
+  parentItemId: string | null;
+  parentItemName?: string | null;
+  subListingCount?: number;
+  parentItem?: ItemDTO | null;
+  subListings?: ItemDTO[];
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -141,6 +150,9 @@ export interface ItemsListResponse {
 export interface ItemsFilterParams {
   q?: string;
   intent?: ItemIntent | '';
+  listingScope?: ListingScope | '';
+  parentItemId?: string;
+  topLevelOnly?: boolean;
   category?: string;
   itemKind?: ItemKind | '';
   condition?: ItemCondition | '';
@@ -160,6 +172,8 @@ export interface QuickListDraftItem {
   clientId?: string;
   existingItemId?: string | null;
   intent: ItemIntent;
+  listingScope?: ListingScope;
+  parentItemId?: string | null;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -179,6 +193,7 @@ export interface QuickListDraftItem {
     flexibility?: Flexibility;
     estimatedValueTier?: number;
   }>;
+  subListings?: SubListingDraft[];
 }
 
 export interface QuickListChangeDTO {
@@ -238,8 +253,14 @@ export interface TradeLegDTO {
   itemName?: string;
   itemImageUrl?: string | null;
   itemIntent?: ItemIntent;
+  itemListingScope?: ListingScope;
+  itemParentItemId?: string | null;
   wantItemId: string | null;
   wantItemName?: string | null;
+  isPartial?: boolean;
+  specifiedScope?: string | null;
+  subItemId?: string | null;
+  subItemName?: string | null;
 }
 
 export interface TradeParticipantDTO {
@@ -258,6 +279,7 @@ export interface TradeOfferDTO {
   title: string;
   notes: string;
   status: TradeStatus;
+  proposalKind?: ProposalKind;
   cycleDepth: number;
   expiresAt: string;
   createdAt: string;
@@ -700,6 +722,9 @@ export const api = {
     const qs = buildQuery({
       q: filters.q,
       intent: filters.intent,
+      listingScope: filters.listingScope,
+      parentItemId: filters.parentItemId,
+      topLevelOnly: filters.topLevelOnly ? 'true' : undefined,
       category: filters.category,
       itemKind: filters.itemKind,
       condition: filters.condition,
@@ -720,10 +745,23 @@ export const api = {
     return request<{ item: ItemDTO }>(`/api/items/${encodeURIComponent(id)}`);
   },
   createItem(input: CreateItemInput) {
-    return request<{ item: ItemDTO; createdReturnWants?: ItemDTO[] }>('/api/items', {
+    return request<{
+      item: ItemDTO;
+      createdReturnWants?: ItemDTO[];
+      createdSubListings?: ItemDTO[];
+    }>('/api/items', {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+  createSubListing(parentId: string, payload: SubListingDraft) {
+    return request<{ item: ItemDTO; parentItem: ItemDTO }>(
+      `/api/items/${encodeURIComponent(parentId)}/sub-listings`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
   },
   updateItem(id: string, patch: Partial<CreateItemInput> & { status?: ItemStatus }) {
     return request<{ item: ItemDTO }>(`/api/items/${encodeURIComponent(id)}`, {
@@ -921,6 +959,7 @@ export const api = {
   createTrade(payload: {
     title: string;
     notes?: string;
+    proposalKind?: ProposalKind;
     cycleDepth?: number;
     expiresInHours?: number;
     legs: Array<{
@@ -928,6 +967,9 @@ export const api = {
       toUserId: string;
       itemId: string;
       wantItemId?: string | null;
+      isPartial?: boolean;
+      specifiedScope?: string | null;
+      subItemId?: string | null;
     }>;
   }) {
     return request<{ trade: TradeOfferDTO }>('/api/trades', {

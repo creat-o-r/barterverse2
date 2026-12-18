@@ -9,6 +9,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ListingScope,
 } from '../core/domain/types';
 import { checkStage1Eligibility, type CandidateItemRecord } from '../core/matchers/stage1-2';
 import {
@@ -60,6 +61,8 @@ interface SeedItemDef {
   id: string;
   ownerId: string;
   intent: ItemIntent;
+  listingScope?: ListingScope;
+  parentItemId?: string | null;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -555,6 +558,75 @@ export async function seedDatabase(ports: AppPorts): Promise<{
       desiredSummary: null,
       linkedOfferId: null,
     },
+    {
+      id: 'item_alice_general_studio',
+      ownerId: 'user_alice',
+      intent: 'offer_trade',
+      listingScope: 'general',
+      parentItemId: null,
+      itemKind: 'physical',
+      flexibility: 'any',
+      condition: 'good',
+      category: 'Photography',
+      name: 'Bay Area Photo & Lighting Gear Pool (General)',
+      description: 'Umbrella studio kit available for partial swaps—pick an individual softbox, light stand, reflector, or propose a custom portion.',
+      specifications: { pool: 'studio-lighting' },
+      estimatedValueTier: 4,
+      locationId: 'loc_alice_sf',
+      lat: 37.7599,
+      lng: -122.4148,
+      displayArea: 'Mission District, SF',
+      deliveryMethods: ['public_meetup', 'pickup'],
+      desiredCategories: ['Photography', 'Music'],
+      desiredSummary: 'Open to partial swaps for studio gear or services',
+      linkedOfferId: null,
+    },
+    {
+      id: 'item_alice_sub_softbox',
+      ownerId: 'user_alice',
+      intent: 'offer_trade',
+      listingScope: 'specific',
+      parentItemId: 'item_alice_general_studio',
+      itemKind: 'physical',
+      flexibility: 'category',
+      condition: 'like_new',
+      category: 'Photography',
+      name: 'Aputure Light Dome Mini Softbox',
+      description: 'Compact quick-fold Bowens-mount softbox with diffusion cloth and grid, part of the studio lighting pool.',
+      specifications: { mount: 'Bowens' },
+      estimatedValueTier: 2,
+      locationId: 'loc_alice_sf',
+      lat: 37.7599,
+      lng: -122.4148,
+      displayArea: 'Mission District, SF',
+      deliveryMethods: ['public_meetup', 'pickup'],
+      desiredCategories: ['Photography', 'Music'],
+      desiredSummary: 'Microphone stand or audio cables',
+      linkedOfferId: null,
+    },
+    {
+      id: 'item_ben_general_studio_want',
+      ownerId: 'user_ben',
+      intent: 'want',
+      listingScope: 'general',
+      parentItemId: null,
+      itemKind: 'physical',
+      flexibility: 'any',
+      condition: 'not_applicable',
+      category: 'Photography',
+      name: 'Home Studio Lighting & Video Setup (General Want)',
+      description: 'Building a small studio corner and open to partial offers for softboxes, stands, LED panels, or tripod mounts.',
+      specifications: {},
+      estimatedValueTier: 4,
+      locationId: 'loc_ben_oak',
+      lat: 37.8342,
+      lng: -122.2636,
+      displayArea: 'Temescal, Oakland',
+      deliveryMethods: ['public_meetup', 'pickup'],
+      desiredCategories: [],
+      desiredSummary: null,
+      linkedOfferId: null,
+    },
   ];
 
   const userMetaById = new Map(demoUsers.map((u) => [u.id, u]));
@@ -580,6 +652,8 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         id: it.id,
         ownerId: it.ownerId,
         intent: it.intent,
+        listingScope: it.listingScope ?? 'specific',
+        parentItemId: it.parentItemId ?? null,
         itemKind: it.itemKind,
         flexibility: it.flexibility,
         condition: it.condition,
@@ -685,6 +759,8 @@ export async function seedDatabase(ports: AppPorts): Promise<{
       ownerPreferences: DEFAULT_USER_PREFERENCES,
       ownerLogistics: DEFAULT_LOGISTICS_PREFERENCES,
       intent: it.intent,
+      listingScope: it.listingScope ?? 'specific',
+      parentItemId: it.parentItemId ?? null,
       itemKind: it.itemKind,
       flexibility: it.flexibility,
       condition: it.condition,

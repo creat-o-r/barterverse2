@@ -677,6 +677,7 @@ export function App() {
 
       <ItemDetailModal
         item={selectedItem}
+        onSelectItem={setSelectedItem}
         onClose={() => setSelectedItem(null)}
         user={user}
         experimentsMode={experimentsMode}

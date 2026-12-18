@@ -10,6 +10,8 @@ function candidateToFixtureSpec(rec: CandidateItemRecord): GoldenFixtureItemSpec
     id: rec.id,
     ownerId: rec.ownerId,
     intent: rec.intent,
+    listingScope: rec.listingScope,
+    parentItemId: rec.parentItemId,
     itemKind: rec.itemKind,
     flexibility: rec.flexibility,
     condition: rec.condition,

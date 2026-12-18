@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { Loader2, LocateFixed, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Layers, Loader2, LocateFixed, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -12,7 +13,9 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ListingScope,
   type ReturnWantDraft,
+  type SubListingDraft,
 } from '../../core/domain/types';
 import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
@@ -82,6 +85,9 @@ export function CreateItemForm({
   const defaultSavedLocation =
     user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');
+  const [listingScope, setListingScope] = useState<ListingScope>('specific');
+  const [parentItemId, setParentItemId] = useState('');
+  const [subListings, setSubListings] = useState<SubListingDraft[]>([]);
   const [itemKind, setItemKind] = useState<ItemKind>('physical');
   const [flexibility, setFlexibility] = useState<Flexibility>('category');
   const [condition, setCondition] = useState<ItemCondition>('good');
@@ -111,6 +117,19 @@ export function CreateItemForm({
 
   const [submitting, setSubmitting] = useState(false);
   const [autoFilling, setAutoFilling] = useState(false);
+
+  const myGeneralQuery = useQuery({
+    queryKey: ['my-general-listings', user?.id],
+    queryFn: () =>
+      api.listItems({
+        ownerId: user?.id,
+        listingScope: 'general',
+        status: 'available',
+        limit: 50,
+      }),
+    enabled: Boolean(user?.id && listingScope === 'specific'),
+  });
+  const matchingParents = (myGeneralQuery.data?.items ?? []).filter((g) => g.intent === intent);
 
   async function handleAutoFillFromPhoto() {
     if (imageUrls.length === 0 || autoFilling) return;
@@ -198,8 +217,22 @@ export function CreateItemForm({
           ? returnWants.filter((w) => w.name.trim().length >= 2)
           : [];
 
+      const validSubListings =
+        listingScope === 'general'
+          ? subListings
+              .filter((s) => s.name.trim().length >= 2)
+              .map((s) => ({
+                ...s,
+                name: s.name.trim(),
+                category: (s.category || category).trim(),
+                description: s.description?.trim() || undefined,
+              }))
+          : [];
+
       const payload: CreateItemInput = {
         intent,
+        listingScope,
+        parentItemId: listingScope === 'specific' && parentItemId ? parentItemId : null,
         itemKind,
         flexibility,
         condition: itemKind === 'physical' ? condition : 'not_applicable',
@@ -220,20 +253,26 @@ export function CreateItemForm({
         desiredCategories: intent === 'offer_trade' ? desiredCategories : [],
         desiredSummary: intent === 'offer_trade' ? desiredSummary.trim() || null : null,
         returnWants: validReturnWants,
+        subListings: validSubListings,
         projectId: null,
       };
 
       const created = await api.createItem(payload);
       const rwCount = created.createdReturnWants?.length ?? validReturnWants.length;
-      onNotify(
-        'success',
-        'Listing published!',
-        rwCount > 0 ? `${created.item.name} + ${rwCount} linked return-want(s)` : created.item.name
-      );
+      const subCount = created.createdSubListings?.length ?? validSubListings.length;
+      const detailParts = [
+        created.item.name,
+        subCount > 0 ? `+ ${subCount} sub-listing(s)` : '',
+        rwCount > 0 ? `+ ${rwCount} return-want(s)` : '',
+      ].filter(Boolean);
+      onNotify('success', 'Listing published!', detailParts.join(' '));
       setName('');
       setDescription('');
       setDesiredSummary('');
       setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category' }]);
+      setSubListings([]);
+      setParentItemId('');
+      setListingScope('specific');
       setImageUrls([]);
       setSpecs([]);
       onCreated();
@@ -637,7 +676,10 @@ export function CreateItemForm({
                 <button
                   key={val}
                   type="button"
-                  onClick={() => setIntent(val)}
+                  onClick={() => {
+                    setIntent(val);
+                    setParentItemId('');
+                  }}
                   className={`bv-btn text-xs py-2.5 ${
                     intent === val
                       ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
@@ -650,6 +692,146 @@ export function CreateItemForm({
             })}
           </div>
         </div>
+
+        {/* Listing Scope Selector (Specific vs General) */}
+        <fieldset className="space-y-2 border-0 p-0 m-0">
+          <legend className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+            Listing Scope
+          </legend>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="scope-specific"
+              aria-pressed={listingScope === 'specific'}
+              onClick={() => setListingScope('specific')}
+              className={`bv-btn text-xs py-2 ${
+                listingScope === 'specific'
+                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              Specific Listing
+            </button>
+            <button
+              type="button"
+              data-testid="scope-general"
+              aria-pressed={listingScope === 'general'}
+              onClick={() => {
+                setListingScope('general');
+                setParentItemId('');
+                if (flexibility === 'strict') setFlexibility('any');
+              }}
+              className={`bv-btn text-xs py-2 ${
+                listingScope === 'general'
+                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>General Listing</span>
+            </button>
+          </div>
+          {listingScope === 'general' ? (
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              General listings stay open across multiple partial offers and can contain specified sub-listings.
+            </p>
+          ) : matchingParents.length > 0 ? (
+            <div>
+              <label
+                htmlFor="parent-listing-select"
+                className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+              >
+                Attach as sub-listing of (optional)
+              </label>
+              <select
+                id="parent-listing-select"
+                data-testid="parent-listing-select"
+                value={parentItemId}
+                onChange={(e) => setParentItemId(e.target.value)}
+                className="bv-select text-xs"
+              >
+                <option value="">Standalone specific listing</option>
+                {matchingParents.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.category})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </fieldset>
+
+        {listingScope === 'general' ? (
+          <div
+            className="rounded-xl p-4 border space-y-3"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-strong)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                  Specified Sub-Listings (optional)
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Break out specific items or services under this general listing so people can claim or match them individually.
+                </p>
+              </div>
+              {subListings.length < 10 ? (
+                <button
+                  type="button"
+                  data-testid="add-inline-sub-listing"
+                  onClick={() =>
+                    setSubListings((p) => [
+                      ...p,
+                      { name: '', category, description: '', specifications: {} },
+                    ])
+                  }
+                  className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add Sub-Listing</span>
+                </button>
+              ) : null}
+            </div>
+            {subListings.map((sub, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <input
+                  type="text"
+                  data-testid={`inline-sub-listing-name-${idx}`}
+                  placeholder="Sub-listing title (e.g. Aputure Light Dome)"
+                  value={sub.name}
+                  onChange={(e) =>
+                    setSubListings((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                    )
+                  }
+                  className="bv-input sm:col-span-5 text-xs"
+                />
+                <input
+                  type="text"
+                  data-testid={`inline-sub-listing-desc-${idx}`}
+                  placeholder="Short detail (optional)"
+                  value={sub.description ?? ''}
+                  onChange={(e) =>
+                    setSubListings((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
+                    )
+                  }
+                  className="bv-input sm:col-span-5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSubListings((p) => p.filter((_, i) => i !== idx))}
+                  className="bv-btn bv-btn-ghost sm:col-span-2 text-xs py-1"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
 
         {/* Basic Info */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
