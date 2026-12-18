@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   fast-gate:
-    name: Fast Gate (Typecheck, Vitest, Open Lab Gate, Build)
+    name: Fast Gate (Typecheck, Vitest, Build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
           retention-days: 7
 
   postgres-e2e:
-    name: Postgres 17 + Server Adapter + Open Lab Smoke + Playwright E2E
+    name: Postgres 17 + Server Adapter + Playwright E2E
     needs: fast-gate
     runs-on: ubuntu-latest
     services:
