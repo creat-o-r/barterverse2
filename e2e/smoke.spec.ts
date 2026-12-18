@@ -218,6 +218,11 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Open Lab & Network' })).toBeVisible();
     await expect(dialog.getByTestId('open-lab-cicd-strip')).toBeVisible();
+    await expect(dialog.getByTestId('open-lab-staging-link')).toBeVisible();
+    await expect(dialog.getByTestId('open-lab-staging-link')).toHaveAttribute(
+      'href',
+      'https://barterverse2-staging.tlayenplatform.workers.dev'
+    );
     await expect(dialog.getByRole('link', { name: /CI Workflow/i })).toBeVisible();
 
     const uniqueProposal = `Minimalist E2E RFC ${Date.now()}`;
