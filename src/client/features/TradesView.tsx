@@ -20,6 +20,8 @@ import { api, type TradeOfferDTO, type UserProfileDTO } from '../lib/api';
 
 interface TradesViewProps {
   user: UserProfileDTO | null;
+  initialTradeId?: string | null;
+  onConsumeInitialTradeId?: () => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -99,7 +101,13 @@ function getTradeBadge(
   };
 }
 
-export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
+export function TradesView({
+  user,
+  initialTradeId,
+  onConsumeInitialTradeId,
+  onRequireAuth,
+  onNotify,
+}: TradesViewProps) {
   const qc = useQueryClient();
   const [selectedTradeId, setSelectedTradeId] = useState<string>('');
   const [filterChoice, setFilterChoice] = useState<TradeFilter | null>(null);
@@ -129,6 +137,19 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
   });
 
   const trades = tradesQuery.data?.trades ?? [];
+
+  useEffect(() => {
+    if (!initialTradeId || trades.length === 0) return;
+    const match = trades.find((t) => t.id === initialTradeId);
+    if (match) {
+      setSelectedTradeId(match.id);
+      if (!isActiveStatus(match.status)) {
+        setFilterChoice('all');
+      }
+      onConsumeInitialTradeId?.();
+    }
+  }, [initialTradeId, trades, onConsumeInitialTradeId]);
+
   const activeTrades = trades.filter((t) => isActiveStatus(t.status));
   const pastTrades = trades.filter((t) => !isActiveStatus(t.status));
 

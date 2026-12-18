@@ -1,5 +1,5 @@
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
@@ -14,9 +14,11 @@ import {
   matchOutcomes,
   moderationReports,
   networkPeers,
+  notifications,
   projectItems,
   projectMembers,
   projects,
+  pushSubscriptions,
   ratings,
   remoteItems,
   tradeLegs,
@@ -48,6 +50,7 @@ import {
 import {
   createItemSchema,
   DEFAULT_LOGISTICS_PREFERENCES,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_USER_PREFERENCES,
   DELIVERY_METHODS,
   DISMISS_REASONS,
@@ -84,6 +87,14 @@ import {
   rerankItemMatches,
 } from './matchers/registry';
 import { escapeHtml, injectItemOgTags } from './og';
+import {
+  createAndDispatchNotification,
+  getUnreadNotificationCount,
+  isPushConfigured,
+  listUserNotifications,
+  safeNotifyUsers,
+} from './notifications/service';
+import { validatePushEndpoint } from './notifications/web-push';
 import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
@@ -336,7 +347,14 @@ export function createApp(ports: AppPorts) {
       ratingAvg: u.ratingAvg,
       ratingsCount: u.ratingsCount,
       tradesCompleted: u.tradesCompleted,
-      preferences: { ...DEFAULT_USER_PREFERENCES, ...(u.preferences ?? {}) },
+      preferences: {
+        ...DEFAULT_USER_PREFERENCES,
+        ...(u.preferences ?? {}),
+        notifications: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          ...(u.preferences?.notifications ?? {}),
+        },
+      },
       logisticsPreferences: {
         ...DEFAULT_LOGISTICS_PREFERENCES,
         ...(u.logisticsPreferences ?? {}),
@@ -659,6 +677,15 @@ export function createApp(ports: AppPorts) {
         openToChainDelivery: z.boolean().optional(),
         minMatchScore: z.number().min(0).max(1).optional(),
         autoInferPreferences: z.boolean().optional(),
+        notifications: z
+          .object({
+            pushEnabled: z.boolean().optional(),
+            tradeOffers: z.boolean().optional(),
+            tradeMessages: z.boolean().optional(),
+            tradeRatings: z.boolean().optional(),
+            matchAlerts: z.boolean().optional(),
+          })
+          .optional(),
       })
       .optional(),
     logisticsPreferences: z
@@ -870,6 +897,20 @@ export function createApp(ports: AppPorts) {
     resolutionNotes: z.string().max(2000).optional().default(''),
   });
 
+  const pushSubscriptionSchema = z.object({
+    endpoint: z.string().min(1).max(2048),
+    keys: z.object({
+      p256dh: z.string().min(1).max(512),
+      auth: z.string().min(1).max(256),
+    }),
+    deviceLabel: z.string().max(120).optional().nullable(),
+  });
+
+  const deletePushSubscriptionSchema = z.object({
+    id: z.string().optional(),
+    endpoint: z.string().optional(),
+  });
+
   const app = root
     // Health
     .get('/api/health', async (c) => {
@@ -898,6 +939,7 @@ export function createApp(ports: AppPorts) {
         ),
         demoLoginEnabled: envName !== 'production',
         emailDeliveryConfigured: Boolean(ports.emailDeliveryConfigured),
+        webPushConfigured: isPushConfigured(ports),
         ts: new Date().toISOString(),
       });
     })
@@ -913,7 +955,16 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
       const nextPrefs = body.preferences
-        ? { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}), ...body.preferences }
+        ? {
+            ...DEFAULT_USER_PREFERENCES,
+            ...(me.preferences ?? {}),
+            ...body.preferences,
+            notifications: {
+              ...DEFAULT_NOTIFICATION_PREFERENCES,
+              ...(me.preferences?.notifications ?? {}),
+              ...(body.preferences.notifications ?? {}),
+            },
+          }
         : me.preferences;
       const nextLogistics = body.logisticsPreferences
         ? {
@@ -2513,6 +2564,25 @@ export function createApp(ports: AppPorts) {
         senderKind: 'user',
         body: body.trim(),
       });
+      const otherParticipants = await db
+        .select({ userId: tradeParticipants.userId })
+        .from(tradeParticipants)
+        .where(and(eq(tradeParticipants.tradeOfferId, id), ne(tradeParticipants.userId, me.id)));
+      const trimmedPreview = body.trim().slice(0, 140);
+      await safeNotifyUsers(
+        ports,
+        otherParticipants.map((p) => p.userId),
+        {
+          kind: 'trade_message',
+          title: `New message from ${me.name}`,
+          body: trimmedPreview,
+          url: `/?tab=trades&tradeId=${encodeURIComponent(id)}`,
+          entityType: 'trade_offer',
+          entityId: id,
+          actorUserId: me.id,
+          tag: `chat-${id}`,
+        }
+      );
       return c.json({ message }, 201);
     })
     .post('/api/trades/:id/negotiate', zValidator('json', negotiateSchema), async (c) => {
@@ -4189,6 +4259,180 @@ export function createApp(ports: AppPorts) {
         baseUrl
       );
       return c.html(html);
+    })
+
+    // PWA Notifications & Web Push
+    .get('/api/notifications/config', (c) => {
+      return c.json({
+        pushSupportedOnServer: isPushConfigured(ports),
+        vapidPublicKey: isPushConfigured(ports) ? ports.vapidPublicKey!.trim() : null,
+      });
+    })
+    .get('/api/notifications', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const data = await listUserNotifications(ports, me.id, 50);
+      return c.json(data);
+    })
+    .post('/api/notifications/read-all', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(and(eq(notifications.userId, me.id), isNull(notifications.readAt)));
+      return c.json({ ok: true, unreadCount: 0 });
+    })
+    .post('/api/notifications/:id/read', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(
+          and(
+            eq(notifications.id, id),
+            eq(notifications.userId, me.id),
+            isNull(notifications.readAt)
+          )
+        );
+      const unreadCount = await getUnreadNotificationCount(ports, me.id);
+      return c.json({ ok: true, unreadCount });
+    })
+    .get('/api/notifications/subscriptions', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rows = await db
+        .select()
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.userId, me.id))
+        .orderBy(desc(pushSubscriptions.createdAt));
+      return c.json({
+        subscriptions: rows.map((r) => ({
+          id: r.id,
+          endpoint: r.endpoint,
+          deviceLabel: r.deviceLabel ?? null,
+          createdAt: toIsoString(r.createdAt)!,
+          lastSuccessAt: toIsoString(r.lastSuccessAt),
+          failureCount: r.failureCount,
+        })),
+      });
+    })
+    .post('/api/notifications/subscriptions', zValidator('json', pushSubscriptionSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const allowLocal = Boolean(ports.isDev || ports.environment === 'test');
+      const endpointCheck = validatePushEndpoint(body.endpoint, allowLocal);
+      if (!endpointCheck.ok) {
+        return c.json({ error: endpointCheck.error }, 400);
+      }
+
+      const now = new Date();
+      const userAgent = c.req.header('User-Agent')?.slice(0, 300) ?? null;
+      const deviceLabel = body.deviceLabel?.trim() || null;
+
+      const [existing] = await db
+        .select({ id: pushSubscriptions.id })
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, body.endpoint))
+        .limit(1);
+
+      let saved: typeof pushSubscriptions.$inferSelect;
+      if (existing) {
+        const [updated] = await db
+          .update(pushSubscriptions)
+          .set({
+            userId: me.id,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            ...(deviceLabel ? { deviceLabel } : {}),
+            failureCount: 0,
+            updatedAt: now,
+          })
+          .where(eq(pushSubscriptions.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(pushSubscriptions)
+          .values({
+            userId: me.id,
+            endpoint: body.endpoint,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            deviceLabel,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        saved = inserted;
+      }
+
+      return c.json(
+        {
+          subscription: {
+            id: saved.id,
+            endpoint: saved.endpoint,
+            deviceLabel: saved.deviceLabel ?? null,
+            createdAt: toIsoString(saved.createdAt)!,
+            lastSuccessAt: toIsoString(saved.lastSuccessAt),
+            failureCount: saved.failureCount,
+          },
+        },
+        201
+      );
+    })
+    .delete(
+      '/api/notifications/subscriptions',
+      zValidator('json', deletePushSubscriptionSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const body = c.req.valid('json');
+        if (body.id) {
+          await db
+            .delete(pushSubscriptions)
+            .where(and(eq(pushSubscriptions.id, body.id), eq(pushSubscriptions.userId, me.id)));
+        } else if (body.endpoint) {
+          await db
+            .delete(pushSubscriptions)
+            .where(
+              and(eq(pushSubscriptions.endpoint, body.endpoint), eq(pushSubscriptions.userId, me.id))
+            );
+        } else {
+          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, me.id));
+        }
+        return c.json({ ok: true });
+      }
+    )
+    .post('/api/notifications/test', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const result = await createAndDispatchNotification(ports, me.id, {
+        kind: 'system',
+        title: 'Test alert from BarterVerse',
+        body: 'Mobile PWA notifications and trade alerts are working on this account.',
+        url: '/?tab=trades',
+        entityType: 'system',
+        entityId: 'test',
+        actorUserId: me.id,
+        tag: `test-${me.id}`,
+        awaitPush: true,
+      });
+      return c.json(
+        {
+          notification: result.notification,
+          pushConfigured: isPushConfigured(ports),
+          pushAttempted: result.pushAttempted,
+          pushDelivered: result.pushDelivered,
+          pushFailed: result.pushFailed,
+        },
+        201
+      );
     });
 
   return { app, auth };

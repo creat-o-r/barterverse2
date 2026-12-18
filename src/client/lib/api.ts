@@ -15,7 +15,10 @@ import type {
   LogisticsPreferences,
   MatcherExecutionMode,
   MatchResultCard,
+  NotificationDTO,
+  NotificationPreferences,
   OutcomeEventType,
+  PushSubscriptionSummaryDTO,
   StrategyWeights,
   TradeStatus,
   UserPreferences,
@@ -551,6 +554,7 @@ export const api = {
       googleOAuthEnabled?: boolean;
       demoLoginEnabled?: boolean;
       emailDeliveryConfigured?: boolean;
+      webPushConfigured?: boolean;
       ts: string;
     }>('/api/health');
     setPlatformAiProvider(res.aiProvider);
@@ -601,7 +605,9 @@ export const api = {
     bio?: string;
     privacy?: UserPrivacy;
     preferredMatcherStrategy?: string;
-    preferences?: Partial<UserPreferences>;
+    preferences?: Partial<Omit<UserPreferences, 'notifications'>> & {
+      notifications?: Partial<NotificationPreferences>;
+    };
     logisticsPreferences?: Partial<LogisticsPreferences>;
   }) {
     return request<{ user: UserProfileDTO }>('/api/me', {
@@ -1218,5 +1224,66 @@ export const api = {
         method: 'DELETE',
       }
     );
+  },
+
+  // PWA Notifications & Web Push
+  getNotificationConfig() {
+    return request<{ pushSupportedOnServer: boolean; vapidPublicKey: string | null }>(
+      '/api/notifications/config'
+    );
+  },
+  listNotifications() {
+    return request<{ notifications: NotificationDTO[]; unreadCount: number }>('/api/notifications');
+  },
+  markNotificationRead(id: string) {
+    return request<{ ok: boolean; unreadCount: number }>(
+      `/api/notifications/${encodeURIComponent(id)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+  markAllNotificationsRead() {
+    return request<{ ok: boolean; unreadCount: number }>('/api/notifications/read-all', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listPushSubscriptions() {
+    return request<{ subscriptions: PushSubscriptionSummaryDTO[] }>(
+      '/api/notifications/subscriptions'
+    );
+  },
+  subscribePush(payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string | null;
+  }) {
+    return request<{ subscription: PushSubscriptionSummaryDTO }>(
+      '/api/notifications/subscriptions',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  unsubscribePush(payload: { id?: string; endpoint?: string }) {
+    return request<{ ok: boolean }>('/api/notifications/subscriptions', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+  sendTestNotification() {
+    return request<{
+      notification: NotificationDTO | null;
+      pushConfigured: boolean;
+      pushAttempted: number;
+      pushDelivered: number;
+      pushFailed: number;
+    }>('/api/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 };
