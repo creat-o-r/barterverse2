@@ -4,12 +4,16 @@ import {
   Bell,
   BellOff,
   BellRing,
+  Brain,
   CheckCircle2,
   Compass,
   Download,
   Loader2,
   LocateFixed,
   MapPin,
+  Monitor,
+  Moon,
+  Palette,
   Plus,
   Search,
   Send,
@@ -17,6 +21,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Star,
+  Sun,
   Trash2,
 } from 'lucide-react';
 import {
@@ -35,6 +40,7 @@ import {
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
 import { api, type UserProfileDTO } from '../lib/api';
+import type { ByoAiConnection } from '../lib/byo-ai/types';
 import {
   findNearestCuratedPlace,
   formatApproxCoords,
@@ -46,8 +52,15 @@ import {
   searchCuratedPlaces,
   type PlaceSuggestion,
 } from '../lib/locations';
+import type { ThemePreference } from '../lib/theme';
 
-export type ProfileSection = 'profile' | 'locations' | 'notifications';
+export type ProfileSection = 'profile' | 'locations' | 'notifications' | 'appearance';
+
+const THEME_OPTIONS: Array<{ id: ThemePreference; label: string; icon: typeof Monitor }> = [
+  { id: 'system', label: 'System', icon: Monitor },
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
+];
 
 interface ProfileModalProps {
   open: boolean;
@@ -56,6 +69,11 @@ interface ProfileModalProps {
   initialSection?: ProfileSection;
   onUserUpdated: () => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+  theme?: ThemePreference;
+  onSetTheme?: (pref: ThemePreference) => void;
+  byoConnection?: ByoAiConnection | null;
+  platformAiProvider?: string | null;
+  onOpenConnectAi?: () => void;
   pushState?: {
     permission: NotificationPermission;
     isDeviceSubscribed: boolean;
@@ -83,6 +101,11 @@ export function ProfileModal({
   initialSection = 'profile',
   onUserUpdated,
   onNotify,
+  theme = 'system',
+  onSetTheme,
+  byoConnection,
+  platformAiProvider,
+  onOpenConnectAi,
   pushState,
   pwaState,
 }: ProfileModalProps) {
@@ -90,6 +113,7 @@ export function ProfileModal({
   const profileSectionRef = useRef<HTMLDivElement>(null);
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const notificationsSectionRef = useRef<HTMLDivElement>(null);
+  const appearanceSectionRef = useRef<HTMLDivElement>(null);
 
   const [name, setName] = useState('');
   const [bio, setBio] = useState('');
@@ -149,7 +173,9 @@ export function ProfileModal({
       const target =
         initialSection === 'locations'
           ? locationsSectionRef.current
-          : notificationsSectionRef.current;
+          : initialSection === 'appearance'
+            ? appearanceSectionRef.current
+            : notificationsSectionRef.current;
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(raf);
@@ -453,7 +479,9 @@ export function ProfileModal({
         ? profileSectionRef.current
         : section === 'locations'
           ? locationsSectionRef.current
-          : notificationsSectionRef.current;
+          : section === 'appearance'
+            ? appearanceSectionRef.current
+            : notificationsSectionRef.current;
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -461,7 +489,7 @@ export function ProfileModal({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="Trader Profile & Matching Preferences"
+      title="Trader Profile & Settings"
       subtitle={`${user.email} · role: ${user.role}`}
       size="lg"
     >
@@ -496,6 +524,14 @@ export function ProfileModal({
           >
             <Bell className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
             <span>Alerts &amp; App</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToSection('appearance')}
+            className="bv-btn bv-btn-ghost text-xs py-1 px-2.5"
+          >
+            <Palette className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            <span>Theme &amp; AI</span>
           </button>
         </div>
 
@@ -1198,6 +1234,72 @@ export function ProfileModal({
                 ))}
               </div>
             ) : null}
+          </div>
+        </div>
+
+        {/* Appearance & AI Settings */}
+        <div
+          ref={appearanceSectionRef}
+          data-testid="profile-appearance-ai-section"
+          className="border-t border-[var(--border-default)] pt-4 space-y-3"
+        >
+          <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+            <Palette className="w-4 h-4 text-[var(--brand-primary)]" />
+            Appearance &amp; AI Settings
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-[var(--bg-subtle)] p-3 space-y-2">
+              <span className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                Theme
+              </span>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-default)]">
+                {THEME_OPTIONS.map((opt) => {
+                  const OptIcon = opt.icon;
+                  const selected = theme === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onSetTheme?.(opt.id)}
+                      className={`bv-btn text-xs py-1.5 px-2 ${
+                        selected
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                          : 'bv-btn-ghost'
+                      }`}
+                    >
+                      <OptIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-[var(--bg-subtle)] p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                  AI Provider
+                </span>
+                <span className="block text-xs font-bold text-[var(--text-primary)] truncate mt-0.5">
+                  {byoConnection
+                    ? `BYO-AI: ${byoConnection.label} (${byoConnection.model})`
+                    : `Platform AI (${platformAiProvider || 'Standard'})`}
+                </span>
+              </div>
+              {onOpenConnectAi ? (
+                <button
+                  type="button"
+                  data-testid="profile-configure-ai-button"
+                  onClick={onOpenConnectAi}
+                  className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
+                >
+                  <Brain className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                  <span>Configure AI</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
 

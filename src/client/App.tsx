@@ -552,6 +552,14 @@ export function App() {
         initialSection={profileSection}
         onUserUpdated={refreshUserAndData}
         onNotify={notify}
+        theme={theme}
+        onSetTheme={handleSetTheme}
+        byoConnection={byoConnection}
+        platformAiProvider={healthQuery.data?.aiProvider ?? null}
+        onOpenConnectAi={() => {
+          setProfileOpen(false);
+          setConnectAiOpen(true);
+        }}
         pushState={pushState}
         pwaState={pwa}
       />

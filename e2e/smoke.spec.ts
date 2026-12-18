@@ -787,13 +787,25 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await signInAsDemo(page, 'Alice');
 
-    // Direct 1-click Profile & Preferences shortcut in top nav
-    await page.getByTestId('nav-preferences-button').click();
+    // No separate Preferences icon clutters the top bar — unified in Account / Profile & Settings
+    await expect(page.getByTestId('nav-preferences-button')).toHaveCount(0);
+
+    await page.getByTestId('account-menu-button').click();
+    await page.getByTestId('account-profile-button').click();
     const profileDialog = page.getByRole('dialog');
     await expect(
-      profileDialog.getByRole('heading', { name: /Trader Profile & Matching Preferences/i })
+      profileDialog.getByRole('heading', { name: /Trader Profile & Settings/i })
     ).toBeVisible();
     await expect(profileDialog.getByTestId('profile-section-nav')).toBeVisible();
+
+    // Appearance & AI settings are unified inside the Profile modal
+    const appearanceSection = profileDialog.getByTestId('profile-appearance-ai-section');
+    await expect(appearanceSection).toBeVisible();
+    await appearanceSection.getByRole('button', { name: 'Dark' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await appearanceSection.getByRole('button', { name: 'Light' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(profileDialog.getByTestId('profile-configure-ai-button')).toBeVisible();
 
     // Raw manual lat/lng starts collapsed in a native <details>
     await expect(profileDialog.getByTestId('location-manual-coords')).not.toHaveAttribute('open', '');
