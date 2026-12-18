@@ -20,6 +20,13 @@ export interface QuickListReturnWant {
   estimatedValueTier?: number;
 }
 
+export interface QuickListImageAttachment {
+  url: string;
+  key?: string;
+  name?: string;
+  mimeType?: string;
+}
+
 export interface QuickListDraft {
   clientId: string;
   existingItemId?: string | null;
@@ -84,7 +91,8 @@ Rules:
 5. Populate "specifications" as a flat key-value string map whenever details like brand, model, size, frameSize, mount, capacity, or color appear (for example, {"brand":"Trek","size":"XL"}).
 6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
 7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
-8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).`;
+8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).
+9. When images are attached ("attachedImages" metadata and vision inputs), visually inspect the photos to identify exact item name, brand, model, category, visible condition, specs (such as color, size, or mount), and accessories. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
   type: 'object',
@@ -115,6 +123,10 @@ export const QUICK_LIST_JSON_SCHEMA = {
           specifications: { type: 'object' },
           desiredCategories: { type: 'array', items: { type: 'string' } },
           desiredSummary: { type: 'string' },
+          imageIndices: {
+            type: 'array',
+            items: { type: 'integer', minimum: 0 },
+          },
           returnWants: {
             type: 'array',
             items: {
@@ -141,11 +153,20 @@ export function buildQuickListUserPrompt(input: {
   text: string;
   history?: QuickListChatTurn[];
   currentDrafts?: QuickListDraft[];
+  images?: QuickListImageAttachment[];
   projectName?: string;
   projectVisibility?: 'private' | 'shared';
 }): string {
   return JSON.stringify({
     userMessage: input.text,
+    ...(input.images?.length
+      ? {
+          attachedImages: input.images.map((img, index) => ({
+            index,
+            name: img.name ?? `photo-${index + 1}`,
+          })),
+        }
+      : {}),
     currentDrafts: (input.currentDrafts ?? []).map((draft, index) => ({
       cardNumber: index + 1,
       ...draft,
@@ -1019,6 +1040,175 @@ const PURE_ADDITIVE_RE = /^\s*(?:also\s+add|add\s+another|i\s+also\s+have|plus\b
 const REPLACE_OR_MODIFY_RE =
   /\b(remove|delete|drop|clear|replace|swap out|merge|split|update|change|make|set|rename)\b/i;
 
+const GENERIC_IMAGE_BASENAME_RE =
+  /^(?:img|pxl|dsc|dscn|dscf|mvimg|screenshot|photo|picture|pic|image|camera|upload|file|tiny|cover|test|untitled|blob)(?:[-_\s]?\d+)*$/i;
+
+function extractMeaningfulImageHint(rawName?: string): string | null {
+  if (!rawName) return null;
+  const stem = rawName
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/^(?:img|pxl|mvimg|dsc)[_-]?\d{6,}[_-]?/i, '')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\b\d{10,14}\b/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!stem || stem.length < 2 || GENERIC_IMAGE_BASENAME_RE.test(stem)) {
+    return null;
+  }
+  return stem;
+}
+
+export function attachUploadedImagesToDrafts(
+  drafts: QuickListDraft[],
+  rawItems: Array<Record<string, unknown>> | undefined,
+  attachedImages: QuickListImageAttachment[] | undefined,
+  existingClientIds?: Set<string>
+): QuickListDraft[] {
+  if (!attachedImages?.length || drafts.length === 0) {
+    return drafts;
+  }
+
+  const allUrls = Array.from(
+    new Set(attachedImages.map((img) => img.url).filter((u) => u.length > 0))
+  ).slice(0, 5);
+  if (allUrls.length === 0) {
+    return drafts;
+  }
+
+  const targetIndices = drafts
+    .map((d, idx) => (!existingClientIds || !existingClientIds.has(d.clientId) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const resolvedTargets = targetIndices.length > 0 ? targetIndices : [0];
+
+  const mappedPerTarget = new Map<number, string[]>();
+  let anyExplicitMapping = false;
+
+  for (const idx of resolvedTargets) {
+    const raw = rawItems?.[idx];
+    const indices = Array.isArray(raw?.imageIndices)
+      ? raw.imageIndices.filter(
+          (n): n is number =>
+            typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < attachedImages.length
+        )
+      : [];
+    if (indices.length > 0) {
+      anyExplicitMapping = true;
+      const urls = Array.from(new Set(indices.map((i) => attachedImages[i].url)));
+      mappedPerTarget.set(idx, urls);
+    }
+  }
+
+  return drafts.map((draft, idx) => {
+    if (!resolvedTargets.includes(idx)) {
+      return draft;
+    }
+
+    let extraUrls: string[] = [];
+    const explicit = mappedPerTarget.get(idx);
+    if (explicit) {
+      extraUrls = explicit;
+    } else if (!anyExplicitMapping) {
+      if (resolvedTargets.length === 1) {
+        extraUrls = allUrls;
+      } else if (resolvedTargets.length === attachedImages.length) {
+        const targetPos = resolvedTargets.indexOf(idx);
+        extraUrls = [attachedImages[targetPos].url];
+      } else {
+        const targetPos = resolvedTargets.indexOf(idx);
+        extraUrls = [attachedImages[targetPos % attachedImages.length].url];
+      }
+    }
+
+    if (extraUrls.length === 0) {
+      return draft;
+    }
+    const merged = Array.from(new Set([...(draft.imageUrls ?? []), ...extraUrls])).slice(0, 5);
+    return {
+      ...draft,
+      imageUrls: merged,
+    };
+  });
+}
+
+function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): QuickListDraft[] {
+  if (images.length === 0) return [];
+  const hints = images.map((img) => extractMeaningfulImageHint(img.name));
+  const distinctHints = Array.from(
+    new Set(hints.filter((h): h is string => Boolean(h)).map((h) => h.toLowerCase()))
+  );
+
+  // Split into separate cards when multiple photos clearly name distinct items;
+  // otherwise group angles together onto one card.
+  if (images.length > 1 && distinctHints.length > 1) {
+    return images.slice(0, 6).map((img, idx) => {
+      const hint = hints[idx];
+      if (hint) {
+        const parsed = parseQuickListHeuristic(hint).extractedItems[0];
+        if (parsed) {
+          return {
+            ...parsed,
+            imageUrls: [img.url],
+            description: `${parsed.name} shown in uploaded photo. Confirm condition and what you want to trade for.`,
+          };
+        }
+      }
+      const name = `Photographed Item #${idx + 1}`;
+      return {
+        clientId: generateClientId(),
+        intent: 'offer_trade',
+        itemKind: 'physical',
+        flexibility: 'category',
+        condition: 'good',
+        category: 'General',
+        name,
+        description: 'Item shown in uploaded photo. Add title, condition, and what you would trade for.',
+        imageUrls: [img.url],
+        estimatedValueTier: 3,
+        deliveryMethods: ['public_meetup', 'pickup'],
+        specifications: {},
+        desiredCategories: [],
+        returnWants: [],
+      };
+    });
+  }
+
+  const primaryHint = hints.find((h): h is string => Boolean(h)) ?? null;
+  const imageUrls = Array.from(new Set(images.map((i) => i.url))).slice(0, 5);
+  if (primaryHint) {
+    const parsed = parseQuickListHeuristic(primaryHint).extractedItems[0];
+    if (parsed) {
+      return [
+        {
+          ...parsed,
+          imageUrls,
+          description: `${parsed.name} from uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add condition notes or what you want in return.`,
+        },
+      ];
+    }
+  }
+
+  return [
+    {
+      clientId: generateClientId(),
+      intent: 'offer_trade',
+      itemKind: 'physical',
+      flexibility: 'category',
+      condition: 'good',
+      category: 'General',
+      name: 'Photographed Item',
+      description: `Item shown in uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add the item title, condition, and preferred return items.`,
+      imageUrls,
+      estimatedValueTier: 3,
+      deliveryMethods: ['public_meetup', 'pickup'],
+      specifications: {},
+      desiredCategories: [],
+      returnWants: [],
+    },
+  ];
+}
+
 /**
  * Reconciles AI output against existing Quick-List drafts, preserving client/live IDs
  * and protecting current cards from accidental omission by smaller models.
@@ -1026,7 +1216,8 @@ const REPLACE_OR_MODIFY_RE =
 export function reconcileQuickListResult(
   currentDrafts: QuickListDraft[],
   rawAiResponse: RawQuickListAiResponse | null | undefined,
-  userText: string
+  userText: string,
+  attachedImages?: QuickListImageAttachment[]
 ): QuickListParseResult | null {
   const normalizedCurrent = currentDrafts.map((d) =>
     normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
@@ -1035,10 +1226,17 @@ export function reconcileQuickListResult(
   if (normalizedCurrent.length === 0) {
     const initial = normalizeQuickListResponse(rawAiResponse, userText);
     if (!initial) return null;
+    const rawList = Array.isArray(rawAiResponse?.extractedItems)
+      ? rawAiResponse.extractedItems.filter(
+          (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+        )
+      : undefined;
+    const withImages = attachUploadedImagesToDrafts(initial.extractedItems, rawList, attachedImages);
     return {
       ...initial,
+      extractedItems: withImages,
       mode: 'replace',
-      changes: diffQuickListDrafts([], initial.extractedItems),
+      changes: diffQuickListDrafts([], withImages),
     };
   }
 
@@ -1077,6 +1275,7 @@ export function reconcileQuickListResult(
   };
 
   let finalItems: QuickListDraft[];
+  let anyMatchedExisting = false;
   const action = rawAiResponse.action;
 
   if (action === 'no_change') {
@@ -1105,7 +1304,7 @@ export function reconcileQuickListResult(
       .map((rawItem) => normalizeQuickListDraft(rawItem, userText, matchFallback(rawItem)))
       .slice(0, 10);
 
-    const anyMatchedExisting = normalizedOutput.some(
+    anyMatchedExisting = normalizedOutput.some(
       (item) =>
         byClientId.has(item.clientId) ||
         (item.existingItemId ? byExistingId.has(item.existingItemId) : false)
@@ -1123,7 +1322,15 @@ export function reconcileQuickListResult(
     }
   }
 
-  const changes = diffQuickListDrafts(normalizedCurrent, finalItems);
+  const existingClientIds = new Set(normalizedCurrent.map((d) => d.clientId));
+  const withAttachedImages = attachUploadedImagesToDrafts(
+    finalItems,
+    rawItems,
+    attachedImages,
+    action === 'append' || !anyMatchedExisting ? existingClientIds : undefined
+  );
+
+  const changes = diffQuickListDrafts(normalizedCurrent, withAttachedImages);
   const suggestedProjectName =
     typeof rawAiResponse.suggestedProjectName === 'string' &&
     rawAiResponse.suggestedProjectName.trim()
@@ -1146,7 +1353,7 @@ export function reconcileQuickListResult(
       (changes.length > 0
         ? `Updated Quick-List (${changes.length} change${changes.length > 1 ? 's' : ''}).`
         : 'Checked your Quick-List cards.'),
-    extractedItems: finalItems,
+    extractedItems: withAttachedImages,
     mode: 'replace',
     changes,
     ...(suggestedProjectName ? { suggestedProjectName } : {}),
@@ -1273,18 +1480,55 @@ const EDIT_COMMAND_VERB_RE =
 export function parseOrRefineQuickListHeuristic(
   text: string,
   currentDrafts: QuickListDraft[] = [],
-  opts?: { projectName?: string; projectVisibility?: 'private' | 'shared' }
+  opts?: {
+    projectName?: string;
+    projectVisibility?: 'private' | 'shared';
+    attachedImages?: QuickListImageAttachment[];
+  }
 ): QuickListParseResult {
   const normalizedCurrent = currentDrafts.map((d) =>
     normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
   );
+  const trimmedText = text.trim();
+  const attachedImages = opts?.attachedImages;
 
   if (normalizedCurrent.length === 0) {
+    if (!trimmedText && attachedImages?.length) {
+      const fromImages = buildDraftsFromImagesHeuristic(attachedImages);
+      return {
+        assistantReply:
+          fromImages.length > 1
+            ? `Drafted ${fromImages.length} listings from your photos. Review or tell me what you'd like to trade them for.`
+            : `Drafted "${fromImages[0].name}" from your photo. Confirm its title, condition, or tell me what you want in return.`,
+        extractedItems: fromImages,
+        mode: 'replace',
+        changes: diffQuickListDrafts([], fromImages),
+      };
+    }
+
     const initial = parseQuickListHeuristic(text);
+    const withImages = attachUploadedImagesToDrafts(
+      initial.extractedItems,
+      undefined,
+      attachedImages
+    );
     return {
       ...initial,
+      extractedItems: withImages,
       mode: 'replace',
-      changes: diffQuickListDrafts([], initial.extractedItems),
+      changes: diffQuickListDrafts([], withImages),
+    };
+  }
+
+  if (!trimmedText && attachedImages?.length) {
+    const addedFromImages = buildDraftsFromImagesHeuristic(attachedImages);
+    const nextList = [...normalizedCurrent, ...addedFromImages].slice(0, 10);
+    const changes = diffQuickListDrafts(normalizedCurrent, nextList);
+    return {
+      assistantReply: `Added ${addedFromImages.length} draft card${addedFromImages.length > 1 ? 's' : ''} from your photo${attachedImages.length > 1 ? 's' : ''}.`,
+      extractedItems: nextList,
+      mode: 'replace',
+      changes,
     };
   }
 
@@ -1576,7 +1820,27 @@ export function parseOrRefineQuickListHeuristic(
     anyMatchedRule = true;
   }
 
-  const changes = diffQuickListDrafts(normalizedCurrent, working);
+  const existingClientIds = new Set(normalizedCurrent.map((d) => d.clientId));
+  const targetForImages =
+    working.length === normalizedCurrent.length
+      ? resolveTargetCardIndices(text, working)
+      : undefined;
+  const finalWorking = attachedImages?.length
+    ? attachUploadedImagesToDrafts(
+        working,
+        undefined,
+        attachedImages,
+        targetForImages
+          ? new Set(
+              working
+                .map((d, i) => (targetForImages.includes(i) ? null : d.clientId))
+                .filter((id): id is string => Boolean(id))
+            )
+          : existingClientIds
+      )
+    : working;
+
+  const changes = diffQuickListDrafts(normalizedCurrent, finalWorking);
 
   let assistantReply: string;
   if (changes.length > 0) {
@@ -1602,7 +1866,7 @@ export function parseOrRefineQuickListHeuristic(
 
   return {
     assistantReply: stripForbiddenValueCopy(assistantReply),
-    extractedItems: working,
+    extractedItems: finalWorking,
     mode: 'replace',
     changes,
     ...(suggestedProjectName && suggestedProjectName !== opts?.projectName

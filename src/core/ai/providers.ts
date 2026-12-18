@@ -1,4 +1,4 @@
-import type { PlatformAIPort, StructuredLLMRequest } from '../ports';
+import type { MultimodalImageInput, PlatformAIPort, StructuredLLMRequest } from '../ports';
 import { EMBEDDING_DIM, embedTextDeterministic, normalizeL2 } from './embeddings';
 import {
   adaptFailedRequestBody,
@@ -380,6 +380,7 @@ async function callGeminiText(
     maxOutputTokens?: number;
     overrideModel?: string;
     autoDiscover: boolean;
+    images?: MultimodalImageInput[];
   }
 ): Promise<string | null> {
   const discovered = opts.overrideModel
@@ -401,6 +402,7 @@ async function callGeminiText(
         temperature: 0.2,
         maxOutputTokens: opts.maxOutputTokens ?? 1024,
         tier: opts.tier,
+        images: opts.images,
       });
       const data = await postJsonWithSelfHealing(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -433,12 +435,14 @@ async function callOpenAICompatible(
     extraHeaders?: Record<string, string>;
     overrideModel?: string;
     autoDiscover: boolean;
+    images?: MultimodalImageInput[];
   }
 ): Promise<string | null> {
   const discovered = opts.overrideModel
     ? {}
     : await discoverProviderModels(provider, apiKey, opts.autoDiscover);
   const models = uniqueModels(
+    provider === 'groq' && opts.images?.length ? LATEST_PLATFORM_MODELS.groq.vision : undefined,
     opts.overrideModel,
     opts.tier === 'frontier' ? discovered.frontier : discovered.fast,
     LATEST_PLATFORM_MODELS[provider][opts.tier]
@@ -456,6 +460,7 @@ async function callOpenAICompatible(
         tier: opts.tier,
         isNativeOpenAI: provider === 'openai',
         supportsReasoningEffort: opts.supportsReasoningEffort,
+        images: opts.images,
       });
       const data = await postJsonWithSelfHealing(
         endpoint,
@@ -487,6 +492,7 @@ async function callAnthropic(
     maxOutputTokens?: number;
     overrideModel?: string;
     autoDiscover: boolean;
+    images?: MultimodalImageInput[];
   }
 ): Promise<string | null> {
   const discovered = opts.overrideModel
@@ -507,6 +513,7 @@ async function callAnthropic(
         maxTokens: opts.maxOutputTokens ?? 1280,
         temperature: 0.2,
         tier: opts.tier,
+        images: opts.images,
       });
       const data = (await postJsonWithSelfHealing(
         'https://api.anthropic.com/v1/messages',
@@ -538,23 +545,45 @@ async function callCloudflareLLM(
   cfAi: WorkersAIBinding,
   system: string,
   prompt: string,
-  opts: { tier: 'fast' | 'frontier'; maxOutputTokens?: number; overrideModel?: string }
+  opts: {
+    tier: 'fast' | 'frontier';
+    maxOutputTokens?: number;
+    overrideModel?: string;
+    images?: MultimodalImageInput[];
+  }
 ): Promise<string | null> {
-  const models = uniqueModels(opts.overrideModel, LATEST_PLATFORM_MODELS.cloudflare_ai[opts.tier]);
+  const models = opts.images?.length
+    ? uniqueModels(LATEST_PLATFORM_MODELS.cloudflare_ai.vision, opts.overrideModel)
+    : uniqueModels(opts.overrideModel, LATEST_PLATFORM_MODELS.cloudflare_ai[opts.tier]);
+
+  const userContent = opts.images?.length
+    ? [
+        ...opts.images.map((img) => ({
+          type: 'image_url',
+          image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+        })),
+        { type: 'text', text: prompt },
+      ]
+    : prompt;
+
   for (const model of models) {
     try {
       const out = (await cfAi.run(model, {
         messages: [
           { role: 'system', content: system },
-          { role: 'user', content: prompt },
+          { role: 'user', content: userContent },
         ],
         max_tokens: opts.maxOutputTokens ?? 1024,
       })) as {
-        response?: string;
+        response?: string | Record<string, unknown>;
         choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
       };
-      const direct = out?.response?.trim();
-      if (direct) return direct;
+      if (typeof out?.response === 'string') {
+        const direct = out.response.trim();
+        if (direct) return direct;
+      } else if (out?.response && typeof out.response === 'object') {
+        return JSON.stringify(out.response);
+      }
       const chatText = extractOpenAICompatibleText(out);
       if (chatText) return chatText;
     } catch {
@@ -588,7 +617,12 @@ export function createPlatformAI(env: PlatformAIEnv = {}): PlatformAIPort {
   async function dispatchText(
     system: string,
     prompt: string,
-    opts: { jsonMode: boolean; tier: 'fast' | 'frontier'; maxOutputTokens?: number }
+    opts: {
+      jsonMode: boolean;
+      tier: 'fast' | 'frontier';
+      maxOutputTokens?: number;
+      images?: MultimodalImageInput[];
+    }
   ): Promise<string | null> {
     if (!hasExternal) return null;
 
@@ -689,6 +723,7 @@ export function createPlatformAI(env: PlatformAIEnv = {}): PlatformAIPort {
           maxOutputTokens: opts.maxOutputTokens,
           overrideModel:
             opts.tier === 'frontier' ? env.CF_AI_MODEL_FRONTIER : env.CF_AI_MODEL_FAST,
+          images: opts.images,
         });
       fastOrder.push(fn);
       frontierOrder.push(fn);
@@ -745,6 +780,7 @@ export function createPlatformAI(env: PlatformAIEnv = {}): PlatformAIPort {
         jsonMode: true,
         tier: opts.tier ?? 'fast',
         maxOutputTokens: opts.maxOutputTokens ?? 1024,
+        images: opts.images,
       });
       if (!raw) return null;
       return extractJsonObject<T>(raw);

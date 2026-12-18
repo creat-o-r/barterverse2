@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Brain,
+  Camera,
   Compass,
   FolderKanban,
   LogIn,
@@ -43,6 +44,7 @@ interface NavShellProps {
   onSignOut: () => void;
   onOpenSingleList: () => void;
   onStartQuickList: (prompt?: string) => void;
+  onStartQuickListWithImages: (files: File[], prompt?: string) => void;
   onOpenConnectAi: () => void;
   onOpenProfile: () => void;
   pendingTradesCount: number;
@@ -134,6 +136,7 @@ export function NavShell({
   onSignOut,
   onOpenSingleList,
   onStartQuickList,
+  onStartQuickListWithImages,
   onOpenConnectAi,
   onOpenProfile,
   pendingTradesCount,
@@ -145,6 +148,7 @@ export function NavShell({
   const innerRef = useRef<HTMLDivElement>(null);
   const navListRef = useRef<HTMLUListElement>(null);
   const accountPopoverRef = useRef<HTMLDivElement>(null);
+  const navPhotoInputRef = useRef<HTMLInputElement>(null);
   const lastWidthRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
 
@@ -471,8 +475,34 @@ export function NavShell({
                         placeholder="Quick-list with AI…"
                         aria-label="Quick-list multiple items with AI"
                         data-testid="nav-quick-list-input"
-                        className="w-full min-w-0 sm:w-48 lg:w-64 xl:w-80 bg-transparent px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        className="w-full min-w-0 sm:w-44 lg:w-60 xl:w-76 bg-transparent px-2 sm:px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                       />
+                      <input
+                        ref={navPhotoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        multiple
+                        data-testid="nav-photo-list-input"
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files ?? []);
+                          e.target.value = '';
+                          if (files.length === 0) return;
+                          const text = quickDraft.trim();
+                          setQuickDraft('');
+                          onStartQuickListWithImages(files, text || undefined);
+                        }}
+                        className="sr-only"
+                      />
+                      <button
+                        type="button"
+                        data-testid="nav-photo-list-button"
+                        aria-label="Auto-list from photo"
+                        title="Auto-list from photo"
+                        onClick={() => navPhotoInputRef.current?.click()}
+                        className="inline-flex items-center justify-center px-1.5 py-1.5 text-[var(--text-secondary)] hover:text-[var(--brand-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-primary)] focus-visible:-outline-offset-2"
+                      >
+                        <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      </button>
                       <button
                         type="submit"
                         data-testid="nav-quick-list-submit"

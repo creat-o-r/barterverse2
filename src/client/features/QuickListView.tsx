@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Camera,
   CheckCircle2,
   FolderPlus,
+  ImagePlus,
+  Loader2,
   Plus,
   Send,
   Sparkles,
@@ -43,6 +46,7 @@ import {
 } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
+import { uploadAndPrepareImages, type PreparedListingImage } from '../lib/image-vision';
 
 const CONDITION_LABELS: Record<ItemCondition, string> = {
   new: 'Brand New',
@@ -72,12 +76,20 @@ const REFINE_SUGGESTION_CHIPS = [
   'Remove last card',
 ] as const;
 
+export interface QuickListInitialImages {
+  id: number;
+  files: File[];
+  text?: string;
+}
+
 interface QuickListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
   experimentsMode?: boolean;
   initialPrompt?: { id: number; text: string } | null;
   onConsumeInitialPrompt?: () => void;
+  initialImages?: QuickListInitialImages | null;
+  onConsumeInitialImages?: () => void;
   initialRefineItem?: ItemDTO | null;
   onConsumeInitialRefineItem?: () => void;
   onCommitted: () => void;
@@ -88,6 +100,7 @@ interface QuickListViewProps {
 interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  imageUrls?: string[];
   changes?: QuickListChangeDTO[];
 }
 
@@ -128,6 +141,8 @@ export function QuickListView({
   experimentsMode = false,
   initialPrompt,
   onConsumeInitialPrompt,
+  initialImages,
+  onConsumeInitialImages,
   initialRefineItem,
   onConsumeInitialRefineItem,
   onCommitted,
@@ -140,12 +155,15 @@ export function QuickListView({
     {
       role: 'assistant',
       content:
-        'Describe what you have to offer, gift, or want—then keep chatting to refine titles, condition, delivery methods, specs, or return-wants!',
+        'Describe what you have to offer, gift, or want—or upload photo(s) to auto-list—then keep chatting to refine any detail!',
     },
   ]);
   const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
   const [undoStack, setUndoStack] = useState<QuickListDraftItem[][]>([]);
   const [cardChangeBadges, setCardChangeBadges] = useState<Record<string, 'added' | 'updated'>>({});
+  const [pendingImages, setPendingImages] = useState<PreparedListingImage[]>([]);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [draggingPhotos, setDraggingPhotos] = useState(false);
   const [saveAsProject, setSaveAsProject] = useState(true);
   const [projectName, setProjectName] = useState('');
   const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>('private');
@@ -160,16 +178,22 @@ export function QuickListView({
   messagesRef.current = messages;
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
+  const pendingImagesRef = useRef(pendingImages);
+  pendingImagesRef.current = pendingImages;
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
   const projectNameRef = useRef(projectName);
   projectNameRef.current = projectName;
   const projectVisibilityRef = useRef(projectVisibility);
   projectVisibilityRef.current = projectVisibility;
   const lastConsumedPromptIdRef = useRef<number | null>(null);
+  const lastConsumedImagesIdRef = useRef<number | null>(null);
   const lastLoadedRefineItemIdRef = useRef<string | null>(null);
 
   const formRef = useRef<HTMLFormElement>(null);
   const chatLogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   const myItemsQuery = useQuery({
     queryKey: ['my-quick-list-items', user?.id],
@@ -292,14 +316,32 @@ export function QuickListView({
   );
 
   const runParse = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, explicitImages?: PreparedListingImage[]) => {
       const text = rawText.trim();
-      if (!text) return;
+      const imagesToSend = explicitImages ?? pendingImagesRef.current;
+      if (!text && imagesToSend.length === 0) return;
+
+      const attachments = imagesToSend.map((p) => p.attachment);
+      const imageUrls = attachments.map((a) => a.url);
+      const userDisplayText =
+        text ||
+        `Auto-list from ${attachments.length} uploaded photo${attachments.length > 1 ? 's' : ''}`;
 
       const currentMessages = messagesRef.current.map(({ role, content }) => ({ role, content }));
-      const nextHistory: ChatTurn[] = [...messagesRef.current, { role: 'user', content: text }];
+      const nextHistory: ChatTurn[] = [
+        ...messagesRef.current,
+        {
+          role: 'user',
+          content: userDisplayText,
+          ...(imageUrls.length > 0 ? { imageUrls } : {}),
+        },
+      ];
       messagesRef.current = nextHistory;
       setMessages(nextHistory);
+      if (!explicitImages) {
+        pendingImagesRef.current = [];
+        setPendingImages([]);
+      }
       setParsing(true);
 
       try {
@@ -307,33 +349,45 @@ export function QuickListView({
         const currentCoreDrafts = currentDrafts.map(toCoreDraft);
 
         if (useByoAi && byoConnection) {
+          const visionImages = imagesToSend
+            .map((p) => p.visionImage)
+            .filter((v): v is NonNullable<typeof v> => Boolean(v));
           const rawParsed = await completeByoJson<RawQuickListAiResponse>(byoConnection, {
             system: QUICK_LIST_SYSTEM_PROMPT,
             prompt: buildQuickListUserPrompt({
               text,
               history: nextHistory.map(({ role, content }) => ({ role, content })),
               currentDrafts: currentCoreDrafts,
+              images: attachments,
               projectName: projectNameRef.current.trim() || undefined,
               projectVisibility: projectVisibilityRef.current,
             }),
             jsonSchema: QUICK_LIST_JSON_SCHEMA,
             maxTokens: 1600,
+            ...(visionImages.length > 0 ? { images: visionImages } : {}),
             activity: {
               kind: 'quick_list',
-              label: currentCoreDrafts.length > 0 ? 'Quick-List Refine' : 'Quick-List Extract',
-              detail: text.slice(0, 48),
+              label:
+                attachments.length > 0
+                  ? 'Auto-List from Photo'
+                  : currentCoreDrafts.length > 0
+                    ? 'Quick-List Refine'
+                    : 'Quick-List Extract',
+              detail: (text || `${attachments.length} photo(s)`).slice(0, 48),
             },
           });
           const parsed =
-            reconcileQuickListResult(currentCoreDrafts, rawParsed, text) ??
+            reconcileQuickListResult(currentCoreDrafts, rawParsed, text, attachments) ??
             parseOrRefineQuickListHeuristic(text, currentCoreDrafts, {
               projectName: projectNameRef.current.trim() || undefined,
               projectVisibility: projectVisibilityRef.current,
+              attachedImages: attachments,
             });
           applyParseResult(parsed);
         } else {
           const res = await api.parseQuickList(text, currentMessages, {
             currentDrafts,
+            images: attachments.length > 0 ? attachments : undefined,
             projectName: projectNameRef.current.trim() || undefined,
             projectVisibility: projectVisibilityRef.current,
           });
@@ -348,6 +402,60 @@ export function QuickListView({
     [applyParseResult, byoConnection, onNotify, useByoAi]
   );
 
+  const handlePhotoFiles = useCallback(
+    async (rawFiles: File[], overrideText?: string) => {
+      if (!user) {
+        onRequireAuth();
+        return;
+      }
+      if (rawFiles.length === 0 || uploadingPhotos || parsing) return;
+
+      const slots = Math.max(0, 5 - pendingImagesRef.current.length);
+      if (slots === 0) {
+        onNotify('info', 'Maximum 5 photos can be queued at once');
+        return;
+      }
+
+      setUploadingPhotos(true);
+      try {
+        const prepared = await uploadAndPrepareImages(rawFiles, {
+          includeBase64: Boolean(useByoAi && byoConnection),
+          maxCount: slots,
+        });
+        if (prepared.attachments.length === 0) {
+          onNotify('info', 'Please select PNG, JPG, WebP, or GIF image files');
+          return;
+        }
+        const items: PreparedListingImage[] = prepared.attachments.map((att, idx) => ({
+          attachment: att,
+          visionImage: prepared.visionImages[idx],
+        }));
+
+        const textToUse = overrideText !== undefined ? overrideText : promptRef.current;
+        if ((overrideText !== undefined || !textToUse.trim()) && pendingImagesRef.current.length === 0) {
+          if (overrideText !== undefined) {
+            setPrompt('');
+          }
+          await runParse(textToUse, items);
+        } else {
+          const merged = [...pendingImagesRef.current, ...items].slice(0, 5);
+          pendingImagesRef.current = merged;
+          setPendingImages(merged);
+          onNotify(
+            'info',
+            `Attached ${items.length} photo${items.length > 1 ? 's' : ''}`,
+            'Add a note or press Extract Cards to auto-list.'
+          );
+        }
+      } catch (err) {
+        onNotify('error', 'Photo upload failed', err instanceof Error ? err.message : undefined);
+      } finally {
+        setUploadingPhotos(false);
+      }
+    },
+    [byoConnection, onNotify, onRequireAuth, parsing, runParse, uploadingPhotos, useByoAi, user]
+  );
+
   useEffect(() => {
     const trimmed = initialPrompt?.text.trim();
     if (!initialPrompt || !trimmed) return;
@@ -357,6 +465,15 @@ export function QuickListView({
     onConsumeInitialPrompt?.();
     void runParse(trimmed);
   }, [initialPrompt, onConsumeInitialPrompt, runParse]);
+
+  useEffect(() => {
+    if (!initialImages || initialImages.files.length === 0) return;
+    if (lastConsumedImagesIdRef.current === initialImages.id) return;
+
+    lastConsumedImagesIdRef.current = initialImages.id;
+    onConsumeInitialImages?.();
+    void handlePhotoFiles(initialImages.files, initialImages.text ?? '');
+  }, [handlePhotoFiles, initialImages, onConsumeInitialImages]);
 
   useEffect(() => {
     if (!initialRefineItem) {
@@ -387,7 +504,7 @@ export function QuickListView({
   function handleParse(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text || parsing) return;
+    if ((!text && pendingImages.length === 0) || parsing || uploadingPhotos) return;
     setPrompt('');
     void runParse(text);
   }
@@ -510,8 +627,36 @@ export function QuickListView({
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      {/* Conversational Input */}
-      <div className="lg:col-span-5 bv-card p-4 sm:p-5 flex flex-col justify-between gap-4">
+      {/* Conversational & Photo Input */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!uploadingPhotos && !parsing) setDraggingPhotos(true);
+        }}
+        onDragLeave={() => setDraggingPhotos(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDraggingPhotos(false);
+          const files = Array.from(e.dataTransfer.files ?? []);
+          if (files.length > 0) void handlePhotoFiles(files);
+        }}
+        onPaste={(e) => {
+          const files: File[] = [];
+          for (const item of Array.from(e.clipboardData.items ?? [])) {
+            if (item.kind === 'file' && item.type.startsWith('image/')) {
+              const f = item.getAsFile();
+              if (f) files.push(f);
+            }
+          }
+          if (files.length > 0) {
+            e.preventDefault();
+            void handlePhotoFiles(files);
+          }
+        }}
+        className={`lg:col-span-5 bv-card p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
+          draggingPhotos ? 'ring-2 ring-[var(--brand-primary)] bg-[var(--brand-soft)]/15' : ''
+        }`}
+      >
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -555,6 +700,18 @@ export function QuickListView({
                 }`}
               >
                 <p className="m-0">{m.content}</p>
+                {m.imageUrls && m.imageUrls.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {m.imageUrls.map((url, imgIdx) => (
+                      <img
+                        key={`${url}-${imgIdx}`}
+                        src={url}
+                        alt={`Uploaded item ${imgIdx + 1}`}
+                        className="h-12 w-12 rounded-lg object-cover border border-white/20"
+                      />
+                    ))}
+                  </div>
+                ) : null}
                 {m.role === 'assistant' && m.changes && m.changes.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {m.changes.map((ch, cIdx) => (
@@ -605,6 +762,53 @@ export function QuickListView({
             </div>
           ) : null}
 
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            data-testid="quick-list-photo-input"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              if (files.length > 0) void handlePhotoFiles(files);
+            }}
+            className="sr-only"
+          />
+
+          {pendingImages.length > 0 ? (
+            <div
+              data-testid="quick-list-pending-photos"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-2"
+            >
+              {pendingImages.map((img, i) => (
+                <div
+                  key={`${img.attachment.url}-${i}`}
+                  className="relative rounded-lg overflow-hidden border border-[var(--border-default)] shrink-0"
+                >
+                  <img
+                    src={img.attachment.url}
+                    alt={img.attachment.name || `Queued photo ${i + 1}`}
+                    className="h-12 w-12 object-cover block"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingImages((prev) => prev.filter((_, idx) => idx !== i))
+                    }
+                    aria-label="Remove queued photo"
+                    className="absolute top-0.5 right-0.5 rounded-full bg-[var(--accent-rose)] text-white p-0.5 border-0 cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+              <span className="text-[11px] text-[var(--text-muted)] px-1">
+                Ready for vision extract
+              </span>
+            </div>
+          ) : null}
+
           <label htmlFor="quick-list-chat-input" className="visually-hidden">
             Quick-List chat prompt
           </label>
@@ -618,27 +822,43 @@ export function QuickListView({
             placeholder={
               drafts.length > 0
                 ? 'Refine cards in chat (e.g. "Rename #1 to Keychron Q1 Pro, add shipping, remove #2")…'
-                : "Tell me what you're offering, gifting, or looking for…"
+                : "Describe items, or drop/pick a photo to auto-list…"
             }
             className="bv-textarea text-xs"
           />
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPrompt(
-                  'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
-                );
-                textareaRef.current?.focus();
-              }}
-              className="bv-btn bv-btn-ghost text-xs py-1 px-2"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Fill Example
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="quick-list-photo-button"
+                disabled={uploadingPhotos || parsing}
+                onClick={() => photoInputRef.current?.click()}
+                className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+              >
+                {uploadingPhotos ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                )}
+                <span>{uploadingPhotos ? 'Uploading…' : 'Photo'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrompt(
+                    'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
+                  );
+                  textareaRef.current?.focus();
+                }}
+                className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Fill Example
+              </button>
+            </div>
             <button
               type="submit"
-              disabled={parsing || !prompt.trim()}
+              disabled={parsing || uploadingPhotos || (!prompt.trim() && pendingImages.length === 0)}
               className="bv-btn bv-btn-primary text-xs"
             >
               <Send className="w-3.5 h-3.5" />
@@ -732,9 +952,20 @@ export function QuickListView({
         ) : null}
 
         {drafts.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
-            Send a message on the left to extract editable offer, gift, and want cards—or load an
-            existing listing above to refine it with chat.
+          <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center space-y-3 text-xs text-[var(--text-muted)]">
+            <p>
+              Describe your items on the left, drop a photo anywhere in the composer, or pick a photo
+              below to auto-generate a listing card.
+            </p>
+            <button
+              type="button"
+              disabled={uploadingPhotos || parsing}
+              onClick={() => photoInputRef.current?.click()}
+              className="bv-btn bv-btn-secondary text-xs py-1.5 px-3"
+            >
+              <ImagePlus className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+              <span>Pick Photo to Auto-List</span>
+            </button>
           </div>
         ) : (
           <div className="space-y-3">

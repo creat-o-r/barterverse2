@@ -108,6 +108,19 @@ function createS3ObjectStore(): ObjectStorePort {
       };
     },
 
+    async get(key) {
+      const cleanKey = key.replace(/^\/+/, '');
+      const targetUrl = `${normalizedEndpoint}/${bucket}/${cleanKey}`;
+      const res = await aws.fetch(targetUrl, { method: 'GET' });
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(`S3 read failed (${res.status})`);
+      }
+      const data = new Uint8Array(await res.arrayBuffer());
+      const contentType = res.headers.get('content-type') || 'application/octet-stream';
+      return { data, contentType };
+    },
+
     async delete(key) {
       const cleanKey = key.replace(/^\/+/, '');
       const targetUrl = `${normalizedEndpoint}/${bucket}/${cleanKey}`;

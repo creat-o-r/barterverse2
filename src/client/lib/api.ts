@@ -30,12 +30,15 @@ import type {
   PeerStatus,
   PortableItemEnvelope,
 } from '../../core/network/protocol';
+import type { QuickListImageAttachment } from '../../core/quick-list';
 import {
   formatPlatformProviderName,
   getPlatformAiProvider,
   setPlatformAiProvider,
   trackAiActivity,
 } from './ai-activity';
+
+export type { QuickListImageAttachment };
 
 export interface UserLocationDTO {
   id: string;
@@ -618,16 +621,24 @@ export const api = {
     history?: Array<{ role: 'user' | 'assistant'; content: string }>,
     opts?: {
       currentDrafts?: QuickListDraftItem[];
+      images?: QuickListImageAttachment[];
       projectName?: string;
       projectVisibility?: 'private' | 'shared';
     }
   ) {
     const isRefining = Boolean(opts?.currentDrafts && opts.currentDrafts.length > 0);
+    const hasImages = Boolean(opts?.images && opts.images.length > 0);
     return trackAiActivity(
       {
         kind: 'quick_list',
-        label: isRefining ? 'Quick-List Refine' : 'Quick-List Extract',
-        detail: text.slice(0, 48),
+        label: hasImages
+          ? 'Auto-List from Photo'
+          : isRefining
+            ? 'Quick-List Refine'
+            : 'Quick-List Extract',
+        detail:
+          text.slice(0, 48) ||
+          (hasImages ? `${opts!.images!.length} photo${opts!.images!.length > 1 ? 's' : ''}` : undefined),
         source: 'platform',
         provider: platformProviderLabel(),
       },
@@ -638,6 +649,7 @@ export const api = {
             text,
             history,
             currentDrafts: opts?.currentDrafts,
+            images: opts?.images,
             projectName: opts?.projectName,
             projectVisibility: opts?.projectVisibility,
           }),

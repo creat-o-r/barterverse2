@@ -317,4 +317,74 @@ describe('AI model registry & future-proof adapters', () => {
       expect.any(Object)
     );
   });
+
+  it('builds multimodal image payloads for Gemini, OpenAI-compatible, Anthropic, and Workers AI', async () => {
+    const sampleImg = [{ mimeType: 'image/png', base64: 'QUJDRA==' }];
+
+    const gemBody = buildGeminiGenerateContentBody({
+      model: 'gemini-4-hydrogen',
+      system: 'sys',
+      prompt: 'describe item',
+      images: sampleImg,
+    }) as { contents: Array<{ parts: Array<Record<string, unknown>> }> };
+    expect(gemBody.contents[0].parts).toEqual([
+      { inlineData: { mimeType: 'image/png', data: 'QUJDRA==' } },
+      { text: 'describe item' },
+    ]);
+
+    const openaiBody = buildOpenAICompatibleBody({
+      model: 'gpt-6-luna',
+      system: 'sys',
+      prompt: 'describe item',
+      images: sampleImg,
+    }) as { messages: Array<{ content: unknown }> };
+    expect(openaiBody.messages[1].content).toEqual([
+      { type: 'text', text: 'describe item' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJDRA==' } },
+    ]);
+
+    const claudeBody = buildAnthropicMessagesBody({
+      model: 'claude-sonnet-5-5',
+      system: 'sys',
+      prompt: 'describe item',
+      images: sampleImg,
+    }) as { messages: Array<{ content: unknown }> };
+    expect(claudeBody.messages[0].content).toEqual([
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/png', data: 'QUJDRA==' },
+      },
+      { type: 'text', text: 'describe item' },
+    ]);
+
+    const visionRun = vi.fn().mockResolvedValueOnce({ response: { name: 'Sony Camera' } });
+    const cfVision = createPlatformAI({
+      CF_AI: { run: visionRun },
+      CF_AI_MODEL_FAST: '@cf/qwen/qwen3-30b-a3b-fp8',
+    });
+    const parsed = await cfVision.completeJSON<{ name: string }>({
+      tier: 'fast',
+      system: 'sys',
+      prompt: 'identify',
+      jsonSchema: { type: 'object', properties: { name: { type: 'string' } } },
+      images: sampleImg,
+    });
+    expect(parsed).toEqual({ name: 'Sony Camera' });
+    expect(visionRun).toHaveBeenCalledWith(
+      '@cf/meta/llama-4-scout-17b-16e-instruct',
+      expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({
+            role: 'user',
+            content: expect.arrayContaining([
+              expect.objectContaining({
+                type: 'image_url',
+                image_url: { url: 'data:image/png;base64,QUJDRA==' },
+              }),
+            ]),
+          }),
+        ]),
+      })
+    );
+  });
 });

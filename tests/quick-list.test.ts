@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalTestEnvironment } from '../src/adapters/local';
+import { embedTextDeterministic } from '../src/core/ai/embeddings';
+import type { PlatformAIPort, StructuredLLMRequest } from '../src/core/ports';
 import {
   normalizeQuickListResponse,
   parseQuickListHeuristic,
@@ -324,5 +326,137 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
     };
     expect(hiBody.items.length).toBeGreaterThan(0);
     expect(hiBody.items.every((i) => i.imageUrls.length > 0)).toBe(true);
+  });
+
+  it('auto-lists from uploaded images with empty text (offline fallback) and with vision Platform AI', async () => {
+    const cookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    const form = new FormData();
+    form.append('file', new Blob([tinyPng], { type: 'image/png' }), 'sony-a7-camera.png');
+    const uploadRes = await env.app.fetch(
+      new Request('http://localhost/api/uploads', {
+        method: 'POST',
+        headers: { cookie },
+        body: form,
+      })
+    );
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { url: string; key: string };
+
+    // 1. Offline heuristic auto-list with empty text + image filename hint
+    const offlineParseRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/parse', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          text: '',
+          images: [{ url: uploaded.url, key: uploaded.key, name: 'sony-a7-camera.png', mimeType: 'image/png' }],
+        }),
+      })
+    );
+    expect(offlineParseRes.status).toBe(200);
+    const offlineParsed = (await offlineParseRes.json()) as {
+      extractedItems: Array<{
+        name: string;
+        category: string;
+        imageUrls?: string[];
+        specifications: Record<string, string>;
+      }>;
+    };
+    expect(offlineParsed.extractedItems).toHaveLength(1);
+    expect(offlineParsed.extractedItems[0].category).toBe('Photography');
+    expect(offlineParsed.extractedItems[0].specifications.brand).toBe('Sony');
+    expect(offlineParsed.extractedItems[0].imageUrls).toEqual([uploaded.url]);
+
+    // 2. Vision Platform AI receives decoded base64 image bytes and maps imageIndices -> uploaded URL
+    const capturedRequests: StructuredLLMRequest[] = [];
+    const visionAi: PlatformAIPort = {
+      providerName: 'mock-vision',
+      isAvailable: () => true,
+      async embed(texts) {
+        return texts.map(embedTextDeterministic);
+      },
+      async completeJSON<T>(opts: StructuredLLMRequest) {
+        capturedRequests.push(opts);
+        return {
+          assistantReply: 'Identified a Fuji X-T5 body from your photo.',
+          extractedItems: [
+            {
+              intent: 'offer_trade',
+              itemKind: 'physical',
+              flexibility: 'category',
+              condition: 'like_new',
+              category: 'Photography',
+              name: 'Fujifilm X-T5 Mirrorless Body',
+              description: 'Silver body seen in photo with clean dials and sensor cap.',
+              specifications: { brand: 'Fujifilm', model: 'X-T5' },
+              deliveryMethods: ['public_meetup', 'ship'],
+              imageIndices: [0],
+            },
+          ],
+        } as unknown as T;
+      },
+    };
+
+    const visionEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: true,
+      ai: visionAi,
+    });
+
+    try {
+      const vCookie = await signInAndGetCookie(visionEnv.app, 'alice@barter.local', 'barter1234');
+      const vForm = new FormData();
+      vForm.append('file', new Blob([tinyPng], { type: 'image/png' }), 'IMG_1024.png');
+      const vUploadRes = await visionEnv.app.fetch(
+        new Request('http://localhost/api/uploads', {
+          method: 'POST',
+          headers: { cookie: vCookie },
+          body: vForm,
+        })
+      );
+      expect(vUploadRes.status).toBe(201);
+      const vUploaded = (await vUploadRes.json()) as { url: string; key: string };
+
+      const vParseRes = await visionEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: vCookie },
+          body: JSON.stringify({
+            text: '',
+            images: [{ url: vUploaded.url, key: vUploaded.key, name: 'IMG_1024.png', mimeType: 'image/png' }],
+          }),
+        })
+      );
+      expect(vParseRes.status).toBe(200);
+      const capturedRequest = capturedRequests[0];
+      expect(capturedRequest?.images).toHaveLength(1);
+      expect(capturedRequest?.images?.[0]?.mimeType).toBe('image/png');
+      expect(capturedRequest?.images?.[0]?.base64.length).toBeGreaterThan(10);
+
+      const vParsed = (await vParseRes.json()) as {
+        extractedItems: Array<{ name: string; imageUrls?: string[]; condition: string }>;
+      };
+      expect(vParsed.extractedItems).toHaveLength(1);
+      expect(vParsed.extractedItems[0].name).toBe('Fujifilm X-T5 Mirrorless Body');
+      expect(vParsed.extractedItems[0].condition).toBe('like_new');
+      expect(vParsed.extractedItems[0].imageUrls).toEqual([vUploaded.url]);
+
+      // Reject empty text with no images
+      const emptyRes = await visionEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: vCookie },
+          body: JSON.stringify({ text: '   ' }),
+        })
+      );
+      expect(emptyRes.status).toBe(400);
+    } finally {
+      await visionEnv.close();
+    }
   });
 });
