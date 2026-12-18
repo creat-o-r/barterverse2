@@ -10,6 +10,8 @@ import type {
 export const BARTERVERSE_PROTOCOL_VERSION = 'barterverse/0.1';
 export const OPEN_SOURCE_REPO_URL = 'https://github.com/creat-o-r/barterverse2';
 export const OPEN_SOURCE_LICENSE = 'all rights reserved';
+export const STAGING_DEPLOY_URL = 'https://barterverse2-staging.tlayenplatform.workers.dev';
+export const PRODUCTION_DEPLOY_URL = 'https://barterverse2.tlayenplatform.workers.dev';
 
 export const COLLAB_ENTRY_KINDS = ['design', 'test', 'dev', 'network'] as const;
 export type CollabEntryKind = (typeof COLLAB_ENTRY_KINDS)[number];
@@ -70,6 +72,7 @@ export interface NodeManifest {
   region: string | null;
   mode: 'standalone' | 'federated';
   environment: string;
+  gitSha: string | null;
   openSourceRepo: string;
   license: string;
   capabilities: string[];
@@ -205,6 +208,7 @@ export function buildNodeManifest(opts: {
   region?: string | null;
   mode?: 'standalone' | 'federated';
   environment?: string;
+  gitSha?: string | null;
   openSourceRepo?: string;
   stats: {
     publicItems: number;
@@ -221,6 +225,7 @@ export function buildNodeManifest(opts: {
     region: opts.region?.trim() || null,
     mode: opts.mode ?? (opts.stats.activePeers > 0 ? 'federated' : 'standalone'),
     environment: opts.environment ?? 'production',
+    gitSha: opts.gitSha ?? null,
     openSourceRepo: opts.openSourceRepo?.trim() || OPEN_SOURCE_REPO_URL,
     license: OPEN_SOURCE_LICENSE,
     capabilities: [
@@ -229,6 +234,7 @@ export function buildNodeManifest(opts: {
       'portable-export',
       'open-feed',
       'collaborative-qa',
+      'open-lab-cicd',
     ],
     endpoints: {
       manifest: '/.well-known/barterverse-node.json',

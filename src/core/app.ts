@@ -71,9 +71,10 @@ import {
   type OutcomeEventType,
 } from './domain/types';
 import { fitWeightsAndCalibration, approveWeightProposal, rollbackWeightProposal } from './learning/fitter';
-import { runGoldenBenchmark } from './learning/golden';
+import { BUILTIN_GOLDEN_FIXTURE_COUNT, runGoldenBenchmark } from './learning/golden';
 import { updateBanditPosterior } from './learning/interleave';
 import { promoteDisagreementToGolden, runFrontierJudgeSample } from './learning/judge';
+import { evaluateOpenLabGate } from './learning/open-lab-gate';
 import {
   explainMatch,
   findMatchesForItem,
@@ -97,8 +98,11 @@ import {
   COLLAB_ENTRY_KINDS,
   COLLAB_ENTRY_STATUSES,
   createCollabEntrySchema,
+  OPEN_SOURCE_REPO_URL,
   probePeerManifest,
+  PRODUCTION_DEPLOY_URL,
   proposePeerSchema,
+  STAGING_DEPLOY_URL,
   toPortableItemEnvelope,
   updateCollabEntrySchema,
   updatePeerSchema,
@@ -2840,6 +2844,7 @@ export function createApp(ports: AppPorts) {
         region: ports.nodeRegion,
         mode: ports.nodeMode,
         environment: ports.environment,
+        gitSha: ports.gitSha ?? null,
         openSourceRepo: ports.openSourceRepo,
         stats: {
           publicItems: Number(publicItemsRow[0]?.value ?? 0),
@@ -2876,6 +2881,7 @@ export function createApp(ports: AppPorts) {
         region: ports.nodeRegion,
         mode: ports.nodeMode,
         environment: ports.environment,
+        gitSha: ports.gitSha ?? null,
         openSourceRepo: ports.openSourceRepo,
         stats: {
           publicItems: Number(publicItemsRow[0]?.value ?? 0),
@@ -3135,7 +3141,11 @@ export function createApp(ports: AppPorts) {
     // Subtle, Optional Collaborative Design, Testing & Development
     // -------------------------------------------------------------------------
     .get('/api/collab/summary', async (c) => {
-      const runCheck = c.req.query('runCheck') === '1' || c.req.query('runCheck') === 'true';
+      const runCheck =
+        c.req.query('runCheck') === '1' ||
+        c.req.query('runCheck') === 'true' ||
+        c.req.query('runBenchmark') === '1' ||
+        c.req.query('runBenchmark') === 'true';
 
       const [entryRows, fixtureRow, peerRow] = await Promise.all([
         db.select({ kind: collabEntries.kind, status: collabEntries.status }).from(collabEntries),
@@ -3146,10 +3156,8 @@ export function createApp(ports: AppPorts) {
           .where(eq(networkPeers.status, 'active')),
       ]);
 
-      if (runCheck || !latestGoldenReportCache) {
-        if (runCheck) {
-          latestGoldenReportCache = await runGoldenBenchmark({ db: ports.db });
-        }
+      if (runCheck) {
+        latestGoldenReportCache = await runGoldenBenchmark({ db: ports.db });
       }
 
       const byKind: Record<CollabEntryKind, number> = {
@@ -3168,13 +3176,43 @@ export function createApp(ports: AppPorts) {
         if (row.status in byStatus) byStatus[row.status]++;
       }
 
+      const goldenFixtureCount = Math.max(
+        Number(fixtureRow[0]?.value ?? 0),
+        BUILTIN_GOLDEN_FIXTURE_COUNT
+      );
+      const gateEvaluation = latestGoldenReportCache
+        ? evaluateOpenLabGate(latestGoldenReportCache)
+        : null;
+      const repoUrl = (ports.openSourceRepo?.trim() || OPEN_SOURCE_REPO_URL).replace(/\/+$/, '');
+      const envName = ports.environment ?? (ports.isDev ? 'development' : 'production');
+      const gitSha = ports.gitSha ?? null;
+      const cicd = {
+        environment: envName,
+        gitSha,
+        repoUrl,
+        workflowUrl: `${repoUrl}/actions/workflows/ci.yml`,
+        commitUrl: gitSha ? `${repoUrl}/commit/${gitSha}` : null,
+        pullsUrl: `${repoUrl}/pulls`,
+        stagingUrl: STAGING_DEPLOY_URL,
+        productionUrl: PRODUCTION_DEPLOY_URL,
+        stages: [
+          { id: 'fast-gate', label: 'Fast Gate + Open Lab', command: 'npm run lab:check' },
+          { id: 'postgres-e2e', label: 'Postgres 17 + Smoke + E2E', command: 'npm run test:e2e' },
+          { id: 'verify-deploy-targets', label: 'Docker + CF Dry-Run', command: 'npm run check:cloudflare' },
+          { id: 'deploy-staging', label: 'Staging + Lab Smoke', url: STAGING_DEPLOY_URL },
+          { id: 'deploy-production', label: 'Production + Lab Smoke', url: PRODUCTION_DEPLOY_URL },
+        ],
+      };
+
       return c.json({
         totalEntries: entryRows.length,
         byKind,
         byStatus,
-        goldenFixtureCount: Number(fixtureRow[0]?.value ?? 0),
+        goldenFixtureCount,
         activePeerCount: Number(peerRow[0]?.value ?? 0),
         latestGoldenReport: latestGoldenReportCache,
+        gateEvaluation,
+        cicd,
       });
     })
     .get('/api/collab/entries', async (c) => {

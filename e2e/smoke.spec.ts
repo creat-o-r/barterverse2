@@ -217,6 +217,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'Co-Design' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Open Lab & Network' })).toBeVisible();
+    await expect(dialog.getByTestId('open-lab-cicd-strip')).toBeVisible();
+    await expect(dialog.getByRole('link', { name: /CI Workflow/i })).toBeVisible();
 
     const uniqueProposal = `Minimalist E2E RFC ${Date.now()}`;
     await dialog.getByRole('button', { name: 'Propose Idea / RFC' }).click();
@@ -229,10 +231,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await dialog.getByRole('tab', { name: 'Test Lab' }).click();
     await expect(dialog.getByText('Golden Benchmark Suite')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Run Check' }).click();
+    await expect(dialog.getByTestId('open-lab-gate-status')).toContainText('PASS');
     await dialog.getByRole('switch').click();
     await expect(dialog.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
 
     await dialog.getByRole('tab', { name: 'Network' }).click();
+    await expect(dialog.getByText('open-lab-cicd')).toBeVisible();
     await expect(dialog.getByText('Data Portability')).toBeVisible();
     await expect(dialog.getByRole('link', { name: 'Export My Data (JSON)' })).toBeVisible();
 

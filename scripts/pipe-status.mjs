@@ -36,9 +36,11 @@ async function fetchJsonWithLatency(url, timeoutMs = FETCH_TIMEOUT_MS) {
 }
 
 async function fetchEnvironmentStatus(envConfig) {
-  const [healthRes, itemsRes] = await Promise.all([
+  const [healthRes, itemsRes, nodeRes, collabRes] = await Promise.all([
     fetchJsonWithLatency(`${envConfig.url}/api/health`),
     fetchJsonWithLatency(`${envConfig.url}/api/items`),
+    fetchJsonWithLatency(`${envConfig.url}/.well-known/barterverse-node.json`),
+    fetchJsonWithLatency(`${envConfig.url}/api/collab/summary?runCheck=1`),
   ]);
 
   const health = healthRes.data && typeof healthRes.data === 'object' ? healthRes.data : null;
@@ -46,6 +48,17 @@ async function fetchEnvironmentStatus(envConfig) {
     itemsRes.data && typeof itemsRes.data === 'object' && Array.isArray(itemsRes.data.items)
       ? itemsRes.data.items
       : null;
+  const node = nodeRes.data && typeof nodeRes.data === 'object' ? nodeRes.data : null;
+  const collab = collabRes.data && typeof collabRes.data === 'object' ? collabRes.data : null;
+  const strategies = Array.isArray(collab?.latestGoldenReport?.strategies)
+    ? collab.latestGoldenReport.strategies
+    : [];
+  const bestStrategyRaw =
+    strategies.find((s) => s?.strategyId === 'det_hybrid_rrf@v1') ?? strategies[0] ?? null;
+  const gatePassed =
+    typeof collab?.gateEvaluation?.passed === 'boolean' ? collab.gateEvaluation.passed : null;
+  const byKind = collab?.byKind && typeof collab.byKind === 'object' ? collab.byKind : {};
+  const byStatus = collab?.byStatus && typeof collab.byStatus === 'object' ? collab.byStatus : {};
 
   return {
     name: envConfig.name,
@@ -61,6 +74,31 @@ async function fetchEnvironmentStatus(envConfig) {
     demoLoginEnabled:
       typeof health?.demoLoginEnabled === 'boolean' ? health.demoLoginEnabled : null,
     itemsCount: itemsList ? itemsList.length : null,
+    openLab: {
+      ok: Boolean(nodeRes.ok && collabRes.ok && gatePassed !== false),
+      protocolVersion: typeof node?.protocolVersion === 'string' ? node.protocolVersion : null,
+      nodeId: typeof node?.nodeId === 'string' ? node.nodeId : null,
+      nodeMode: typeof node?.mode === 'string' ? node.mode : null,
+      goldenFixtureCount:
+        typeof collab?.goldenFixtureCount === 'number' ? collab.goldenFixtureCount : null,
+      gatePassed,
+      bestStrategy: bestStrategyRaw
+        ? {
+            strategyId: bestStrategyRaw.strategyId,
+            passedFixtures: bestStrategyRaw.passedFixtures,
+            totalFixtures: bestStrategyRaw.totalFixtures,
+            ndcgAt10: bestStrategyRaw.ndcgAt10,
+            cyclePrecision: bestStrategyRaw.cyclePrecision,
+            dealbreakerFalsePositiveRate: bestStrategyRaw.dealbreakerFalsePositiveRate,
+          }
+        : null,
+      totalEntries: typeof collab?.totalEntries === 'number' ? collab.totalEntries : null,
+      openEntries: typeof byStatus?.open === 'number' ? byStatus.open : null,
+      testCaseCount: typeof byKind?.test === 'number' ? byKind.test : null,
+      activePeerCount:
+        typeof collab?.activePeerCount === 'number' ? collab.activePeerCount : null,
+      error: nodeRes.error ?? collabRes.error ?? null,
+    },
     error: healthRes.error ?? itemsRes.error ?? null,
   };
 }
@@ -391,6 +429,15 @@ function renderDashboard(report) {
     lines.push(
       `               ai=${env.aiProvider ?? '?'} | oauth=${formatBool(env.googleOAuthEnabled)} | demo=${formatBool(env.demoLoginEnabled)} | items=${itemsLabel}`
     );
+    const lab = env.openLab;
+    if (lab) {
+      const gateStr = lab.gatePassed === true ? 'PASS' : lab.gatePassed === false ? 'FAIL' : '?';
+      const ndcgStr =
+        typeof lab.bestStrategy?.ndcgAt10 === 'number' ? lab.bestStrategy.ndcgAt10.toFixed(2) : '?';
+      lines.push(
+        `               lab=${gateStr} | fixtures=${lab.goldenFixtureCount ?? '?'} | ndcg=${ndcgStr} | entries=${lab.totalEntries ?? '?'}(tests=${lab.testCaseCount ?? '?'}) | peers=${lab.activePeerCount ?? '?'} | proto=${lab.protocolVersion ?? '?'}`
+      );
+    }
   }
 
   lines.push('');

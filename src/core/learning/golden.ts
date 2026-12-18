@@ -23,6 +23,8 @@ import {
 import { applyPostScoringModifiers, type MatcherStrategy } from '../matchers/strategies';
 import type { DbPort } from '../ports';
 
+export const BUILTIN_GOLDEN_FIXTURE_COUNT = GOLDEN_FIXTURES.length;
+
 function fixtureSpecToCandidate(spec: GoldenFixtureItemSpec): CandidateItemRecord {
   const embText = buildItemEmbeddingText({
     name: spec.name,

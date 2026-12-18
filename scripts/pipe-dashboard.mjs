@@ -608,21 +608,51 @@ function renderHtml() {
           syncBadge = '<span class="badge badge-warn">DRIFT</span>';
         }
 
+        const lab = env.openLab || null;
+        let labBadge = '<span class="badge badge-neutral">LAB ?</span>';
+        if (lab?.gatePassed === true) {
+          labBadge = '<span class="badge badge-ok">LAB PASS</span>';
+        } else if (lab?.gatePassed === false) {
+          labBadge = '<span class="badge badge-bad">LAB FAIL</span>';
+        } else if (lab?.ok) {
+          labBadge = '<span class="badge badge-neutral">LAB UP</span>';
+        }
+
+        const labGateText =
+          lab?.gatePassed === true
+            ? 'PASS (' + (lab.goldenFixtureCount ?? '?') + ' fixtures)'
+            : lab?.gatePassed === false
+              ? 'FAIL (' + (lab.goldenFixtureCount ?? '?') + ' fixtures)'
+              : (lab?.goldenFixtureCount ?? '?') + ' fixtures';
+        const labMetricsText = lab?.bestStrategy
+          ? Number(lab.bestStrategy.ndcgAt10).toFixed(2) + ' / ' + Number(lab.bestStrategy.cyclePrecision).toFixed(2)
+          : '—';
+        const labEntriesText =
+          lab && lab.totalEntries !== null
+            ? lab.totalEntries + ' (' + (lab.testCaseCount ?? 0) + ' tests)'
+            : '—';
+        const labPeersText =
+          lab && lab.activePeerCount !== null
+            ? String(lab.activePeerCount) + ' active (' + (lab.nodeMode || 'standalone') + ')'
+            : '—';
+
         const safeUrl = safeHttpUrl(env.url);
         const linkHtml = safeUrl
           ? '<a href="' + escapeHtml(safeUrl) + '" target="_blank" rel="noreferrer">Open App</a>' +
-            '<a href="' + escapeHtml(safeUrl + '/api/health') + '" target="_blank" rel="noreferrer">/api/health</a>'
+            '<a href="' + escapeHtml(safeUrl + '/api/health') + '" target="_blank" rel="noreferrer">/api/health</a>' +
+            '<a href="' + escapeHtml(safeUrl + '/.well-known/barterverse-node.json') + '" target="_blank" rel="noreferrer">Node Manifest</a>' +
+            '<a href="' + escapeHtml(safeUrl + '/api/collab/summary?runCheck=1') + '" target="_blank" rel="noreferrer">Open Lab API</a>'
           : '';
 
-        const errHtml = env.error
-          ? '<div class="mono" style="margin-top:8px;color:var(--bad);">' + escapeHtml(env.error) + '</div>'
+        const errHtml = (env.error || lab?.error)
+          ? '<div class="mono" style="margin-top:8px;color:var(--bad);">' + escapeHtml(env.error || lab?.error) + '</div>'
           : '';
 
         return (
           '<article class="card">' +
             '<div class="card-header">' +
               '<div class="card-title">' + escapeHtml(env.name) + '</div>' +
-              '<div class="badges">' + upBadge + syncBadge + '</div>' +
+              '<div class="badges">' + upBadge + syncBadge + labBadge + '</div>' +
             '</div>' +
             '<div class="kv-grid">' +
               '<div><span class="kv-label">Live gitSha</span><span class="kv-val" title="' + escapeHtml(env.gitSha || '') + '">' + escapeHtml(shortSha(env.gitSha)) + '</span></div>' +
@@ -631,6 +661,10 @@ function renderHtml() {
               '<div><span class="kv-label">Items</span><span class="kv-val">' + escapeHtml(env.itemsCount ?? '—') + '</span></div>' +
               '<div><span class="kv-label">Google OAuth</span><span class="kv-val">' + escapeHtml(formatBool(env.googleOAuthEnabled)) + '</span></div>' +
               '<div><span class="kv-label">Demo Login</span><span class="kv-val">' + escapeHtml(formatBool(env.demoLoginEnabled)) + '</span></div>' +
+              '<div><span class="kv-label">Open Lab Gate</span><span class="kv-val">' + escapeHtml(labGateText) + '</span></div>' +
+              '<div><span class="kv-label">Golden NDCG / Cycle</span><span class="kv-val">' + escapeHtml(labMetricsText) + '</span></div>' +
+              '<div><span class="kv-label">RFCs / Test Cases</span><span class="kv-val">' + escapeHtml(labEntriesText) + '</span></div>' +
+              '<div><span class="kv-label">Network Peers</span><span class="kv-val">' + escapeHtml(labPeersText) + '</span></div>' +
             '</div>' +
             errHtml +
             '<div class="card-links">' + linkHtml + '</div>' +
@@ -721,9 +755,9 @@ function renderHtml() {
         },
         {
           step: 'STAGE 2',
-          name: 'Fast Gate',
+          name: 'Fast Gate + Open Lab',
           badge: runBadge,
-          detail: 'typecheck + vitest + vite build',
+          detail: 'typecheck + vitest + lab:check + vite build',
         },
         {
           step: 'STAGE 3',
@@ -733,15 +767,19 @@ function renderHtml() {
         },
         {
           step: 'STAGE 4',
-          name: 'Deploy Staging + Smoke',
+          name: 'Deploy Staging + Lab Smoke',
           badge: envStageBadge(staging),
-          detail: staging ? 'sha ' + shortSha(staging.gitSha) + ' (' + staging.latencyMs + 'ms)' : '—',
+          detail: staging
+            ? 'sha ' + shortSha(staging.gitSha) + ' (' + staging.latencyMs + 'ms) · lab ' + (staging.openLab?.gatePassed === true ? 'PASS' : staging.openLab?.gatePassed === false ? 'FAIL' : '?')
+            : '—',
         },
         {
           step: 'STAGE 5',
-          name: 'Deploy Production + Smoke',
+          name: 'Deploy Production + Lab Smoke',
           badge: envStageBadge(production),
-          detail: production ? 'sha ' + shortSha(production.gitSha) + ' (' + production.latencyMs + 'ms)' : '—',
+          detail: production
+            ? 'sha ' + shortSha(production.gitSha) + ' (' + production.latencyMs + 'ms) · lab ' + (production.openLab?.gatePassed === true ? 'PASS' : production.openLab?.gatePassed === false ? 'FAIL' : '?')
+            : '—',
         },
       ];
 

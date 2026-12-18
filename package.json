@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "smoke": "node scripts/smoke.mjs",
+    "lab:check": "tsx scripts/open-lab-gate.ts",
     "pipe:status": "node scripts/pipe-status.mjs",
     "pipe:ui": "node scripts/pipe-dashboard.mjs",
     "check:cloudflare": "npx --yes wrangler deploy --dry-run --outdir .wrangler/dry-run && npx --yes wrangler deploy --env staging --dry-run --outdir .wrangler/dry-run-staging",
@@ -22,7 +23,7 @@
     "cf:deploy:staging": "npm run build && npx --yes wrangler deploy --env staging",
     "cf:tail": "npx --yes wrangler tail",
     "cf:tail:staging": "npx --yes wrangler tail --env staging",
-    "verify": "npm run typecheck && npm test && npm run build && npm run test:e2e"
+    "verify": "npm run typecheck && npm test && npm run lab:check && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.6.3",

@@ -22,6 +22,7 @@ import type {
   UserPrivacy,
   WeightFitProposal,
 } from '../../core/domain/types';
+import type { OpenLabGateEvaluation } from '../../core/learning/open-lab-gate';
 import type {
   CollabEntryKind,
   CollabEntryStatus,
@@ -328,6 +329,25 @@ export interface CollabEntryDTO {
   updatedAt: string;
 }
 
+export interface CollabCicdStageDTO {
+  id: string;
+  label: string;
+  command?: string;
+  url?: string;
+}
+
+export interface CollabCicdInfoDTO {
+  environment: string;
+  gitSha: string | null;
+  repoUrl: string;
+  workflowUrl: string;
+  commitUrl: string | null;
+  pullsUrl: string;
+  stagingUrl: string;
+  productionUrl: string;
+  stages: CollabCicdStageDTO[];
+}
+
 export interface CollabSummaryDTO {
   totalEntries: number;
   byKind: Record<CollabEntryKind, number>;
@@ -335,6 +355,8 @@ export interface CollabSummaryDTO {
   goldenFixtureCount: number;
   activePeerCount: number;
   latestGoldenReport: GoldenBenchmarkReport | null;
+  gateEvaluation: OpenLabGateEvaluation | null;
+  cicd?: CollabCicdInfoDTO;
 }
 
 export interface NetworkPeerDTO {
