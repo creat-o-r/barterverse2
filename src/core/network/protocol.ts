@@ -13,11 +13,109 @@ export const OPEN_SOURCE_LICENSE = 'all rights reserved';
 export const STAGING_DEPLOY_URL = 'https://barterverse2-staging.tlayenplatform.workers.dev';
 export const PRODUCTION_DEPLOY_URL = 'https://barterverse2.tlayenplatform.workers.dev';
 
-export const COLLAB_ENTRY_KINDS = ['design', 'test', 'dev', 'network'] as const;
+export const COLLAB_ENTRY_KINDS = ['design', 'growth', 'test', 'dev', 'network'] as const;
 export type CollabEntryKind = (typeof COLLAB_ENTRY_KINDS)[number];
 
 export const COLLAB_ENTRY_STATUSES = ['open', 'exploring', 'shipped'] as const;
 export type CollabEntryStatus = (typeof COLLAB_ENTRY_STATUSES)[number];
+
+export const GROWTH_ROLE_KEYS = [
+  'pool_captain',
+  'cycle_scout',
+  'gift_catalyst',
+  'story_chronicler',
+  'campus_host',
+  'community_ambassador',
+] as const;
+export type GrowthRoleKey = (typeof GROWTH_ROLE_KEYS)[number];
+
+export const GROWTH_ROLE_CLAIM_STATUSES = ['active', 'completed'] as const;
+export type GrowthRoleClaimStatus = (typeof GROWTH_ROLE_CLAIM_STATUSES)[number];
+
+export interface GrowthRoleDefinition {
+  key: GrowthRoleKey;
+  title: string;
+  loopLabel: string;
+  summary: string;
+  suggestedAction: string;
+  targetMetric: string;
+  shareTemplate: string;
+}
+
+export const GROWTH_ROLE_CATALOG: readonly GrowthRoleDefinition[] = [
+  {
+    key: 'pool_captain',
+    title: 'Atomic Swap Pool Captain',
+    loopLabel: 'Niche Pool Liquidity',
+    summary:
+      'Own a focused Shared Project swap pool (e.g., Indie Skill-Swap, Audio Gear, Camera Lenses) and keep both offers and linked return-wants balanced so matches trigger daily.',
+    suggestedAction:
+      'Create or adopt a Shared Project pool, seed 5+ crisp listings with return-wants, and invite fellow niche enthusiasts.',
+    targetMetric: '15+ listings & 5 matches in pool',
+    shareTemplate:
+      'I am hosting a pure-barter Swap Pool on BarterVerse! Drop one skill or gear item you can offer and what you want in return — AI finds direct swaps and 3-way loops with zero cash.',
+  },
+  {
+    key: 'cycle_scout',
+    title: 'Missing-Link 3-Way Cycle Scout',
+    loopLabel: '3-Way Cycle Recruitment',
+    summary:
+      'Spot near-complete 2-hop chains (A -> B -> ?) and recruit the missing third trader from niche Discords, forums, or local chats to close the 3-way barter loop.',
+    suggestedAction:
+      'Check Matches & 3-Way Swaps for 2-hop chains and post a targeted "1 trader away from closing this swap" callout.',
+    targetMetric: '3+ closed 3-way barter loops',
+    shareTemplate:
+      'We are 1 trader away from closing a 3-way zero-cash swap on BarterVerse! Have the missing item or skill and want what is in our loop? Hop in to complete the triangle.',
+  },
+  {
+    key: 'gift_catalyst',
+    title: 'Gift-It-Forward Catalyst',
+    loopLabel: 'Gift-It-Forward Trojan Horse',
+    summary:
+      'Seed high-appeal free gifts (spare gear, templates, 30-min critiques, books) that earn instant high-priority matches and nudge recipients to list one item back.',
+    suggestedAction:
+      'List 2-3 useful Gift It Forward items in an active pool and prompt each claimant to drop a 1-sentence Quick-List listing.',
+    targetMetric: '10+ gifts claimed -> follow-on listings',
+    shareTemplate:
+      'Free Gift-It-Forward drop on BarterVerse (zero cash, pure community trust). Claim what helps you, and pass along one unused item or skill via 1-sentence Quick-List!',
+  },
+  {
+    key: 'story_chronicler',
+    title: 'Trade-Up & Loop Storyteller',
+    loopLabel: 'Zero-Cash Trade-Up Content',
+    summary:
+      'Document real multi-hop trade-up journeys and 3-way swaps into crisp threads, short clips, and recap cards that turn spectators into listers.',
+    suggestedAction:
+      'Pick a starting item in a Shared Pool, track each pure-barter hop, and share the chain recap publicly.',
+    targetMetric: '3+ published swap/loop stories',
+    shareTemplate:
+      'Zero-cash trade-up diary: tracking how far one spare item travels through BarterVerse 2-way and 3-way AI swap loops. Join the pool to become our next hop!',
+  },
+  {
+    key: 'campus_host',
+    title: '48-Hour Swap Sprint Host',
+    loopLabel: 'Hyper-Local Swap Sprint',
+    summary:
+      'Run a time-boxed weekend or campus Swap Sprint where neighbors, makers, or students batch-list items Friday and confirm local handoffs Sunday.',
+    suggestedAction:
+      'Pick a 48-hour window and neighborhood/campus, coordinate Quick-List onboarding, and host a safe public meetup spot.',
+    targetMetric: '20+ traders in a 48h sprint',
+    shareTemplate:
+      '48-Hour Local Swap Sprint this weekend! Drop 3 items or skills into BarterVerse Quick-List by Friday night, let AI map direct and 3-way matches Saturday, and swap locally Sunday.',
+  },
+  {
+    key: 'community_ambassador',
+    title: 'Community & Peer Node Connector',
+    loopLabel: 'Federated Community Bridge',
+    summary:
+      'Bridge external hobby clubs, maker spaces, Buy Nothing groups, or federated BarterVerse peer nodes so listings and cycles span multiple communities.',
+    suggestedAction:
+      'Introduce 2 community organizers to Shared Pools or propose a verified HTTPS peer node in the Network tab.',
+    targetMetric: '2+ partner communities or active peers',
+    shareTemplate:
+      'Our community is running open, portable swaps on BarterVerse (barterverse/0.1). Bring your club or neighborhood pool and keep full data portability.',
+  },
+] as const;
 
 export const PEER_STATUSES = ['proposed', 'active', 'offline'] as const;
 export type PeerStatus = (typeof PEER_STATUSES)[number];
@@ -53,6 +151,21 @@ export const updateCollabEntrySchema = z.object({
   status: z.enum(COLLAB_ENTRY_STATUSES).optional(),
   title: z.string().trim().min(3).max(140).optional(),
   summary: z.string().trim().min(8).max(1200).optional(),
+});
+
+export const upsertRoleClaimSchema = z.object({
+  roleKey: z.enum(GROWTH_ROLE_KEYS),
+  focusArea: z.string().trim().min(3).max(120),
+  commitmentNote: z.string().trim().max(280).optional().default(''),
+  projectId: z.string().trim().min(1).max(120).optional().nullable(),
+  status: z.enum(GROWTH_ROLE_CLAIM_STATUSES).optional().default('active'),
+});
+
+export const updateRoleClaimSchema = z.object({
+  focusArea: z.string().trim().min(3).max(120).optional(),
+  commitmentNote: z.string().trim().max(280).optional(),
+  projectId: z.string().trim().min(1).max(120).optional().nullable(),
+  status: z.enum(GROWTH_ROLE_CLAIM_STATUSES).optional(),
 });
 
 export const proposePeerSchema = z.object({
@@ -353,6 +466,7 @@ export function buildNodeManifest(opts: {
           'ed25519-signed-feed',
           'federated-search',
           'collaborative-qa',
+          'collaborative-growth-roles',
           'open-lab-cicd',
         ];
   return {

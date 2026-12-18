@@ -22,6 +22,7 @@ import {
   chatMessages,
   chatThreads,
   collabEntries,
+  collabRoleClaims,
   collabVotes,
   goldenFixtures,
   items,
@@ -885,6 +886,18 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         status: 'open',
         votesCount: 2,
       },
+      {
+        id: 'collab_seed_growth_1',
+        authorUserId: 'user_chloe',
+        kind: 'growth',
+        title: 'Missing-Link 3-way loop invite cards for near-complete cycles',
+        summary:
+          'Let traders share a 1-hop-away card into niche forums so someone holding the missing want can join and close a 3-way swap.',
+        externalUrl: null,
+        payloadJson: { loop: '3_way_cycle_recruitment' },
+        status: 'open',
+        votesCount: 2,
+      },
     ])
     .onConflictDoNothing();
 
@@ -896,6 +909,33 @@ export async function seedDatabase(ports: AppPorts): Promise<{
       { id: 'cv_seed_3', entryId: 'collab_seed_test_1', userId: 'user_ben' },
       { id: 'cv_seed_4', entryId: 'collab_seed_network_1', userId: 'user_admin' },
       { id: 'cv_seed_5', entryId: 'collab_seed_network_1', userId: 'user_alice' },
+      { id: 'cv_seed_6', entryId: 'collab_seed_growth_1', userId: 'user_chloe' },
+      { id: 'cv_seed_7', entryId: 'collab_seed_growth_1', userId: 'user_alice' },
+    ])
+    .onConflictDoNothing();
+
+  await db
+    .insert(collabRoleClaims)
+    .values([
+      {
+        id: 'crc_seed_1',
+        roleKey: 'pool_captain',
+        userId: 'user_alice',
+        focusArea: 'Bay Area Camera & Studio Pool',
+        commitmentNote:
+          'Curating 15+ verified lens, lighting, and acoustic listings with linked wants.',
+        projectId: 'proj_studio_build',
+        status: 'active',
+      },
+      {
+        id: 'crc_seed_2',
+        roleKey: 'cycle_scout',
+        userId: 'user_ben',
+        focusArea: 'East Bay Tools & Maker 3-Way Loops',
+        commitmentNote: 'Recruiting local makers to bridge 2-hop tool and audio swaps.',
+        projectId: null,
+        status: 'active',
+      },
     ])
     .onConflictDoNothing();
 

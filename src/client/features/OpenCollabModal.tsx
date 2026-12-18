@@ -19,10 +19,12 @@ import {
   ThumbsUp,
   Trash2,
   Upload,
+  Users,
   XCircle,
 } from 'lucide-react';
 import {
   COLLAB_ENTRY_STATUSES,
+  GROWTH_ROLE_CATALOG,
   OPEN_SOURCE_REPO_URL,
   PRODUCTION_DEPLOY_URL,
   PROTOCOL_FEED_TEMPLATE,
@@ -32,15 +34,22 @@ import {
   TEST_CASE_OUTCOMES,
   buildOneClickDeployLinks,
   type CollabEntryStatus,
+  type GrowthRoleClaimStatus,
+  type GrowthRoleKey,
   type NodeProfile,
   type PeerStatus,
   type ProtocolConformanceReport,
   type TestCaseOutcome,
 } from '../../core/network/protocol';
 import { ModalDialog } from '../components/ModalDialog';
-import { api, type CollabEntryDTO, type UserProfileDTO } from '../lib/api';
+import {
+  api,
+  type CollabEntryDTO,
+  type GrowthRoleClaimDTO,
+  type UserProfileDTO,
+} from '../lib/api';
 
-export type CollabTab = 'design' | 'test' | 'network';
+export type CollabTab = 'design' | 'growth' | 'test' | 'network';
 
 export interface TestCaseDraft {
   queryTitle: string;
@@ -67,6 +76,7 @@ interface OpenCollabModalProps {
 
 const TABS: Array<{ id: CollabTab; label: string; Icon: typeof GitBranch }> = [
   { id: 'design', label: 'Design & Dev', Icon: GitBranch },
+  { id: 'growth', label: 'Growth & Roles', Icon: Users },
   { id: 'test', label: 'Test Lab', Icon: FlaskConical },
   { id: 'network', label: 'Network', Icon: Network },
 ];
@@ -94,23 +104,39 @@ export function OpenCollabModal({
   const baseId = useId();
   const tabRefs = useRef<Record<CollabTab, HTMLButtonElement | null>>({
     design: null,
+    growth: null,
     test: null,
     network: null,
   });
   const panelRefs = useRef<Record<CollabTab, HTMLDivElement | null>>({
     design: null,
+    growth: null,
     test: null,
     network: null,
   });
 
   // Design & Dev state
-  const [kindFilter, setKindFilter] = useState<'all' | 'design' | 'dev' | 'network'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'design' | 'growth' | 'dev' | 'network'>('all');
   const [showProposeForm, setShowProposeForm] = useState(false);
-  const [ideaKind, setIdeaKind] = useState<'design' | 'dev' | 'network'>('design');
+  const [ideaKind, setIdeaKind] = useState<'design' | 'growth' | 'dev' | 'network'>('design');
   const [ideaTitle, setIdeaTitle] = useState('');
   const [ideaSummary, setIdeaSummary] = useState('');
   const [ideaUrl, setIdeaUrl] = useState('');
   const [submittingIdea, setSubmittingIdea] = useState(false);
+
+  // Growth & Roles state
+  const [roleFilter, setRoleFilter] = useState<'all' | 'open' | 'mine'>('all');
+  const [editingRoleKey, setEditingRoleKey] = useState<GrowthRoleKey | null>(null);
+  const [claimFocusArea, setClaimFocusArea] = useState('');
+  const [claimProjectId, setClaimProjectId] = useState('');
+  const [claimNote, setClaimNote] = useState('');
+  const [savingClaim, setSavingClaim] = useState(false);
+  const [copiedRoleKey, setCopiedRoleKey] = useState<GrowthRoleKey | null>(null);
+  const [showGrowthCampaignForm, setShowGrowthCampaignForm] = useState(false);
+  const [campaignTitle, setCampaignTitle] = useState('');
+  const [campaignSummary, setCampaignSummary] = useState('');
+  const [campaignUrl, setCampaignUrl] = useState('');
+  const [submittingCampaign, setSubmittingCampaign] = useState(false);
 
   // Test Lab state
   const [testQueryTitle, setTestQueryTitle] = useState('');
@@ -160,6 +186,22 @@ export function OpenCollabModal({
     };
   }, [open, onSelectTab]);
 
+  // Keep the selected tab visible inside the horizontal tablist
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = tabRefs.current[activeTab];
+    if (!activeEl) return;
+    try {
+      activeEl.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        container: 'nearest',
+      } as ScrollIntoViewOptions);
+    } catch {
+      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [open, activeTab]);
+
   const summaryQuery = useQuery({
     queryKey: ['collab-summary'],
     queryFn: () => api.getCollabSummary(false),
@@ -169,6 +211,12 @@ export function OpenCollabModal({
   const entriesQuery = useQuery({
     queryKey: ['collab-entries'],
     queryFn: () => api.listCollabEntries(),
+    enabled: open,
+  });
+
+  const rolesQuery = useQuery({
+    queryKey: ['collab-roles'],
+    queryFn: () => api.listCollabRoles(),
     enabled: open,
   });
 
@@ -201,6 +249,126 @@ export function OpenCollabModal({
   async function refreshCollab() {
     await qc.invalidateQueries({ queryKey: ['collab-entries'] });
     await qc.invalidateQueries({ queryKey: ['collab-summary'] });
+    await qc.invalidateQueries({ queryKey: ['collab-roles'] });
+  }
+
+  function openRoleClaimForm(roleKey: GrowthRoleKey, existing?: GrowthRoleClaimDTO) {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    if (editingRoleKey === roleKey) {
+      setEditingRoleKey(null);
+      return;
+    }
+    setEditingRoleKey(roleKey);
+    setClaimFocusArea(existing?.focusArea ?? '');
+    setClaimProjectId(existing?.projectId ?? '');
+    setClaimNote(existing?.commitmentNote ?? '');
+  }
+
+  async function handleSaveRoleClaim(e: React.FormEvent, roleKey: GrowthRoleKey) {
+    e.preventDefault();
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    const focus = claimFocusArea.trim();
+    if (focus.length < 3) {
+      onNotify('error', 'Focus area required', 'Enter at least 3 characters for your niche or community.');
+      return;
+    }
+    setSavingClaim(true);
+    try {
+      await api.claimCollabRole({
+        roleKey,
+        focusArea: focus,
+        commitmentNote: claimNote.trim(),
+        projectId: claimProjectId ? claimProjectId : null,
+        status: 'active',
+      });
+      setEditingRoleKey(null);
+      setClaimFocusArea('');
+      setClaimProjectId('');
+      setClaimNote('');
+      await refreshCollab();
+      onNotify('success', 'Role claimed', focus);
+    } catch (err) {
+      onNotify('error', 'Could not save role claim', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingClaim(false);
+    }
+  }
+
+  async function handleToggleClaimStatus(claim: GrowthRoleClaimDTO) {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    const nextStatus: GrowthRoleClaimStatus = claim.status === 'completed' ? 'active' : 'completed';
+    try {
+      await api.updateCollabRoleClaim(claim.id, { status: nextStatus });
+      await refreshCollab();
+      onNotify(
+        'success',
+        nextStatus === 'completed' ? 'Milestone marked completed' : 'Role reopened as active'
+      );
+    } catch (err) {
+      onNotify('error', 'Could not update role status', err instanceof Error ? err.message : undefined);
+    }
+  }
+
+  async function handleReleaseRoleClaim(claimId: string) {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    try {
+      await api.releaseCollabRoleClaim(claimId);
+      if (editingRoleKey) setEditingRoleKey(null);
+      await refreshCollab();
+      onNotify('info', 'Role claim released');
+    } catch (err) {
+      onNotify('error', 'Could not release role', err instanceof Error ? err.message : undefined);
+    }
+  }
+
+  async function handleCopyShareTemplate(roleKey: GrowthRoleKey, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedRoleKey(roleKey);
+      setTimeout(() => setCopiedRoleKey((cur) => (cur === roleKey ? null : cur)), 1800);
+      onNotify('success', 'Invite blurb copied');
+    } catch {
+      onNotify('info', 'Copy unavailable in this browser context');
+    }
+  }
+
+  async function handleSubmitGrowthCampaign(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    setSubmittingCampaign(true);
+    try {
+      await api.createCollabEntry({
+        kind: 'growth',
+        title: campaignTitle.trim(),
+        summary: campaignSummary.trim(),
+        externalUrl: campaignUrl.trim() || null,
+      });
+      setCampaignTitle('');
+      setCampaignSummary('');
+      setCampaignUrl('');
+      setShowGrowthCampaignForm(false);
+      await refreshCollab();
+      onNotify('success', 'Growth campaign shared');
+    } catch (err) {
+      onNotify('error', 'Could not share campaign', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSubmittingCampaign(false);
+    }
   }
 
   async function handleSubmitIdea(e: React.FormEvent) {
@@ -473,8 +641,23 @@ export function OpenCollabModal({
     (e) =>
       e.kind !== 'test' && (kindFilter === 'all' ? true : e.kind === kindFilter)
   );
+  const growthEntries = allEntries.filter((e) => e.kind === 'growth');
   const testEntries = allEntries.filter((e) => e.kind === 'test');
+  const roleCatalog = rolesQuery.data?.catalog ?? GROWTH_ROLE_CATALOG;
+  const roleClaims = rolesQuery.data?.claims ?? [];
+  const sharedPools = rolesQuery.data?.sharedPools ?? [];
+  const visibleRoles = roleCatalog.filter((role) => {
+    const claimsForRole = roleClaims.filter((c) => c.roleKey === role.key);
+    if (roleFilter === 'open') {
+      return claimsForRole.filter((c) => c.status === 'active').length === 0;
+    }
+    if (roleFilter === 'mine') {
+      return Boolean(user && claimsForRole.some((c) => c.userId === user.id));
+    }
+    return true;
+  });
   const summary = summaryQuery.data;
+  const growthPulse = summary?.growthPulse;
   const bestStrategy =
     summary?.latestGoldenReport?.strategies?.find((s) => s.strategyId === 'det_hybrid_rrf@v1') ??
     summary?.latestGoldenReport?.strategies?.[0];
@@ -686,7 +869,7 @@ export function OpenCollabModal({
           <div className="pt-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {(['all', 'design', 'dev', 'network'] as const).map((k) => (
+                {(['all', 'design', 'growth', 'dev', 'network'] as const).map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -720,10 +903,13 @@ export function OpenCollabModal({
                     <span className="font-semibold text-[var(--text-secondary)] block">Area</span>
                     <select
                       value={ideaKind}
-                      onChange={(e) => setIdeaKind(e.target.value as 'design' | 'dev' | 'network')}
+                      onChange={(e) =>
+                        setIdeaKind(e.target.value as 'design' | 'growth' | 'dev' | 'network')
+                      }
                       className="bv-select text-xs"
                     >
                       <option value="design">System Design</option>
+                      <option value="growth">Viral Growth &amp; Community</option>
                       <option value="dev">Development</option>
                       <option value="network">Decentralized Network</option>
                     </select>
@@ -917,6 +1103,561 @@ export function OpenCollabModal({
                   </span>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Panel 2: Growth & Roles */}
+        <div
+          ref={(el) => {
+            panelRefs.current.growth = el;
+          }}
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-growth`}
+          hidden={activeTab === 'growth' ? undefined : ('until-found' as unknown as boolean)}
+          tabIndex={activeTab === 'growth' ? 0 : undefined}
+        >
+          <div className="pt-4 space-y-4">
+            {/* Live Viral Flywheel Pulse */}
+            <div
+              data-testid="growth-pulse-strip"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            >
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Listings &amp; Gifts
+                </p>
+                <p className="text-base font-extrabold text-[var(--text-primary)] mt-0.5">
+                  {growthPulse?.availableItems ?? '—'}
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] ml-1">
+                    ({growthPulse?.giftItems ?? 0} gifts)
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Shared Pools
+                </p>
+                <p className="text-base font-extrabold text-[var(--text-primary)] mt-0.5">
+                  {growthPulse?.sharedPools ?? sharedPools.length}
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] ml-1">
+                    ({growthPulse?.linkedWants ?? 0} wants)
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Active / Done Swaps
+                </p>
+                <p className="text-base font-extrabold text-[var(--text-primary)] mt-0.5">
+                  {growthPulse?.activeOrCompletedTrades ?? '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Claimed Roles
+                </p>
+                <p className="text-base font-extrabold text-[var(--text-primary)] mt-0.5">
+                  {growthPulse?.activeRoleClaims ?? roleClaims.filter((c) => c.status === 'active').length}
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] ml-1">
+                    ({growthPulse?.openRoleTypes ?? 0} open)
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            {/* Filter & Campaign Propose Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRoleFilter('all')}
+                  className={`bv-btn text-[11px] px-2.5 py-1 ${
+                    roleFilter === 'all' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                  }`}
+                >
+                  All Roles ({roleCatalog.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoleFilter('open')}
+                  className={`bv-btn text-[11px] px-2.5 py-1 ${
+                    roleFilter === 'open' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                  }`}
+                >
+                  Needs Owners
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoleFilter('mine')}
+                  className={`bv-btn text-[11px] px-2.5 py-1 ${
+                    roleFilter === 'mine' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                  }`}
+                >
+                  My Roles
+                </button>
+              </div>
+
+              <button
+                type="button"
+                aria-expanded={showGrowthCampaignForm}
+                onClick={() => setShowGrowthCampaignForm((v) => !v)}
+                className="bv-btn bv-btn-secondary text-xs py-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{showGrowthCampaignForm ? 'Hide Campaign Form' : 'Propose Growth Campaign'}</span>
+              </button>
+            </div>
+
+            {showGrowthCampaignForm ? (
+              <form
+                onSubmit={(e) => void handleSubmitGrowthCampaign(e)}
+                aria-label="Propose viral growth campaign"
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-3"
+              >
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`${baseId}-campaign-title`}
+                    className="block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    Campaign / Sprint Title *
+                  </label>
+                  <input
+                    id={`${baseId}-campaign-title`}
+                    name="campaignTitle"
+                    required
+                    minLength={3}
+                    maxLength={140}
+                    value={campaignTitle}
+                    onChange={(e) => setCampaignTitle(e.target.value)}
+                    placeholder="e.g., Weekend Guitar Pedal 3-Way Swap Sprint"
+                    className="bv-input text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`${baseId}-campaign-summary`}
+                    className="block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    Playbook &amp; Target Community *
+                  </label>
+                  <textarea
+                    id={`${baseId}-campaign-summary`}
+                    name="campaignSummary"
+                    required
+                    minLength={8}
+                    maxLength={1200}
+                    rows={2}
+                    value={campaignSummary}
+                    onChange={(e) => setCampaignSummary(e.target.value)}
+                    placeholder="Which niche or pool will this fill, and how will traders close direct or 3-way swaps?"
+                    className="bv-textarea text-xs"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex-1 min-w-[12rem] space-y-1">
+                    <label
+                      htmlFor={`${baseId}-campaign-url`}
+                      className="block text-[11px] font-semibold text-[var(--text-muted)]"
+                    >
+                      Optional Pool / Thread URL
+                    </label>
+                    <input
+                      id={`${baseId}-campaign-url`}
+                      name="campaignUrl"
+                      type="url"
+                      value={campaignUrl}
+                      onChange={(e) => setCampaignUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="bv-input text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setShowGrowthCampaignForm(false)}
+                      className="bv-btn bv-btn-ghost text-xs py-1.5"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingCampaign}
+                      className="bv-btn bv-btn-primary text-xs py-1.5"
+                    >
+                      {submittingCampaign ? 'Sharing…' : 'Share Campaign'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : null}
+
+            {/* 6 Claimable Viral Growth Roles */}
+            <div className="space-y-3">
+              {visibleRoles.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                  {roleFilter === 'mine'
+                    ? 'You have not claimed a growth role yet. Switch to All Roles to join a flywheel!'
+                    : 'All growth roles currently have active owners! You can still join any role for a new niche or city.'}
+                </p>
+              ) : (
+                visibleRoles.map((role) => {
+                  const claimsForRole = roleClaims.filter((c) => c.roleKey === role.key);
+                  const activeClaimsCount = claimsForRole.filter((c) => c.status === 'active').length;
+                  const myClaim = user
+                    ? claimsForRole.find((c) => c.userId === user.id) ?? null
+                    : null;
+                  const isEditing = editingRoleKey === role.key;
+
+                  return (
+                    <article
+                      key={role.key}
+                      data-testid={`growth-role-card-${role.key}`}
+                      className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-soft-fg)]">
+                              {role.loopLabel}
+                            </span>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                              style={
+                                activeClaimsCount > 0
+                                  ? {
+                                      backgroundColor: 'var(--accent-emerald-soft)',
+                                      color: 'var(--accent-emerald)',
+                                    }
+                                  : {
+                                      backgroundColor: 'var(--accent-amber-soft, var(--bg-subtle))',
+                                      color: 'var(--accent-amber, var(--text-secondary))',
+                                    }
+                              }
+                            >
+                              {activeClaimsCount > 0
+                                ? `${activeClaimsCount} active`
+                                : 'Needs owner'}
+                            </span>
+                            <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                              Target: {role.targetMetric}
+                            </span>
+                          </div>
+                          <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                            {role.title}
+                          </h2>
+                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                            {role.summary}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            <strong className="text-[var(--text-secondary)]">First move:</strong>{' '}
+                            {role.suggestedAction}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyShareTemplate(role.key, role.shareTemplate)}
+                            className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                          >
+                            {copiedRoleKey === role.key ? (
+                              <Check className="h-3 w-3 text-[var(--accent-emerald)]" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>
+                              {copiedRoleKey === role.key ? 'Copied' : 'Copy Invite Blurb'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-expanded={isEditing}
+                            onClick={() => openRoleClaimForm(role.key, myClaim ?? undefined)}
+                            className={`bv-btn text-xs py-1 px-2.5 ${
+                              myClaim ? 'bv-btn-secondary' : 'bv-btn-primary'
+                            }`}
+                          >
+                            <span>{myClaim ? (isEditing ? 'Close' : 'Edit Claim') : 'Claim Role'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Claimed Squad List */}
+                      {claimsForRole.length > 0 ? (
+                        <div className="space-y-1.5 border-t border-[var(--border-default)] pt-2.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                            Active Squad ({claimsForRole.length})
+                          </p>
+                          <ul className="space-y-1.5">
+                            {claimsForRole.map((claim) => {
+                              const isMine = Boolean(user && claim.userId === user.id);
+                              const canModerate = Boolean(user && (isMine || user.role === 'admin'));
+                              return (
+                                <li
+                                  key={claim.id}
+                                  className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 px-2.5 py-2 flex flex-wrap items-start justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0 space-y-0.5 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-bold text-[var(--text-primary)]">
+                                        {claim.userName}
+                                      </span>
+                                      <span className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                        {claim.focusArea}
+                                      </span>
+                                      {claim.projectName ? (
+                                        <span className="rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-indigo)]">
+                                          Pool: {claim.projectName}
+                                        </span>
+                                      ) : null}
+                                      <span
+                                        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                        style={
+                                          claim.status === 'completed'
+                                            ? {
+                                                backgroundColor: 'var(--accent-emerald-soft)',
+                                                color: 'var(--accent-emerald)',
+                                              }
+                                            : {
+                                                backgroundColor: 'var(--bg-subtle)',
+                                                color: 'var(--text-secondary)',
+                                              }
+                                        }
+                                      >
+                                        {claim.status}
+                                      </span>
+                                    </div>
+                                    {claim.commitmentNote ? (
+                                      <p className="text-[11px] text-[var(--text-secondary)]">
+                                        {claim.commitmentNote}
+                                      </p>
+                                    ) : null}
+                                  </div>
+
+                                  {canModerate ? (
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleToggleClaimStatus(claim)}
+                                        className="bv-btn bv-btn-secondary text-[10px] py-0.5 px-2"
+                                      >
+                                        {claim.status === 'completed'
+                                          ? 'Reopen'
+                                          : 'Mark Milestone Done'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleReleaseRoleClaim(claim.id)}
+                                        className="bv-btn bv-btn-ghost text-[10px] py-0.5 px-2 text-[var(--accent-rose)]"
+                                      >
+                                        {isMine ? 'Leave Role' : 'Remove'}
+                                      </button>
+                                    </div>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {/* Inline Claim / Update Form */}
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => void handleSaveRoleClaim(e, role.key)}
+                          aria-label={`Claim or update ${role.title}`}
+                          className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-2.5"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`${baseId}-role-focus-${role.key}`}
+                                className="block text-xs font-semibold text-[var(--text-secondary)]"
+                              >
+                                Focus niche / community *
+                              </label>
+                              <input
+                                id={`${baseId}-role-focus-${role.key}`}
+                                name="focusArea"
+                                required
+                                minLength={3}
+                                maxLength={120}
+                                value={claimFocusArea}
+                                onChange={(e) => setClaimFocusArea(e.target.value)}
+                                placeholder="e.g. Indie Skill-Swap Pool or Portland Audio"
+                                className="bv-input text-xs"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`${baseId}-role-pool-${role.key}`}
+                                className="block text-xs font-semibold text-[var(--text-secondary)]"
+                              >
+                                Linked Shared Pool (optional)
+                              </label>
+                              <select
+                                id={`${baseId}-role-pool-${role.key}`}
+                                name="projectId"
+                                value={claimProjectId}
+                                onChange={(e) => setClaimProjectId(e.target.value)}
+                                className="bv-select text-xs"
+                              >
+                                <option value="">None (general community)</option>
+                                {sharedPools.map((pool) => (
+                                  <option key={pool.id} value={pool.id}>
+                                    {pool.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`${baseId}-role-note-${role.key}`}
+                              className="block text-xs font-semibold text-[var(--text-secondary)]"
+                            >
+                              First move / commitment note (optional)
+                            </label>
+                            <input
+                              id={`${baseId}-role-note-${role.key}`}
+                              name="commitmentNote"
+                              maxLength={280}
+                              value={claimNote}
+                              onChange={(e) => setClaimNote(e.target.value)}
+                              placeholder="What are you seeding or recruiting first?"
+                              className="bv-input text-xs"
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingRoleKey(null)}
+                              className="bv-btn bv-btn-ghost text-xs py-1"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={savingClaim}
+                              className="bv-btn bv-btn-primary text-xs py-1"
+                            >
+                              {savingClaim
+                                ? 'Saving…'
+                                : myClaim
+                                  ? 'Save Role Update'
+                                  : 'Confirm Role Claim'}
+                            </button>
+                          </div>
+                        </form>
+                      ) : null}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Community Growth Campaigns */}
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Community Growth Campaigns ({growthEntries.length})
+                </h2>
+                <a
+                  href={`${OPEN_SOURCE_REPO_URL}/blob/main/docs/VIRAL_GROWTH_STRATEGY.md`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
+                >
+                  <span>Full Growth Playbook</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+
+              {growthEntries.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)] py-3 text-center">
+                  No growth campaigns yet — propose one above!
+                </p>
+              ) : (
+                growthEntries.map((entry) => {
+                  const badge = STATUS_BADGE_STYLES[entry.status];
+                  return (
+                    <article
+                      key={entry.id}
+                      className="rounded-xl border border-[var(--border-default)] p-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--brand-soft-fg)]">
+                            growth
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            style={{ backgroundColor: badge.bg, color: badge.fg }}
+                          >
+                            {entry.status}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            by {entry.authorName}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-[var(--text-primary)]">{entry.title}</h3>
+                        <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                          {entry.summary}
+                        </p>
+                        {entry.externalUrl ? (
+                          <a
+                            href={entry.externalUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--brand-primary)] hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>Campaign link</span>
+                          </a>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleVote(entry)}
+                          className={`bv-btn text-xs px-2.5 py-1 ${
+                            entry.votedByMe ? 'bv-btn-primary' : 'bv-btn-secondary'
+                          }`}
+                          aria-label={`Upvote ${entry.title}`}
+                        >
+                          <ThumbsUp className="h-3 w-3" />
+                          <span>{entry.votesCount}</span>
+                        </button>
+
+                        {user?.role === 'admin' ? (
+                          <select
+                            aria-label={`Status for ${entry.title}`}
+                            value={entry.status}
+                            onChange={(e) =>
+                              void handleStatusChange(entry.id, e.target.value as CollabEntryStatus)
+                            }
+                            className="bv-select text-[10px] py-0.5 px-1.5 w-24"
+                          >
+                            {COLLAB_ENTRY_STATUSES.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

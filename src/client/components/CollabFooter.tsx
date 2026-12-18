@@ -1,4 +1,4 @@
-import { FlaskConical, GitBranch, Network, Sparkles } from 'lucide-react';
+import { FlaskConical, GitBranch, Network, Sparkles, Users } from 'lucide-react';
 import type { CollabTab } from '../features/OpenCollabModal';
 
 interface CollabFooterProps {
@@ -85,6 +85,15 @@ export function CollabFooter({
           >
             <GitBranch className="h-3 w-3" />
             <span>Co-Design</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenCollab('growth')}
+            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
+          >
+            <Users className="h-3 w-3" />
+            <span>Growth &amp; Roles</span>
           </button>
 
           <button
