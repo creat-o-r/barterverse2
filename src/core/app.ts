@@ -800,8 +800,6 @@ export function createApp(ports: AppPorts) {
       }
     );
 
-  const updateLocationSchema = createLocationSchema.partial();
-
   const createBlockSchema = z.object({
     blockedUserId: z.string().min(1),
     reason: z.string().max(500).optional().default(''),
