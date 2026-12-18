@@ -492,8 +492,21 @@ export function TradesView({
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                    <span>
-                      {t.cycleDepth}-way · {acc}/{t.participants.length} agreed
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>
+                        {t.cycleDepth}-way · {acc}/{t.participants.length} agreed
+                      </span>
+                      {t.proposalKind === 'partial' ? (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[9px] font-bold"
+                          style={{
+                            backgroundColor: 'var(--accent-indigo-soft)',
+                            color: 'var(--accent-indigo)',
+                          }}
+                        >
+                          Partial
+                        </span>
+                      ) : null}
                     </span>
                     {isActiveStatus(t.status) ? (
                       <span>{formatTimeRemaining(t.expiresAt)}</span>
@@ -518,9 +531,23 @@ export function TradesView({
               {/* Trade Header */}
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
-                  <h2 className="text-lg font-extrabold text-[var(--text-primary)]">
-                    {activeTrade.title}
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-extrabold text-[var(--text-primary)]">
+                      {activeTrade.title}
+                    </h2>
+                    {activeTrade.proposalKind === 'partial' ? (
+                      <span
+                        data-testid="trade-partial-badge"
+                        className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                        style={{
+                          backgroundColor: 'var(--accent-indigo-soft)',
+                          color: 'var(--accent-indigo)',
+                        }}
+                      >
+                        Partial / Sub-Offer
+                      </span>
+                    ) : null}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
                     <span>
                       {acceptedCount} of {totalParticipants} agreed
@@ -781,9 +808,26 @@ export function TradesView({
                               loading="lazy"
                             />
                           ) : null}
-                          <p className="text-sm font-bold text-[var(--text-primary)] truncate min-w-0">
-                            {leg.itemName || leg.itemId}
-                          </p>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-[var(--text-primary)] truncate">
+                              {leg.itemName || leg.itemId}
+                            </p>
+                            {leg.subItemName ? (
+                              <p className="text-[11px] font-semibold text-[var(--brand-primary)] truncate">
+                                Sub-listing: {leg.subItemName}
+                              </p>
+                            ) : null}
+                            {leg.specifiedScope ? (
+                              <p className="text-[11px] text-[var(--accent-indigo)] font-medium mt-0.5">
+                                Partial scope: {leg.specifiedScope}
+                              </p>
+                            ) : null}
+                            {leg.isPartial ? (
+                              <p className="text-[10px] text-[var(--text-muted)]">
+                                Partial · general listing stays open
+                              </p>
+                            ) : null}
+                          </div>
                         </div>
                       </div>
                     );

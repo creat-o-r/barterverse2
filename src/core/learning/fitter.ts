@@ -54,6 +54,8 @@ function specToCandidate(spec: GoldenFixtureItemSpec): CandidateItemRecord {
       maxDistanceKm: spec.maxDistanceKm ?? 25,
     },
     intent: spec.intent,
+    listingScope: spec.listingScope ?? 'specific',
+    parentItemId: spec.parentItemId ?? null,
     itemKind: spec.itemKind,
     flexibility: spec.flexibility,
     condition: spec.condition,

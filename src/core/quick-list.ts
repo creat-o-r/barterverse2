@@ -4,12 +4,14 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  LISTING_SCOPES,
   inferEstimatedValueTier,
   type DeliveryMethod,
   type Flexibility,
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ListingScope,
 } from './domain/types';
 
 export interface QuickListReturnWant {
@@ -17,6 +19,17 @@ export interface QuickListReturnWant {
   category: string;
   description?: string;
   flexibility?: Flexibility;
+  estimatedValueTier?: number;
+}
+
+export interface QuickListSubListing {
+  name: string;
+  category?: string;
+  description?: string;
+  itemKind?: ItemKind;
+  flexibility?: Flexibility;
+  condition?: ItemCondition;
+  specifications?: Record<string, string>;
   estimatedValueTier?: number;
 }
 
@@ -31,6 +44,8 @@ export interface QuickListDraft {
   clientId: string;
   existingItemId?: string | null;
   intent: ItemIntent;
+  listingScope?: ListingScope;
+  parentItemId?: string | null;
   itemKind: ItemKind;
   flexibility: Flexibility;
   condition: ItemCondition;
@@ -44,6 +59,7 @@ export interface QuickListDraft {
   desiredCategories: string[];
   desiredSummary?: string;
   returnWants: QuickListReturnWant[];
+  subListings?: QuickListSubListing[];
 }
 
 export interface QuickListChatTurn {
@@ -83,6 +99,7 @@ Rules:
 2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications, desiredCategories, desiredSummary, returnWants; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (ONLY if currentDrafts is non-empty and no card changed).
 3. Output exact canonical enums:
    - intent: "offer_trade" | "offer_gift" | "want" (default to "offer_trade" unless the user clearly states giving away / gifting or wanting / looking for)
+   - listingScope: "specific" | "general" (use "general" when the user describes an umbrella/general pool, broad ongoing service, or multi-item bundle open to partial swaps; default "specific")
    - itemKind: "physical" | "service" | "digital"
    - flexibility: "strict" | "category" | "any" (MUST be "any" when intent is "offer_gift")
    - condition: "new" | "like_new" | "good" | "fair" | "for_parts" | "not_applicable" (use "for_parts" for broken/damaged/non-working/needs-repair physical items; use "not_applicable" for service or digital items)
@@ -92,7 +109,8 @@ Rules:
 6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
 7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
 8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).
-9. When images are attached ("attachedImages" metadata and vision inputs) and currentDrafts is empty, ALWAYS visually inspect the photos and emit at least 1 concrete listing card in "extractedItems" — NEVER return an empty "extractedItems" array or action "no_change", even when userMessage has no extra notes. Always give each photographed item a specific, descriptive "name" and "description" based on what is visible (never generic placeholders like "Photographed Item"), along with brand, model, category, visible condition, specs (such as color, size, quantity, material, or mount), and accessories. If a detail is ambiguous (such as exact contents or container vs. contents), create the best-effort draft card anyway and ask a concise clarifying question in "assistantReply". When "existingDraftImages" is present during refinement of an existing card, use the vision inputs to inspect and update that card's details. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).`;
+9. When images are attached ("attachedImages" metadata and vision inputs) and currentDrafts is empty, ALWAYS visually inspect the photos and emit at least 1 concrete listing card in "extractedItems" — NEVER return an empty "extractedItems" array or action "no_change", even when userMessage has no extra notes. Always give each photographed item a specific, descriptive "name" and "description" based on what is visible (never generic placeholders like "Photographed Item"), along with brand, model, category, visible condition, specs (such as color, size, quantity, material, or mount), and accessories. If a detail is ambiguous (such as exact contents or container vs. contents), create the best-effort draft card anyway and ask a concise clarifying question in "assistantReply". When "existingDraftImages" is present during refinement of an existing card, use the vision inputs to inspect and update that card's details. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).
+10. When listingScope is "general" and the user mentions specific sub-items inside it, optionally include them in "subListings" (array of { name, category, description, condition }).`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
   type: 'object',
@@ -109,6 +127,8 @@ export const QUICK_LIST_JSON_SCHEMA = {
           clientId: { type: 'string' },
           existingItemId: { type: ['string', 'null'] },
           intent: { type: 'string', enum: [...ITEM_INTENTS] },
+          listingScope: { type: 'string', enum: [...LISTING_SCOPES] },
+          parentItemId: { type: ['string', 'null'] },
           itemKind: { type: 'string', enum: [...ITEM_KINDS] },
           flexibility: { type: 'string', enum: [...FLEXIBILITIES] },
           condition: { type: 'string', enum: [...ITEM_CONDITIONS] },
@@ -139,6 +159,19 @@ export const QUICK_LIST_JSON_SCHEMA = {
                 estimatedValueTier: { type: 'integer', minimum: 1, maximum: 5 },
               },
               required: ['name', 'category'],
+            },
+          },
+          subListings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                category: { type: 'string' },
+                description: { type: 'string' },
+                condition: { type: 'string', enum: [...ITEM_CONDITIONS] },
+              },
+              required: ['name'],
             },
           },
         },
@@ -373,6 +406,26 @@ export function inferConditionFromText(text: string, itemKind: ItemKind): ItemCo
   return 'good';
 }
 
+function normalizeListingScopeValue(val: unknown): ListingScope | undefined {
+  if (isEnumValue(LISTING_SCOPES, val)) return val;
+  if (typeof val !== 'string') return undefined;
+  const s = val.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (['general', 'umbrella', 'pool', 'broad', 'partial'].includes(s)) return 'general';
+  if (['specific', 'exact', 'single', 'sub_listing'].includes(s)) return 'specific';
+  return undefined;
+}
+
+function inferListingScopeFromText(text: string): ListingScope {
+  if (
+    /\b(general\s+listing|general\s+offer|general\s+want|gear\s+pool|various|assorted|ongoing\s+services?|open\s+to\s+partial)\b/i.test(
+      text
+    )
+  ) {
+    return 'general';
+  }
+  return 'specific';
+}
+
 function normalizeIntentValue(val: unknown): ItemIntent | undefined {
   if (isEnumValue(ITEM_INTENTS, val)) return val;
   if (typeof val !== 'string') return undefined;
@@ -506,6 +559,18 @@ export function normalizeQuickListDraft(
 
   const itemKind = normalizeItemKindValue(raw.itemKind) ?? fallbackDraft?.itemKind ?? 'physical';
   const intent = normalizeIntentValue(raw.intent) ?? fallbackDraft?.intent ?? 'offer_trade';
+  const listingScope =
+    normalizeListingScopeValue(raw.listingScope) ??
+    fallbackDraft?.listingScope ??
+    inferListingScopeFromText(`${rawName} ${rawDesc} ${sourceText}`);
+  const parentItemId =
+    listingScope === 'general'
+      ? null
+      : raw.parentItemId === null
+        ? null
+        : typeof raw.parentItemId === 'string' && raw.parentItemId.trim()
+          ? raw.parentItemId.trim()
+          : fallbackDraft?.parentItemId ?? null;
 
   let condition = normalizeConditionValue(raw.condition);
   if (itemKind !== 'physical') {
@@ -664,6 +729,34 @@ export function normalizeQuickListDraft(
       ? [...fallbackDraft.imageUrls]
       : undefined;
 
+  const subListings: QuickListSubListing[] = [];
+  if (listingScope === 'general') {
+    const srcSubs = Array.isArray(raw.subListings)
+      ? raw.subListings
+      : fallbackDraft?.subListings ?? [];
+    for (const sub of srcSubs.slice(0, 10)) {
+      if (!sub || typeof sub !== 'object') continue;
+      const rec = sub as Record<string, unknown>;
+      const sName = typeof rec.name === 'string' ? rec.name.trim() : '';
+      if (sName.length < 2) continue;
+      const sCat =
+        typeof rec.category === 'string' && rec.category.trim()
+          ? rec.category.trim().slice(0, 80)
+          : category;
+      const sDesc =
+        typeof rec.description === 'string' && rec.description.trim()
+          ? rec.description.trim().slice(0, 4000)
+          : undefined;
+      const sCond = normalizeConditionValue(rec.condition);
+      subListings.push({
+        name: sName.slice(0, 180),
+        category: sCat,
+        ...(sDesc ? { description: sDesc } : {}),
+        ...(sCond ? { condition: sCond } : {}),
+      });
+    }
+  }
+
   return {
     clientId:
       typeof raw.clientId === 'string' && raw.clientId.trim()
@@ -671,6 +764,8 @@ export function normalizeQuickListDraft(
         : fallbackDraft?.clientId || generateClientId(),
     ...(existingItemId ? { existingItemId } : {}),
     intent,
+    listingScope,
+    ...(parentItemId ? { parentItemId } : {}),
     itemKind,
     flexibility,
     condition,
@@ -684,6 +779,7 @@ export function normalizeQuickListDraft(
     desiredCategories,
     ...(desiredSummary ? { desiredSummary } : {}),
     returnWants,
+    ...(subListings.length > 0 ? { subListings } : {}),
   };
 }
 
@@ -889,6 +985,7 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
     }
 
     const condition = inferConditionFromText(mainPart, itemKind);
+    const listingScope = inferListingScopeFromText(chunk);
     const specifications = extractSpecificationsFromText(mainPart);
     const category = inferCategoryFromText(mainPart);
     const { name, description } = buildCleanedHeuristicListing(mainPart, specifications, condition);
@@ -936,8 +1033,9 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
     extractedItems.push({
       clientId: generateClientId(),
       intent,
+      listingScope,
       itemKind,
-      flexibility: intent === 'offer_gift' ? 'any' : 'category',
+      flexibility: intent === 'offer_gift' || listingScope === 'general' ? 'any' : 'category',
       condition,
       category,
       name,
@@ -968,6 +1066,9 @@ function describeDraftFieldDiff(prev: QuickListDraft, next: QuickListDraft): str
   const diffs: string[] = [];
   if (prev.name !== next.name) diffs.push(`renamed to "${next.name}"`);
   if (prev.intent !== next.intent) diffs.push(`intent ${prev.intent} -> ${next.intent}`);
+  if ((prev.listingScope ?? 'specific') !== (next.listingScope ?? 'specific')) {
+    diffs.push(`scope -> ${next.listingScope ?? 'specific'}`);
+  }
   if (prev.itemKind !== next.itemKind) diffs.push(`kind ${prev.itemKind} -> ${next.itemKind}`);
   if (prev.category !== next.category) diffs.push(`category -> ${next.category}`);
   if (prev.condition !== next.condition) {
@@ -1648,6 +1749,15 @@ export function parseOrRefineQuickListHeuristic(
         /\b(make\s+.*\bwant|switch\s+.*\bto\s+want|mark\s+as\s+wanted)\b/i.test(lower)
       ) {
         next.intent = 'want';
+        touched = true;
+      }
+
+      if (/\b(make|switch|set)\s+.*\bgeneral(?:\s+listing)?\b|\bgeneral\s+listing\b/i.test(lower)) {
+        next.listingScope = 'general';
+        next.parentItemId = null;
+        touched = true;
+      } else if (/\b(make|switch|set)\s+.*\bspecific(?:\s+listing)?\b/i.test(lower)) {
+        next.listingScope = 'specific';
         touched = true;
       }
 

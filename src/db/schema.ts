@@ -22,9 +22,11 @@ import {
   type ItemIntent,
   type ItemKind,
   type ItemStatus,
+  type ListingScope,
   type LogisticsPreferences,
   type NotificationKind,
   type OutcomeEventType,
+  type ProposalKind,
   type RawEdgeFeatures,
   type StrategyWeights,
   type TradeStatus,
@@ -136,6 +138,8 @@ export const items = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     intent: text('intent').$type<ItemIntent>().notNull(),
+    listingScope: text('listing_scope').$type<ListingScope>().notNull().default('specific'),
+    parentItemId: text('parent_item_id'),
     itemKind: text('item_kind').$type<ItemKind>().notNull().default('physical'),
     flexibility: text('flexibility').$type<Flexibility>().notNull().default('category'),
     condition: text('condition').$type<ItemCondition>().notNull().default('good'),
@@ -170,6 +174,8 @@ export const items = pgTable(
     index('items_owner_status_idx').on(t.ownerId, t.status),
     index('items_intent_status_idx').on(t.intent, t.status),
     index('items_linked_offer_idx').on(t.linkedOfferId),
+    index('items_parent_item_idx').on(t.parentItemId),
+    index('items_scope_status_idx').on(t.listingScope, t.status),
   ]
 );
 
@@ -379,6 +385,7 @@ export const tradeOffers = pgTable(
     title: text('title').notNull(),
     notes: text('notes').notNull().default(''),
     status: text('status').$type<TradeStatus>().notNull().default('pending'),
+    proposalKind: text('proposal_kind').$type<ProposalKind>().notNull().default('full'),
     cycleDepth: integer('cycle_depth').notNull().default(2),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -404,6 +411,9 @@ export const tradeLegs = pgTable(
       .notNull()
       .references(() => items.id, { onDelete: 'cascade' }),
     wantItemId: text('want_item_id').references(() => items.id, { onDelete: 'set null' }),
+    isPartial: boolean('is_partial').notNull().default(false),
+    specifiedScope: text('specified_scope'),
+    subItemId: text('sub_item_id').references(() => items.id, { onDelete: 'set null' }),
   },
   (t) => [
     index('trade_legs_offer_idx').on(t.tradeOfferId),

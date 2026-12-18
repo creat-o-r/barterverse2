@@ -7,6 +7,7 @@ import {
   Filter,
   Gift,
   Globe,
+  Layers,
   MapPin,
   MessageCircle,
   Package,
@@ -25,10 +26,12 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  LISTING_SCOPES,
   type DeliveryMethod,
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ListingScope,
 } from '../../core/domain/types';
 import { TrustBadge } from '../components/TrustBadge';
 import {
@@ -119,6 +122,7 @@ export function DiscoverView({
   const [filters, setFilters] = useState<ItemsFilterParams>({
     q: '',
     intent: '',
+    listingScope: '',
     category: '',
     itemKind: '',
     condition: '',
@@ -185,6 +189,7 @@ export function DiscoverView({
       ...prev,
       q: '',
       intent: '',
+      listingScope: '',
       hasImages: false,
       category: '',
       itemKind: '',
@@ -198,6 +203,7 @@ export function DiscoverView({
 
   const items = data?.items ?? [];
   const activeAdvancedFilterCount = [
+    filters.listingScope,
     filters.category,
     filters.itemKind,
     filters.condition,
@@ -206,7 +212,7 @@ export function DiscoverView({
     filters.minScore,
   ].filter((v) => v !== undefined && v !== null && v !== '').length;
   const hasAnyActiveFilter = Boolean(
-    filters.q || filters.intent || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages)
+    filters.q || filters.intent || filters.listingScope || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages)
   );
   const activeSearchText = filters.q || searchInput.trim();
   const isDraftConversational =
@@ -490,15 +496,42 @@ export function DiscoverView({
             <button
               type="button"
               onClick={() =>
-                setFilters((p) => ({ ...p, intent: '', ownerId: '', hasImages: false, page: 1 }))
+                setFilters((p) => ({
+                  ...p,
+                  intent: '',
+                  listingScope: '',
+                  ownerId: '',
+                  hasImages: false,
+                  page: 1,
+                }))
               }
               className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                !filters.intent && !filters.ownerId && !(experimentsMode && filters.hasImages)
+                !filters.intent && !filters.listingScope && !filters.ownerId && !(experimentsMode && filters.hasImages)
                   ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                   : 'bv-btn-secondary'
               }`}
             >
               All Listings
+            </button>
+            <button
+              type="button"
+              data-testid="filter-general-scope"
+              aria-pressed={filters.listingScope === 'general'}
+              onClick={() =>
+                setFilters((p) => ({
+                  ...p,
+                  listingScope: p.listingScope === 'general' ? '' : 'general',
+                  page: 1,
+                }))
+              }
+              className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                filters.listingScope === 'general'
+                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>General Pools</span>
             </button>
             {experimentsMode ? (
               <button
@@ -726,6 +759,30 @@ export function DiscoverView({
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                Listing Scope
+              </label>
+              <select
+                value={filters.listingScope ?? ''}
+                onChange={(e) =>
+                  setFilters((p) => ({
+                    ...p,
+                    listingScope: e.target.value as ListingScope | '',
+                    page: 1,
+                  }))
+                }
+                className="bv-select text-xs"
+              >
+                <option value="">All Scopes</option>
+                {LISTING_SCOPES.map((s) => (
+                  <option key={s} value={s}>
+                    {s === 'general' ? 'General Listings' : 'Specific Listings'}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         ) : null}
       </div>
@@ -921,6 +978,25 @@ export function DiscoverView({
                             <BadgeIcon className="w-3 h-3" />
                             {badgeText}
                           </span>
+                          {item.listingScope === 'general' ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                              style={{
+                                backgroundColor: 'var(--accent-indigo-soft)',
+                                color: 'var(--accent-indigo)',
+                              }}
+                            >
+                              <Layers className="w-3 h-3" aria-hidden="true" />
+                              <span>
+                                General
+                                {item.subListingCount ? ` · ${item.subListingCount} sub` : ''}
+                              </span>
+                            </span>
+                          ) : item.parentItemId ? (
+                            <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                              Sub-listing{item.parentItemName ? ` · ${item.parentItemName}` : ''}
+                            </span>
+                          ) : null}
                           {experimentsMode && isOwn && !isMyListings ? (
                             <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-secondary)]">
                               Yours

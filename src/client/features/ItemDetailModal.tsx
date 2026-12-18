@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -31,7 +31,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ITEM_CONDITIONS, type Flexibility, type ItemCondition, type ItemKind } from '../../core/domain/types';
+import {
+  ITEM_CONDITIONS,
+  type Flexibility,
+  type ItemCondition,
+  type ItemKind,
+  type ListingScope,
+} from '../../core/domain/types';
 import { CommsThread } from '../components/CommsThread';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
@@ -170,6 +176,7 @@ export function ItemDetailModal({
   onOpenTrade,
   onNotify,
 }: ItemDetailModalProps) {
+  const qc = useQueryClient();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const [copied, setCopied] = useState(false);
@@ -178,6 +185,13 @@ export function ItemDetailModal({
   const [reportReason, setReportReason] = useState('');
   const [proposeMyItemId, setProposeMyItemId] = useState('');
   const [proposeNotes, setProposeNotes] = useState('');
+  const [isPartialOffer, setIsPartialOffer] = useState(false);
+  const [specifiedScope, setSpecifiedScope] = useState('');
+  const [targetSubListingId, setTargetSubListingId] = useState('');
+  const [showAddSubForm, setShowAddSubForm] = useState(false);
+  const [subName, setSubName] = useState('');
+  const [subDesc, setSubDesc] = useState('');
+  const [savingSub, setSavingSub] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -187,10 +201,19 @@ export function ItemDetailModal({
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('');
   const [editCondition, setEditCondition] = useState<ItemCondition>('good');
+  const [editListingScope, setEditListingScope] = useState<ListingScope>('specific');
   const [editDescription, setEditDescription] = useState('');
   const [editDesiredSummary, setEditDesiredSummary] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [autoFilling, setAutoFilling] = useState(false);
+
+  const detailQuery = useQuery({
+    queryKey: ['item-detail', item?.id],
+    queryFn: () => api.getItem(item!.id),
+    enabled: Boolean(item?.id),
+  });
+
+  const detailItem = detailQuery.data?.item ?? item;
 
   useEffect(() => {
     setActivePhotoIdx(0);
@@ -199,13 +222,19 @@ export function ItemDetailModal({
     setConfirmDelete(false);
     setShowShareFallback(false);
     setShowReportForm(false);
+    setShowAddSubForm(false);
+    setSubName('');
+    setSubDesc('');
+    setIsPartialOffer(detailItem?.listingScope === 'general');
+    setSpecifiedScope('');
+    setTargetSubListingId('');
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, [item?.id]);
+  }, [item?.id, item?.listingScope]);
 
   // Arrow-key gallery navigation + Escape to close zoomed photo cleanly
-  const photoCount = item?.imageUrls.length ?? 0;
+  const photoCount = detailItem?.imageUrls.length ?? 0;
   useEffect(() => {
-    if (!item) return undefined;
+    if (!detailItem) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping =
@@ -228,9 +257,9 @@ export function ItemDetailModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, lightboxOpen, photoCount]);
+  }, [detailItem, lightboxOpen, photoCount]);
 
-  const isOwn = Boolean(user && item && user.id === item.ownerId);
+  const isOwn = Boolean(user && detailItem && user.id === detailItem.ownerId);
 
   const myItemsQuery = useQuery({
     queryKey: ['my-available-items', user?.id],
@@ -240,34 +269,34 @@ export function ItemDetailModal({
         status: 'available',
         limit: 50,
       }),
-    enabled: Boolean(user && item && !isOwn),
+    enabled: Boolean(user && detailItem && !isOwn),
   });
 
   const moreFromOwnerQuery = useQuery({
-    queryKey: ['owner-other-items', item?.ownerId],
+    queryKey: ['owner-other-items', detailItem?.ownerId],
     queryFn: () =>
       api.listItems({
-        ownerId: item!.ownerId,
+        ownerId: detailItem!.ownerId,
         status: 'available',
         limit: 5,
       }),
-    enabled: Boolean(item),
+    enabled: Boolean(detailItem),
     staleTime: 30_000,
   });
 
   const similarItemsQuery = useQuery({
-    queryKey: ['similar-category-items', item?.category],
+    queryKey: ['similar-category-items', detailItem?.category],
     queryFn: () =>
       api.listItems({
-        category: item!.category,
+        category: detailItem!.category,
         status: 'available',
         limit: 5,
       }),
-    enabled: Boolean(item),
+    enabled: Boolean(detailItem),
     staleTime: 30_000,
   });
 
-  if (!item) {
+  if (!detailItem) {
     return (
       <ModalDialog open={false} onClose={onClose} title="Item" size="full" hideHeader>
         <div />
@@ -275,15 +304,40 @@ export function ItemDetailModal({
     );
   }
 
-  const badge = intentBadge(item.intent);
-  const shareUrl = `${window.location.origin}/items/${encodeURIComponent(item.id)}`;
-  const shareText = `${item.name} on BarterVerse v2 — ${item.intent.replace('_', ' ')}`;
+  const currentItem = detailItem;
+  const badge = intentBadge(currentItem.intent);
+  const shareUrl = `${window.location.origin}/items/${encodeURIComponent(currentItem.id)}`;
+  const shareText = `${currentItem.name} on BarterVerse v2 — ${currentItem.intent.replace('_', ' ')}`;
+
+  async function handleAddSubListing(e: React.FormEvent) {
+    e.preventDefault();
+    if (subName.trim().length < 2) return;
+    setSavingSub(true);
+    try {
+      const res = await api.createSubListing(currentItem.id, {
+        name: subName.trim(),
+        category: currentItem.category,
+        description: subDesc.trim() || undefined,
+        specifications: {},
+      });
+      setSubName('');
+      setSubDesc('');
+      setShowAddSubForm(false);
+      await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
+      await qc.invalidateQueries({ queryKey: ['items'] });
+      onNotify('success', 'Sub-listing added', res.item.name);
+    } catch (err) {
+      onNotify('error', 'Failed to add sub-listing', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingSub(false);
+    }
+  }
 
   async function handleShare() {
     if (navigator.share) {
       try {
         await navigator.share({
-          title: item?.name ?? 'BarterVerse Listing',
+          title: currentItem.name ?? 'BarterVerse Listing',
           text: shareText,
           url: shareUrl,
         });
@@ -307,22 +361,56 @@ export function ItemDetailModal({
   }
 
   async function handleProposeDirectTrade() {
-    if (!user || !item) return;
+    if (!user) return;
     const myItems = myItemsQuery.data?.items ?? [];
     const selectedId = proposeMyItemId || myItems[0]?.id;
+    const cleanScope = specifiedScope.trim() || null;
+    const chosenSubId =
+      currentItem.listingScope === 'general' && targetSubListingId ? targetSubListingId : null;
+    const effectivePartial =
+      currentItem.listingScope === 'general' ? !chosenSubId : isPartialOffer;
 
     setBusy(true);
     try {
-      if (item.intent === 'offer_gift') {
+      if (currentItem.intent === 'offer_gift') {
         await api.createTrade({
-          title: `Gift Claim: ${item.name}`,
-          notes: proposeNotes.trim() || `Requesting ${item.name} via Gift It Forward.`,
+          title: chosenSubId
+            ? `Gift Claim (Sub-listing): ${currentItem.name}`
+            : `Gift Claim: ${currentItem.name}`,
+          notes: proposeNotes.trim() || `Requesting ${currentItem.name} via Gift It Forward.`,
+          proposalKind: effectivePartial ? 'partial' : 'full',
           cycleDepth: 2,
           legs: [
             {
-              fromUserId: item.ownerId,
+              fromUserId: currentItem.ownerId,
               toUserId: user.id,
-              itemId: item.id,
+              itemId: currentItem.id,
+              isPartial: effectivePartial,
+              specifiedScope: effectivePartial ? cleanScope : null,
+              subItemId: chosenSubId,
+            },
+          ],
+        });
+      } else if (currentItem.intent === 'want') {
+        if (!selectedId) {
+          onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
+          return;
+        }
+        await api.createTrade({
+          title: effectivePartial
+            ? `Partial Offer for Want: ${currentItem.name}`
+            : `Offer for Want: ${currentItem.name}`,
+          notes: proposeNotes.trim(),
+          proposalKind: effectivePartial || currentItem.listingScope === 'general' ? 'partial' : 'full',
+          cycleDepth: 2,
+          legs: [
+            {
+              fromUserId: user.id,
+              toUserId: currentItem.ownerId,
+              itemId: selectedId,
+              wantItemId: chosenSubId ?? currentItem.id,
+              isPartial: effectivePartial || currentItem.listingScope === 'general',
+              specifiedScope: cleanScope,
             },
           ],
         });
@@ -331,27 +419,38 @@ export function ItemDetailModal({
           onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
           return;
         }
+        const subNameLabel = currentItem.subListings?.find((s) => s.id === chosenSubId)?.name;
         await api.createTrade({
-          title: `Swap: ${item.name}`,
+          title: chosenSubId
+            ? `Swap: ${subNameLabel || currentItem.name}`
+            : effectivePartial
+              ? `Partial Swap: ${currentItem.name}`
+              : `Swap: ${currentItem.name}`,
           notes: proposeNotes.trim(),
+          proposalKind: effectivePartial ? 'partial' : 'full',
           cycleDepth: 2,
           legs: [
             {
               fromUserId: user.id,
-              toUserId: item.ownerId,
+              toUserId: currentItem.ownerId,
               itemId: selectedId,
-              wantItemId: item.id,
+              wantItemId: chosenSubId ?? currentItem.id,
+              isPartial: isPartialOffer && currentItem.listingScope === 'specific',
+              specifiedScope: isPartialOffer && currentItem.listingScope === 'specific' ? cleanScope : null,
             },
             {
-              fromUserId: item.ownerId,
+              fromUserId: currentItem.ownerId,
               toUserId: user.id,
-              itemId: item.id,
+              itemId: currentItem.id,
               wantItemId: selectedId,
+              isPartial: effectivePartial,
+              specifiedScope: effectivePartial ? cleanScope : null,
+              subItemId: chosenSubId,
             },
           ],
         });
       }
-      onNotify('success', 'Trade proposal sent!', `Check Trades & Chat to coordinate with ${item.ownerName}.`);
+      onNotify('success', 'Trade proposal sent!', `Check Trades & Chat to coordinate with ${currentItem.ownerName}.`);
       onProposeTradeSuccess();
       onClose();
     } catch (err) {
@@ -362,11 +461,10 @@ export function ItemDetailModal({
   }
 
   async function handleDelete() {
-    if (!item) return;
     setBusy(true);
     try {
-      await api.deleteItem(item.id);
-      onNotify('success', 'Listing removed', item.name);
+      await api.deleteItem(currentItem.id);
+      onNotify('success', 'Listing removed', currentItem.name);
       onItemDeleted();
       onClose();
     } catch (err) {
@@ -377,11 +475,10 @@ export function ItemDetailModal({
   }
 
   async function handleBlockOwner() {
-    if (!item) return;
     setBusy(true);
     try {
-      await api.blockUser(item.ownerId, 'Blocked from item detail');
-      onNotify('info', `Blocked ${item.ownerName}`, 'Their items are now hidden from your matches.');
+      await api.blockUser(currentItem.ownerId, 'Blocked from item detail');
+      onNotify('info', `Blocked ${currentItem.ownerName}`, 'Their items are now hidden from your matches.');
       onItemDeleted();
       onClose();
     } catch (err) {
@@ -393,12 +490,12 @@ export function ItemDetailModal({
 
   async function handleSubmitReport(e: React.FormEvent) {
     e.preventDefault();
-    if (!item || !reportReason.trim()) return;
+    if (!reportReason.trim()) return;
     setBusy(true);
     try {
       await api.createReport({
         targetType: 'item',
-        targetId: item.id,
+        targetId: currentItem.id,
         reason: reportReason.trim(),
         severity: 'medium',
       });
@@ -413,14 +510,14 @@ export function ItemDetailModal({
   }
 
   async function handleOwnerImagesChange(nextUrls: string[]) {
-    if (!item) return;
     setSavingImages(true);
     try {
-      const res = await api.updateItem(item.id, { imageUrls: nextUrls });
+      const res = await api.updateItem(currentItem.id, { imageUrls: nextUrls });
       setActivePhotoIdx((prev) =>
         nextUrls.length === 0 ? 0 : Math.min(prev, nextUrls.length - 1)
       );
       onItemUpdated?.(res.item);
+      await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
       onNotify('success', 'Listing photos updated');
     } catch (err) {
       onNotify('error', 'Could not save photos', err instanceof Error ? err.message : undefined);
@@ -430,30 +527,31 @@ export function ItemDetailModal({
   }
 
   function startEditing() {
-    if (!item) return;
-    setEditName(item.name);
-    setEditCategory(item.category);
-    setEditCondition(item.condition);
-    setEditDescription(item.description);
-    setEditDesiredSummary(item.desiredSummary ?? '');
+    setEditName(currentItem.name);
+    setEditCategory(currentItem.category);
+    setEditCondition(currentItem.condition);
+    setEditListingScope(currentItem.listingScope ?? 'specific');
+    setEditDescription(currentItem.description);
+    setEditDesiredSummary(currentItem.desiredSummary ?? '');
     setEditing(true);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
     setSavingEdit(true);
     try {
-      const res = await api.updateItem(item.id, {
+      const res = await api.updateItem(currentItem.id, {
         name: editName.trim(),
         category: editCategory.trim(),
-        ...(item.itemKind === 'physical' ? { condition: editCondition } : {}),
+        ...(currentItem.itemKind === 'physical' ? { condition: editCondition } : {}),
+        listingScope: editListingScope,
         description: editDescription.trim(),
-        ...(item.intent === 'offer_trade'
+        ...(currentItem.intent === 'offer_trade'
           ? { desiredSummary: editDesiredSummary.trim() || null }
           : {}),
       });
       onItemUpdated?.(res.item);
+      await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
       setEditing(false);
       onNotify('success', 'Listing updated', res.item.name);
     } catch (err) {
@@ -464,11 +562,11 @@ export function ItemDetailModal({
   }
 
   async function handleAutoFillFromPhoto() {
-    if (!item || item.imageUrls.length === 0 || autoFilling) return;
+    if (currentItem.imageUrls.length === 0 || autoFilling) return;
     setAutoFilling(true);
     try {
       const res = await api.parseQuickList('', [], {
-        images: item.imageUrls.map((url) => ({ url })),
+        images: currentItem.imageUrls.map((url) => ({ url })),
       });
       const first = res.extractedItems?.[0];
       if (!first) {
@@ -478,7 +576,7 @@ export function ItemDetailModal({
       setEditName(first.name);
       setEditCategory(first.category);
       setEditDescription(first.description);
-      if (item.itemKind === 'physical') {
+      if (currentItem.itemKind === 'physical') {
         setEditCondition(first.condition);
       }
       onNotify('success', 'Filled listing details from photo', first.name);
@@ -494,34 +592,35 @@ export function ItemDetailModal({
   }
 
   const safePhotoIdx =
-    item.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, item.imageUrls.length - 1);
-  const specEntries = Object.entries(item.specifications ?? {});
-  const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== item.id);
+    currentItem.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, currentItem.imageUrls.length - 1);
+  const specEntries = Object.entries(currentItem.specifications ?? {});
+  const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== currentItem.id);
   const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
   const selectedMineItem = myOfferables.find((i) => i.id === selectedMineId) ?? null;
+  const availableSubListings = (currentItem.subListings ?? []).filter((s) => s.status === 'available');
 
   const moreFromOwner = (moreFromOwnerQuery.data?.items ?? [])
-    .filter((i) => i.id !== item.id)
+    .filter((i) => i.id !== currentItem.id)
     .slice(0, 4);
   const ownerItemIds = new Set(moreFromOwner.map((i) => i.id));
   const similarItems = (similarItemsQuery.data?.items ?? [])
-    .filter((i) => i.id !== item.id && !ownerItemIds.has(i.id))
+    .filter((i) => i.id !== currentItem.id && !ownerItemIds.has(i.id))
     .slice(0, 4);
 
-  const listedDateLabel = formatShortDate(item.createdAt);
-  const availableFromLabel = formatShortDate(item.availableFrom);
-  const availableUntilLabel = formatShortDate(item.availableUntil);
+  const listedDateLabel = formatShortDate(currentItem.createdAt);
+  const availableFromLabel = formatShortDate(currentItem.availableFrom);
+  const availableUntilLabel = formatShortDate(currentItem.availableUntil);
   const hasReturnWantsSection = Boolean(
-    item.desiredSummary ||
-      (item.desiredCategories && item.desiredCategories.length > 0) ||
-      (item.linkedReturnWants && item.linkedReturnWants.length > 0)
+    currentItem.desiredSummary ||
+      (currentItem.desiredCategories && currentItem.desiredCategories.length > 0) ||
+      (currentItem.linkedReturnWants && currentItem.linkedReturnWants.length > 0)
   );
 
   return (
     <ModalDialog
-      open={Boolean(item)}
+      open={Boolean(currentItem)}
       onClose={onClose}
-      title={item.name}
+      title={currentItem.name}
       size="full"
       hideHeader
       closedBy={lightboxOpen ? 'none' : 'any'}
@@ -544,9 +643,15 @@ export function ItemDetailModal({
             </button>
 
             <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] truncate border-l border-[var(--border-default)] pl-2.5">
-              <span className="font-semibold text-[var(--text-secondary)]">{item.category}</span>
+              <span className="font-semibold text-[var(--text-secondary)]">{currentItem.category}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatKindLabel(item.itemKind)}</span>
+              <span>{formatKindLabel(currentItem.itemKind)}</span>
+              {currentItem.listingScope === 'general' ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[var(--accent-indigo)]">General Pool</span>
+                </>
+              ) : null}
             </span>
           </div>
 
@@ -577,7 +682,7 @@ export function ItemDetailModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label={`Close ${item.name}`}
+              aria-label={`Close ${currentItem.name}`}
               className="bv-btn bv-btn-ghost p-1.5 rounded-lg"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -626,7 +731,7 @@ export function ItemDetailModal({
                   WhatsApp
                 </a>
                 <a
-                  href={`mailto:?subject=${encodeURIComponent(item.name)}&body=${encodeURIComponent(`${shareText}\n\n${shareUrl}`)}`}
+                  href={`mailto:?subject=${encodeURIComponent(currentItem.name)}&body=${encodeURIComponent(`${shareText}\n\n${shareUrl}`)}`}
                   className="bv-btn bv-btn-secondary text-xs py-1.5 no-underline"
                 >
                   <Mail className="w-3.5 h-3.5" />
@@ -639,12 +744,12 @@ export function ItemDetailModal({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
             {/* Left column: Hero gallery, listing details, return wants, specs, logistics, Q&A */}
             <div className="lg:col-span-7 xl:col-span-8 space-y-6 min-w-0">
-              {item.imageUrls.length > 0 ? (
+              {currentItem.imageUrls.length > 0 ? (
                 <div className="space-y-3" data-testid="item-detail-gallery">
                   <div className="relative aspect-[16/10] sm:aspect-[16/9] max-h-[520px] w-full overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-subtle)] shadow-sm">
                     <img
-                      src={item.imageUrls[safePhotoIdx]}
-                      alt={`${item.name} photo ${safePhotoIdx + 1}`}
+                      src={currentItem.imageUrls[safePhotoIdx]}
+                      alt={`${currentItem.name} photo ${safePhotoIdx + 1}`}
                       onClick={() => setLightboxOpen(true)}
                       className="w-full h-full object-contain cursor-zoom-in"
                     />
@@ -659,20 +764,21 @@ export function ItemDetailModal({
                       <span className="hidden sm:inline">Expand</span>
                     </button>
 
-                    {item.imageUrls.length > 1 ? (
+                    {currentItem.imageUrls.length > 1 ? (
                       <>
                         <span
                           data-testid="item-detail-photo-counter"
                           className="absolute bottom-3 right-3 rounded-full bg-black/70 text-white px-3 py-1 text-xs font-semibold"
                         >
-                          {safePhotoIdx + 1} / {item.imageUrls.length}
+                          {safePhotoIdx + 1} / {currentItem.imageUrls.length}
                         </span>
                         <button
                           type="button"
                           aria-label="Previous photo"
                           onClick={() =>
                             setActivePhotoIdx(
-                              (safePhotoIdx - 1 + item.imageUrls.length) % item.imageUrls.length
+                              (safePhotoIdx - 1 + currentItem.imageUrls.length) %
+                                currentItem.imageUrls.length
                             )
                           }
                           className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/85 p-2 border-0 cursor-pointer"
@@ -683,7 +789,7 @@ export function ItemDetailModal({
                           type="button"
                           aria-label="Next photo"
                           onClick={() =>
-                            setActivePhotoIdx((safePhotoIdx + 1) % item.imageUrls.length)
+                            setActivePhotoIdx((safePhotoIdx + 1) % currentItem.imageUrls.length)
                           }
                           className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/60 text-white hover:bg-black/85 p-2 border-0 cursor-pointer"
                         >
@@ -693,9 +799,9 @@ export function ItemDetailModal({
                     ) : null}
                   </div>
 
-                  {item.imageUrls.length > 1 ? (
+                  {currentItem.imageUrls.length > 1 ? (
                     <div className="flex flex-wrap gap-2">
-                      {item.imageUrls.map((url, idx) => (
+                      {currentItem.imageUrls.map((url, idx) => (
                         <button
                           key={`${url}-${idx}`}
                           type="button"
@@ -721,7 +827,7 @@ export function ItemDetailModal({
                   <ListingImagePicker
                     compact
                     label="Manage Photos"
-                    images={item.imageUrls}
+                    images={currentItem.imageUrls}
                     disabled={savingImages}
                     onChange={handleOwnerImagesChange}
                     onNotify={onNotify}
@@ -739,17 +845,43 @@ export function ItemDetailModal({
                   >
                     {badge.label}
                   </span>
+                  {currentItem.listingScope === 'general' ? (
+                    <span
+                      data-testid="detail-scope-general"
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold"
+                      style={{
+                        backgroundColor: 'var(--accent-indigo-soft)',
+                        color: 'var(--accent-indigo)',
+                      }}
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>General Listing</span>
+                    </span>
+                  ) : currentItem.parentItem ? (
+                    <button
+                      type="button"
+                      data-testid="detail-parent-link"
+                      onClick={() => onSelectItem?.(currentItem.parentItem!)}
+                      className="rounded-full px-2.5 py-1 text-xs font-semibold bg-[var(--accent-indigo-soft)] text-[var(--accent-indigo)] border-0 cursor-pointer hover:opacity-85"
+                    >
+                      Sub-listing of: {currentItem.parentItem.name}
+                    </button>
+                  ) : currentItem.parentItemName ? (
+                    <span className="rounded-full px-2.5 py-1 text-xs font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                      Sub-listing of: {currentItem.parentItemName}
+                    </span>
+                  ) : null}
                   <span
                     className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                      item.status === 'available'
+                      currentItem.status === 'available'
                         ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
                         : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {item.status === 'available' ? 'Available' : item.status}
+                    {currentItem.status === 'available' ? 'Available' : currentItem.status}
                   </span>
                   <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-                    {item.category}
+                    {currentItem.category}
                   </span>
                   {listedDateLabel ? (
                     <span className="text-xs text-[var(--text-muted)] ml-auto">
@@ -759,7 +891,7 @@ export function ItemDetailModal({
                 </div>
 
                 <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--text-primary)] m-0 leading-tight">
-                  {item.name}
+                  {currentItem.name}
                 </h1>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -769,7 +901,7 @@ export function ItemDetailModal({
                       Type
                     </span>
                     <p className="text-xs font-bold text-[var(--text-primary)] m-0">
-                      {formatKindLabel(item.itemKind)}
+                      {formatKindLabel(currentItem.itemKind)}
                     </p>
                   </div>
                   <div className="bv-card p-3 space-y-0.5">
@@ -778,7 +910,7 @@ export function ItemDetailModal({
                       Condition
                     </span>
                     <p className="text-xs font-bold text-[var(--text-primary)] m-0">
-                      {formatConditionLabel(item.condition, item.itemKind)}
+                      {formatConditionLabel(currentItem.condition, currentItem.itemKind)}
                     </p>
                   </div>
                   <div className="bv-card p-3 space-y-0.5">
@@ -787,12 +919,12 @@ export function ItemDetailModal({
                       Flexibility
                     </span>
                     <p className="text-xs font-bold text-[var(--text-primary)] m-0">
-                      {formatFlexibilityLabel(item.flexibility)}
+                      {formatFlexibilityLabel(currentItem.flexibility)}
                     </p>
                   </div>
                   <div className="bv-card p-3 space-y-0.5">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-                      {item.itemKind === 'digital' ? (
+                      {currentItem.itemKind === 'digital' ? (
                         <Globe className="w-3 h-3" aria-hidden="true" />
                       ) : (
                         <MapPin className="w-3 h-3" aria-hidden="true" />
@@ -800,10 +932,10 @@ export function ItemDetailModal({
                       Location
                     </span>
                     <p className="text-xs font-bold text-[var(--text-primary)] truncate m-0">
-                      {item.itemKind === 'digital'
+                      {currentItem.itemKind === 'digital'
                         ? 'Remote / Digital'
-                        : item.displayArea
-                          ? `${item.displayArea}${typeof item.distanceKm === 'number' ? ` · ${item.distanceKm.toFixed(1)} km` : ''}`
+                        : currentItem.displayArea
+                          ? `${currentItem.displayArea}${typeof currentItem.distanceKm === 'number' ? ` · ${currentItem.distanceKm.toFixed(1)} km` : ''}`
                           : 'Flexible'}
                     </p>
                   </div>
@@ -821,7 +953,7 @@ export function ItemDetailModal({
                     <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
                       Edit Listing Details
                     </h2>
-                    {item.imageUrls.length > 0 ? (
+                    {currentItem.imageUrls.length > 0 ? (
                       <button
                         type="button"
                         data-testid="item-detail-autofill-photo"
@@ -876,7 +1008,24 @@ export function ItemDetailModal({
                         className="bv-input text-xs"
                       />
                     </div>
-                    {item.itemKind === 'physical' ? (
+                    <div>
+                      <label
+                        htmlFor="detail-edit-scope"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Listing Scope
+                      </label>
+                      <select
+                        id="detail-edit-scope"
+                        value={editListingScope}
+                        onChange={(e) => setEditListingScope(e.target.value as ListingScope)}
+                        className="bv-select text-xs"
+                      >
+                        <option value="specific">Specific Listing</option>
+                        <option value="general">General Pool (open to partial offers)</option>
+                      </select>
+                    </div>
+                    {currentItem.itemKind === 'physical' ? (
                       <div>
                         <label
                           htmlFor="detail-edit-condition"
@@ -915,7 +1064,7 @@ export function ItemDetailModal({
                         className="bv-textarea text-xs"
                       />
                     </div>
-                    {item.intent === 'offer_trade' ? (
+                    {currentItem.intent === 'offer_trade' ? (
                       <div className="sm:col-span-2">
                         <label
                           htmlFor="detail-edit-desired"
@@ -960,9 +1109,125 @@ export function ItemDetailModal({
                   About This Listing
                 </h2>
                 <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--text-primary)] whitespace-pre-line m-0">
-                  {item.description}
+                  {currentItem.description}
                 </p>
               </section>
+
+              {/* Specified Sub-Listings section for General Listings */}
+              {currentItem.listingScope === 'general' ||
+              (currentItem.subListings?.length ?? 0) > 0 ? (
+                <section className="bv-card p-5 space-y-3" data-testid="detail-sub-listings-section">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
+                        Specified Sub-Listings ({currentItem.subListings?.length ?? 0})
+                      </h2>
+                      <p className="text-[11px] text-[var(--text-secondary)] m-0 mt-0.5">
+                        Individual items or portions broken out from this general listing.
+                      </p>
+                    </div>
+                    {isOwn && currentItem.listingScope === 'general' ? (
+                      <button
+                        type="button"
+                        data-testid="add-sub-listing-toggle"
+                        onClick={() => setShowAddSubForm((s) => !s)}
+                        className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Add Sub-Listing</span>
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {isOwn && showAddSubForm ? (
+                    <form
+                      onSubmit={handleAddSubListing}
+                      className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-2"
+                    >
+                      <div>
+                        <label
+                          htmlFor="sub-listing-name"
+                          className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                        >
+                          Sub-Listing Title
+                        </label>
+                        <input
+                          id="sub-listing-name"
+                          required
+                          minLength={2}
+                          maxLength={180}
+                          value={subName}
+                          onChange={(e) => setSubName(e.target.value)}
+                          placeholder="e.g. Godox SL60W LED Video Light"
+                          className="bv-input text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="sub-listing-desc"
+                          className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                        >
+                          Description (optional)
+                        </label>
+                        <input
+                          id="sub-listing-desc"
+                          value={subDesc}
+                          onChange={(e) => setSubDesc(e.target.value)}
+                          placeholder="Includes Bowens reflector and power cord."
+                          className="bv-input text-xs"
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSubForm(false)}
+                          className="bv-btn bv-btn-secondary text-xs py-1"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingSub}
+                          data-testid="save-sub-listing-btn"
+                          className="bv-btn bv-btn-primary text-xs py-1"
+                        >
+                          {savingSub ? 'Adding…' : 'Save Sub-Listing'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : null}
+
+                  {currentItem.subListings && currentItem.subListings.length > 0 ? (
+                    <ul className="space-y-1.5 m-0 p-0 list-none">
+                      {currentItem.subListings.map((sub) => (
+                        <li key={sub.id}>
+                          <button
+                            type="button"
+                            onClick={() => onSelectItem?.(sub)}
+                            className="w-full text-left rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 hover:bg-[var(--bg-subtle)] px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-xs font-bold text-[var(--text-primary)] truncate">
+                                {sub.name}
+                              </span>
+                              <span className="block text-[11px] text-[var(--text-secondary)] truncate">
+                                {sub.description}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-secondary)] shrink-0">
+                              {sub.status}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-[var(--text-muted)] m-0">
+                      No specified sub-listings yet — traders can still propose a partial offer directly.
+                    </p>
+                  )}
+                </section>
+              ) : null}
 
               {/* Wanted in Return */}
               {hasReturnWantsSection ? (
@@ -979,14 +1244,14 @@ export function ItemDetailModal({
                       <span>Wanted in Return</span>
                     </h2>
                   </div>
-                  {item.desiredSummary ? (
+                  {currentItem.desiredSummary ? (
                     <p className="text-sm font-medium text-[var(--text-primary)] m-0">
-                      {item.desiredSummary}
+                      {currentItem.desiredSummary}
                     </p>
                   ) : null}
-                  {item.desiredCategories && item.desiredCategories.length > 0 ? (
+                  {currentItem.desiredCategories && currentItem.desiredCategories.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
-                      {item.desiredCategories.map((cat) => (
+                      {currentItem.desiredCategories.map((cat) => (
                         <span
                           key={cat}
                           className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]"
@@ -996,9 +1261,9 @@ export function ItemDetailModal({
                       ))}
                     </div>
                   ) : null}
-                  {item.linkedReturnWants && item.linkedReturnWants.length > 0 ? (
+                  {currentItem.linkedReturnWants && currentItem.linkedReturnWants.length > 0 ? (
                     <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 m-0 p-0 list-none">
-                      {item.linkedReturnWants.map((w) => (
+                      {currentItem.linkedReturnWants.map((w) => (
                         <li
                           key={w.id}
                           className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex items-center justify-between gap-2"
@@ -1044,7 +1309,7 @@ export function ItemDetailModal({
                   Pickup &amp; Exchange Logistics
                 </h2>
                 <div className="flex flex-wrap gap-2">
-                  {item.deliveryMethods.map((m) => (
+                  {currentItem.deliveryMethods.map((m) => (
                     <span
                       key={m}
                       className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] px-3 py-1 text-xs font-semibold text-[var(--text-primary)]"
@@ -1065,9 +1330,9 @@ export function ItemDetailModal({
                     </span>
                   </p>
                 ) : null}
-                {item.logisticsNotes ? (
+                {currentItem.logisticsNotes ? (
                   <p className="text-xs text-[var(--text-secondary)] bg-[var(--bg-subtle)]/60 rounded-xl px-3 py-2 m-0">
-                    {item.logisticsNotes}
+                    {currentItem.logisticsNotes}
                   </p>
                 ) : null}
               </section>
@@ -1089,7 +1354,7 @@ export function ItemDetailModal({
                     {!isOwn && onMessageTrader && user ? (
                       <button
                         type="button"
-                        onClick={() => onMessageTrader(item.ownerId, item.id)}
+                        onClick={() => onMessageTrader(currentItem.ownerId, currentItem.id)}
                         className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-2 text-[var(--brand-primary)]"
                       >
                         Move to Private DM
@@ -1098,7 +1363,7 @@ export function ItemDetailModal({
                   </div>
                   <CommsThread
                     scope="item"
-                    entityId={item.id}
+                    entityId={currentItem.id}
                     user={user}
                     compact
                     onRequireAuth={() => {
@@ -1126,7 +1391,7 @@ export function ItemDetailModal({
                   <button
                     type="button"
                     onClick={() => {
-                      onFindMatches(item);
+                      onFindMatches(currentItem);
                       onClose();
                     }}
                     className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
@@ -1152,7 +1417,7 @@ export function ItemDetailModal({
                       <button
                         type="button"
                         onClick={() => {
-                          onRefineInQuickList(item);
+                          onRefineInQuickList(currentItem);
                           onClose();
                         }}
                         className="bv-btn bv-btn-secondary w-full justify-center text-xs"
@@ -1200,24 +1465,90 @@ export function ItemDetailModal({
                     )}
                   </div>
                 </div>
-              ) : user && item.status === 'available' ? (
+              ) : user && currentItem.status === 'available' ? (
                 <div className="bv-card p-5 space-y-4 border-[var(--brand-primary)]/35">
                   <div>
                     <h2 className="text-base font-extrabold text-[var(--text-primary)] m-0">
-                      {item.intent === 'offer_gift'
+                      {currentItem.intent === 'offer_gift'
                         ? 'Request This Gift'
-                        : item.intent === 'want'
-                          ? 'Offer Something They Want'
-                          : 'Propose Direct Swap'}
+                        : currentItem.listingScope === 'general'
+                          ? 'Propose Partial / Sub-Offer'
+                          : currentItem.intent === 'want'
+                            ? 'Offer Something They Want'
+                            : 'Propose Direct Swap'}
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)] m-0 mt-0.5">
-                      {item.intent === 'offer_gift'
+                      {currentItem.intent === 'offer_gift'
                         ? 'Send a friendly pickup note to claim this gift.'
-                        : 'Pair one of your active listings to propose a zero-cash trade.'}
+                        : currentItem.listingScope === 'general'
+                          ? 'General listing stays open for other partial offers.'
+                          : 'Pair one of your active listings to propose a zero-cash trade.'}
                     </p>
                   </div>
 
-                  {item.intent !== 'offer_gift' ? (
+                  {currentItem.listingScope === 'general' && availableSubListings.length > 0 ? (
+                    <div>
+                      <label
+                        htmlFor="propose-target-sub"
+                        className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Target Portion / Specified Sub-Listing
+                      </label>
+                      <select
+                        id="propose-target-sub"
+                        value={targetSubListingId}
+                        onChange={(e) => setTargetSubListingId(e.target.value)}
+                        className="bv-select text-xs"
+                      >
+                        <option value="">Partial offer on general listing (specify below)</option>
+                        {availableSubListings.map((sub) => (
+                          <option key={sub.id} value={sub.id}>
+                            Specified sub-listing: {sub.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+
+                  {currentItem.listingScope === 'specific' ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="partial-offer-toggle"
+                        data-testid="partial-offer-toggle"
+                        type="checkbox"
+                        checked={isPartialOffer}
+                        onChange={(e) => setIsPartialOffer(e.target.checked)}
+                      />
+                      <label
+                        htmlFor="partial-offer-toggle"
+                        className="text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        Propose as partial / sub-offer (specify scope without locking full pool)
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {(currentItem.listingScope === 'general' && !targetSubListingId) ||
+                  (currentItem.listingScope === 'specific' && isPartialOffer) ? (
+                    <div>
+                      <label
+                        htmlFor="partial-scope-input"
+                        className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Specific portion or sub-offer scope
+                      </label>
+                      <input
+                        id="partial-scope-input"
+                        type="text"
+                        value={specifiedScope}
+                        onChange={(e) => setSpecifiedScope(e.target.value)}
+                        placeholder="e.g. Just the C-stand + diffusion cloth, or 2 hours of setup"
+                        className="bv-input text-xs"
+                      />
+                    </div>
+                  ) : null}
+
+                  {currentItem.intent !== 'offer_gift' ? (
                     <div className="space-y-3">
                       {selectedMineItem ? (
                         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-2.5 flex items-center gap-2 text-xs">
@@ -1229,7 +1560,7 @@ export function ItemDetailModal({
                             aria-hidden="true"
                           />
                           <span className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] truncate text-right">
-                            {item.name}
+                            {currentItem.name}
                           </span>
                         </div>
                       ) : null}
@@ -1294,7 +1625,8 @@ export function ItemDetailModal({
 
                   <button
                     type="button"
-                    disabled={busy || (item.intent !== 'offer_gift' && myOfferables.length === 0)}
+                    data-testid="send-trade-proposal-btn"
+                    disabled={busy || (currentItem.intent !== 'offer_gift' && myOfferables.length === 0)}
                     onClick={handleProposeDirectTrade}
                     className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
                   >
@@ -1302,9 +1634,11 @@ export function ItemDetailModal({
                     <span>
                       {busy
                         ? 'Sending…'
-                        : item.intent === 'offer_gift'
+                        : currentItem.intent === 'offer_gift'
                           ? 'Claim Gift'
-                          : 'Send Trade Proposal'}
+                          : currentItem.listingScope === 'general' && !targetSubListingId
+                            ? 'Send Partial Proposal'
+                            : 'Send Trade Proposal'}
                     </span>
                   </button>
                 </div>
@@ -1314,7 +1648,7 @@ export function ItemDetailModal({
                     Unavailable for New Proposals
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)] m-0">
-                    This listing is currently marked as <strong>{item.status}</strong>.
+                    This listing is currently marked as <strong>{currentItem.status}</strong>.
                   </p>
                 </div>
               ) : (
@@ -1354,15 +1688,15 @@ export function ItemDetailModal({
                     }}
                     aria-hidden="true"
                   >
-                    {getInitials(item.ownerName)}
+                    {getInitials(currentItem.ownerName)}
                   </span>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                      {item.ownerName}
+                      {currentItem.ownerName}
                     </div>
                     <TrustBadge
-                      tradesCompleted={item.ownerTradesCompleted}
-                      ratingAvg={item.ownerRatingAvg}
+                      tradesCompleted={currentItem.ownerTradesCompleted}
+                      ratingAvg={currentItem.ownerRatingAvg}
                     />
                   </div>
                 </div>
@@ -1373,7 +1707,7 @@ export function ItemDetailModal({
                       <button
                         type="button"
                         data-testid="item-detail-message-trader"
-                        onClick={() => onMessageTrader(item.ownerId, item.id)}
+                        onClick={() => onMessageTrader(currentItem.ownerId, currentItem.id)}
                         className="bv-btn bv-btn-primary text-xs py-1.5 px-3"
                       >
                         <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1443,12 +1777,12 @@ export function ItemDetailModal({
           {moreFromOwner.length > 0 || similarItems.length > 0 ? (
             <div className="border-t border-[var(--border-default)] pt-6 space-y-6">
               <RelatedListingRow
-                title={`More from ${item.ownerName}`}
+                title={`More from ${currentItem.ownerName}`}
                 items={moreFromOwner}
                 onOpen={(rel) => onSelectItem?.(rel)}
               />
               <RelatedListingRow
-                title={`Similar in ${item.category}`}
+                title={`Similar in ${currentItem.category}`}
                 items={similarItems}
                 onOpen={(rel) => onSelectItem?.(rel)}
               />
@@ -1458,16 +1792,16 @@ export function ItemDetailModal({
       </div>
 
       {/* Full-bleed Photo Lightbox */}
-      {lightboxOpen && item.imageUrls[safePhotoIdx] ? (
+      {lightboxOpen && currentItem.imageUrls[safePhotoIdx] ? (
         <div
           data-testid="item-detail-lightbox"
           className="fixed inset-0 z-50 bg-black/92 backdrop-blur-sm flex flex-col"
         >
           <div className="flex items-center justify-between px-4 sm:px-6 h-14 text-white shrink-0">
             <span className="text-xs font-semibold">
-              {item.name}
-              {item.imageUrls.length > 1
-                ? ` · ${safePhotoIdx + 1} / ${item.imageUrls.length}`
+              {currentItem.name}
+              {currentItem.imageUrls.length > 1
+                ? ` · ${safePhotoIdx + 1} / ${currentItem.imageUrls.length}`
                 : ''}
             </span>
             <button
@@ -1481,19 +1815,20 @@ export function ItemDetailModal({
           </div>
           <div className="relative flex-1 min-h-0 flex items-center justify-center p-4">
             <img
-              src={item.imageUrls[safePhotoIdx]}
-              alt={`${item.name} enlarged photo ${safePhotoIdx + 1}`}
+              src={currentItem.imageUrls[safePhotoIdx]}
+              alt={`${currentItem.name} enlarged photo ${safePhotoIdx + 1}`}
               onClick={() => setLightboxOpen(false)}
               className="max-w-full max-h-full object-contain cursor-zoom-out"
             />
-            {item.imageUrls.length > 1 ? (
+            {currentItem.imageUrls.length > 1 ? (
               <>
                 <button
                   type="button"
                   aria-label="Previous photo"
                   onClick={() =>
                     setActivePhotoIdx(
-                      (safePhotoIdx - 1 + item.imageUrls.length) % item.imageUrls.length
+                      (safePhotoIdx - 1 + currentItem.imageUrls.length) %
+                        currentItem.imageUrls.length
                     )
                   }
                   className="absolute left-4 top-1/2 -translate-y-1/2 rounded-full bg-white/15 hover:bg-white/30 text-white p-2.5 border-0 cursor-pointer"
@@ -1503,7 +1838,7 @@ export function ItemDetailModal({
                 <button
                   type="button"
                   aria-label="Next photo"
-                  onClick={() => setActivePhotoIdx((safePhotoIdx + 1) % item.imageUrls.length)}
+                  onClick={() => setActivePhotoIdx((safePhotoIdx + 1) % currentItem.imageUrls.length)}
                   className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-white/15 hover:bg-white/30 text-white p-2.5 border-0 cursor-pointer"
                 >
                   <ChevronRight className="w-6 h-6" aria-hidden="true" />

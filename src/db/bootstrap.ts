@@ -84,6 +84,8 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "id" text PRIMARY KEY NOT NULL,
     "owner_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
     "intent" text NOT NULL,
+    "listing_scope" text NOT NULL DEFAULT 'specific',
+    "parent_item_id" text REFERENCES "items"("id") ON DELETE SET NULL,
     "item_kind" text NOT NULL DEFAULT 'physical',
     "flexibility" text NOT NULL DEFAULT 'category',
     "condition" text NOT NULL DEFAULT 'good',
@@ -114,9 +116,13 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "created_at" timestamptz NOT NULL DEFAULT now(),
     "updated_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "items" ADD COLUMN IF NOT EXISTS "listing_scope" text NOT NULL DEFAULT 'specific';`,
+  `ALTER TABLE "items" ADD COLUMN IF NOT EXISTS "parent_item_id" text REFERENCES "items"("id") ON DELETE SET NULL;`,
   `CREATE INDEX IF NOT EXISTS "items_owner_status_idx" ON "items" ("owner_id", "status");`,
   `CREATE INDEX IF NOT EXISTS "items_intent_status_idx" ON "items" ("intent", "status");`,
   `CREATE INDEX IF NOT EXISTS "items_linked_offer_idx" ON "items" ("linked_offer_id");`,
+  `CREATE INDEX IF NOT EXISTS "items_parent_item_idx" ON "items" ("parent_item_id") WHERE "parent_item_id" IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS "items_scope_status_idx" ON "items" ("listing_scope", "status");`,
   `CREATE INDEX IF NOT EXISTS "items_search_tsv_idx" ON "items" USING gin ("search_tsv");`,
   `CREATE INDEX IF NOT EXISTS "items_name_trgm_idx" ON "items" USING gin ("name" gin_trgm_ops);`,
   `CREATE INDEX IF NOT EXISTS "items_earth_idx" ON "items" USING gist (ll_to_earth("lat", "lng")) WHERE "lat" IS NOT NULL AND "lng" IS NOT NULL;`,
@@ -268,11 +274,13 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "title" text NOT NULL,
     "notes" text NOT NULL DEFAULT '',
     "status" text NOT NULL DEFAULT 'pending',
+    "proposal_kind" text NOT NULL DEFAULT 'full',
     "cycle_depth" integer NOT NULL DEFAULT 2,
     "expires_at" timestamptz NOT NULL,
     "created_at" timestamptz NOT NULL DEFAULT now(),
     "updated_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "trade_offers" ADD COLUMN IF NOT EXISTS "proposal_kind" text NOT NULL DEFAULT 'full';`,
   `CREATE INDEX IF NOT EXISTS "trade_offers_status_idx" ON "trade_offers" ("status", "expires_at");`,
 
   `CREATE TABLE IF NOT EXISTS "trade_legs" (
@@ -281,8 +289,14 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "from_user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
     "to_user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
     "item_id" text NOT NULL REFERENCES "items"("id") ON DELETE CASCADE,
-    "want_item_id" text REFERENCES "items"("id") ON DELETE SET NULL
+    "want_item_id" text REFERENCES "items"("id") ON DELETE SET NULL,
+    "is_partial" boolean NOT NULL DEFAULT false,
+    "specified_scope" text,
+    "sub_item_id" text REFERENCES "items"("id") ON DELETE SET NULL
   );`,
+  `ALTER TABLE "trade_legs" ADD COLUMN IF NOT EXISTS "is_partial" boolean NOT NULL DEFAULT false;`,
+  `ALTER TABLE "trade_legs" ADD COLUMN IF NOT EXISTS "specified_scope" text;`,
+  `ALTER TABLE "trade_legs" ADD COLUMN IF NOT EXISTS "sub_item_id" text REFERENCES "items"("id") ON DELETE SET NULL;`,
   `CREATE INDEX IF NOT EXISTS "trade_legs_offer_idx" ON "trade_legs" ("trade_offer_id");`,
   `CREATE INDEX IF NOT EXISTS "trade_legs_item_idx" ON "trade_legs" ("item_id");`,
 

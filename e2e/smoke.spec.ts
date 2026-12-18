@@ -901,6 +901,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     // 2. Signed in -> sticky swap sidebar, related listing navigation, and 375px mobile zero-overflow
     await signInAsDemo(page, 'Alice');
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCard).toBeVisible();
     await benCard.getByRole('button', { name: 'Details' }).click();
@@ -926,5 +928,93 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await detailDialog.getByTestId('item-detail-back-button').click();
     await expect(detailDialog).toBeHidden();
     expect(pageErrors).toEqual([]);
+  });
+
+  test('supports general listings, specified sub-listings, and partial trade proposals end-to-end', async ({
+    browser,
+  }) => {
+    const aliceCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const diegoCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+
+    try {
+      const alicePage = await aliceCtx.newPage();
+      const diegoPage = await diegoCtx.newPage();
+      const pageErrors: Error[] = [];
+      alicePage.on('pageerror', (err) => pageErrors.push(err));
+      diegoPage.on('pageerror', (err) => pageErrors.push(err));
+
+      // 1. Alice creates a General Listing with an inline Specified Sub-Listing
+      await signInAsDemo(alicePage, 'Alice');
+      await openSingleItemForm(alicePage);
+
+      await alicePage.getByTestId('scope-general').click();
+      await expect(alicePage.getByTestId('scope-general')).toHaveAttribute('aria-pressed', 'true');
+
+      const generalTitle = `General Studio Pool ${Date.now()}`;
+      const subOneTitle = `Sub Tripod ${Date.now()}`;
+      const subTwoTitle = `Sub Backdrop ${Date.now()}`;
+
+      await alicePage.locator('#item-name').fill(generalTitle);
+      await alicePage
+        .locator('#item-desc')
+        .fill('Umbrella studio lighting pool open to partial offers.');
+      await alicePage.getByTestId('add-inline-sub-listing').click();
+      await alicePage.getByTestId('inline-sub-listing-name-0').fill(subOneTitle);
+      await alicePage.getByRole('button', { name: 'Publish Listing' }).click();
+
+      const generalCard = alicePage
+        .locator('article', {
+          has: alicePage.getByRole('heading', { name: generalTitle, exact: true }),
+        })
+        .first();
+      await expect(generalCard).toBeVisible();
+      await expect(generalCard.getByText(/General/i).first()).toBeVisible();
+
+      // 2. Open Details, verify inline sub-listing, add a second sub-listing, and navigate child <-> parent
+      await generalCard.getByRole('button', { name: 'Details' }).click();
+      const detailDialog = alicePage.locator('dialog[data-size="full"][open]');
+      await expect(detailDialog).toBeVisible();
+      await expect(detailDialog.getByTestId('detail-scope-general')).toBeVisible();
+      const subSection = detailDialog.getByTestId('detail-sub-listings-section');
+      await expect(subSection.getByText(subOneTitle, { exact: true })).toBeVisible();
+
+      await subSection.getByTestId('add-sub-listing-toggle').click();
+      await subSection.locator('#sub-listing-name').fill(subTwoTitle);
+      await subSection.getByTestId('save-sub-listing-btn').click();
+      await expect(subSection.getByText(subTwoTitle, { exact: true })).toBeVisible();
+
+      await subSection.getByRole('button', { name: new RegExp(subTwoTitle) }).click();
+      await expect(detailDialog.getByTestId('detail-parent-link')).toBeVisible();
+      await detailDialog.getByTestId('detail-parent-link').click();
+      await expect(detailDialog.getByTestId('detail-scope-general')).toBeVisible();
+
+      // 3. Diego proposes a Partial / Sub-Offer on Alice's General Listing
+      await signInAsDemo(diegoPage, 'Diego');
+      await diegoPage.getByTestId('filter-general-scope').click();
+      const diegoGeneralCard = diegoPage
+        .locator('article', {
+          has: diegoPage.getByRole('heading', { name: generalTitle, exact: true }),
+        })
+        .first();
+      await expect(diegoGeneralCard).toBeVisible();
+      await diegoGeneralCard.getByRole('button', { name: 'Details' }).click();
+
+      const diegoDialog = diegoPage.locator('dialog[data-size="full"][open]');
+      await expect(diegoDialog).toBeVisible();
+      const scopeText = `Just the ${subOneTitle} portion`;
+      await diegoDialog.locator('#partial-scope-input').fill(scopeText);
+      await diegoDialog.getByTestId('send-trade-proposal-btn').click();
+
+      await expect(diegoPage.getByRole('heading', { name: /Your Trades/i })).toBeVisible();
+      await expect(diegoPage.getByTestId('trade-partial-badge')).toBeVisible();
+      await expect(diegoPage.getByText(scopeText).first()).toBeVisible();
+
+      const bodyText = await diegoPage.locator('body').innerText();
+      expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await aliceCtx.close();
+      await diegoCtx.close();
+    }
   });
 });

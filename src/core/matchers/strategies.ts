@@ -444,8 +444,12 @@ function buildFairnessSignal(
   if (supply.intent === 'offer_gift' || demand.intent === 'offer_gift') {
     return 1.0;
   }
-  // 0 delta => 1.0, 1 => 0.85, 2 => 0.48, 3 => 0.22, 4 => 0.10
   const delta = raw.valueTierDelta;
+  // General listings can accept/offer partial portions scoped to equitable value
+  if (supply.listingScope === 'general' || demand.listingScope === 'general') {
+    return delta <= 2 ? 0.9 : 0.85;
+  }
+  // 0 delta => 1.0, 1 => 0.85, 2 => 0.48, 3 => 0.22, 4 => 0.10
   if (delta === 0) return 1.0;
   if (delta === 1) return 0.84;
   if (delta === 2) return 0.46;
@@ -464,7 +468,12 @@ function buildSynergySignal(
       : demand.flexibility === 'category' || supply.flexibility === 'category'
       ? 0.14
       : 0.0;
-  return clamp01(0.45 * raw.vecCos + 0.35 * raw.categoryOverlap + flexBoost);
+  const generalBoost =
+    (supply.listingScope === 'general' || demand.listingScope === 'general') &&
+    (raw.categoryOverlap > 0 || raw.vecCos >= 0.3)
+      ? 0.12
+      : 0;
+  return clamp01(0.45 * raw.vecCos + 0.35 * raw.categoryOverlap + flexBoost + generalBoost);
 }
 
 function combineWeightedSignals(
@@ -506,10 +515,12 @@ function applyRelevanceAndParityGates(
   ) {
     out = Math.min(out, pFulfill * 0.85);
   }
-  // Severe value-tier mismatch (e.g., Tier 5 vs Tier 1 lowball) on non-gift swaps
+  // Severe value-tier mismatch (e.g., Tier 5 vs Tier 1 lowball) on non-gift specific swaps
   if (
     supplyItem.intent !== 'offer_gift' &&
     demandItem.intent !== 'offer_gift' &&
+    supplyItem.listingScope !== 'general' &&
+    demandItem.listingScope !== 'general' &&
     rawFeatures.valueTierDelta >= 3
   ) {
     out = Math.min(out * (0.45 + 0.55 * pFairness), 0.52);
