@@ -97,3 +97,19 @@ When `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are configured, `/api/health`
    ```powershell
    npm.cmd run cf:google-oauth
    ```
+
+## 6. PWA Web Push (VAPID) Setup
+When `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are configured, `/api/health` reports `webPushConfigured: true` and users can subscribe devices for background Web Push alerts.
+
+1. Generate and upload a P-256 VAPID key pair to both staging and production Workers in one command:
+   ```powershell
+   npm.cmd run cf:vapid
+   ```
+   Optional flags:
+   - `-- --env staging` or `-- --env production` to target a single environment
+   - `-- --subject mailto:you@example.com` to customize the VAPID contact subject
+   - `-- --dry-run` to preview the generated public key and target environments without uploading secrets
+2. To generate keys only for local `.env` or `.dev.vars`, run:
+   ```powershell
+   npm.cmd run pwa:vapid
+   ```

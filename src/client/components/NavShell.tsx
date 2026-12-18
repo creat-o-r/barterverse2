@@ -5,15 +5,18 @@ import {
   Brain,
   Camera,
   Compass,
+  Download,
   FolderKanban,
   LogIn,
   LogOut,
+  MapPin,
   Menu,
   MessageSquare,
   Monitor,
   Moon,
   Plus,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   UserCircle2,
@@ -21,7 +24,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { AiStatusBadge } from './AiStatusBadge';
+import { NotificationBell } from './NotificationBell';
+import type { NotificationDTO } from '../../core/domain/types';
 import type { ListMode } from '../features/ListView';
+import type { ProfileSection } from '../features/ProfileModal';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { ThemePreference } from '../lib/theme';
@@ -47,11 +53,24 @@ interface NavShellProps {
   onStartQuickList: (prompt?: string) => void;
   onStartQuickListWithImages: (files: File[], prompt?: string) => void;
   onOpenConnectAi: () => void;
-  onOpenProfile: () => void;
+  onOpenProfile: (section?: ProfileSection) => void;
   experimentsMode?: boolean;
   pendingTradesCount: number;
   unreadCommsCount: number;
   onOpenComms: () => void;
+  notifications: NotificationDTO[];
+  unreadNotificationsCount: number;
+  notificationPermission: NotificationPermission;
+  isPushSubscribed: boolean;
+  isIosSafariNotInstalled: boolean;
+  pushBusy: boolean;
+  onMarkNotificationRead: (id: string) => void;
+  onMarkAllNotificationsRead: () => void;
+  onNavigateNotification: (url: string) => void;
+  onEnablePush: () => void;
+  onOpenIosGuide: () => void;
+  canInstallApp: boolean;
+  onInstallApp: () => void;
 }
 
 interface NavItemDef {
@@ -147,6 +166,19 @@ export function NavShell({
   pendingTradesCount,
   unreadCommsCount,
   onOpenComms,
+  notifications,
+  unreadNotificationsCount,
+  notificationPermission,
+  isPushSubscribed,
+  isIosSafariNotInstalled,
+  pushBusy,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onNavigateNotification,
+  onEnablePush,
+  onOpenIosGuide,
+  canInstallApp,
+  onInstallApp,
 }: NavShellProps) {
   const navMenuId = useId();
   const accountMenuId = useId();
@@ -163,7 +195,20 @@ export function NavShell({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isWide, setIsWide] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(max-width: 639px)').matches;
+  });
   const [quickDraft, setQuickDraft] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === 'admin');
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -171,8 +216,17 @@ export function NavShell({
   const syncNavLayout = useCallback((force = false) => {
     const header = headerRef.current;
     const inner = innerRef.current;
+    if (!header || !inner) return;
+
+    if (isMobileViewport) {
+      header.classList.remove('is-wide', 'is-measuring');
+      setIsWide(false);
+      setNavMenuOpen(false);
+      return;
+    }
+
     const list = navListRef.current as PopoverEl | null;
-    if (!header || !inner || !list) return;
+    if (!list) return;
 
     const currentlyWide = header.classList.contains('is-wide');
     const currentWidth = header.clientWidth;
@@ -218,13 +272,12 @@ export function NavShell({
       header.classList.remove('is-measuring');
       rafIdRef.current = null;
     });
-  }, []);
+  }, [isMobileViewport]);
 
   // Measure auto-fit inline vs collapsed popover navigation
   useLayoutEffect(() => {
     const header = headerRef.current;
-    const list = navListRef.current;
-    if (!header || !list) return;
+    if (!header) return;
 
     let disposed = false;
     syncNavLayout(true);
@@ -235,7 +288,10 @@ export function NavShell({
       }
     });
     observer.observe(header);
-    observer.observe(list);
+    const list = navListRef.current;
+    if (list) {
+      observer.observe(list);
+    }
 
     if (document.fonts?.ready) {
       void document.fonts.ready.then(() => {
@@ -255,9 +311,11 @@ export function NavShell({
     };
   }, [
     syncNavLayout,
+    isMobileViewport,
     user?.role,
     Boolean(user),
     pendingTradesCount,
+    unreadNotificationsCount,
     byoConnection?.label,
     platformAiProvider,
     healthStatus,
@@ -281,7 +339,7 @@ export function NavShell({
     return () => {
       list.removeEventListener('toggle', handleToggle);
     };
-  }, []);
+  }, [isMobileViewport]);
 
   // Sync aria-expanded for native account popover
   useEffect(() => {
@@ -344,8 +402,9 @@ export function NavShell({
             ref={innerRef}
             className="bv-header-inner flex h-15 sm:h-16 items-center justify-between gap-2 sm:gap-3"
           >
-            {/* Single unified navigation landmark (inline on wide, native popover when collapsed) */}
-            <nav aria-label="Primary navigation" className="bv-nav flex items-center">
+            {/* Desktop/tablet primary navigation (mobile uses MobileBottomNav to avoid duplication) */}
+            {!isMobileViewport ? (
+              <nav aria-label="Primary navigation" className="bv-nav flex items-center">
               <button
                 type="button"
                 popoverTarget={navMenuId}
@@ -443,9 +502,36 @@ export function NavShell({
                       })}
                     </div>
                   </div>
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hidePopoverSafe(navListRef.current as PopoverEl | null);
+                        onOpenProfile('profile');
+                      }}
+                      className="bv-btn bv-btn-secondary w-full justify-start text-xs px-2.5 py-2"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Profile, Preferences &amp; Locations</span>
+                    </button>
+                  ) : null}
+                  {canInstallApp ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hidePopoverSafe(navListRef.current as PopoverEl | null);
+                        onInstallApp();
+                      }}
+                      className="bv-btn bv-btn-secondary w-full justify-start text-xs px-2.5 py-2"
+                    >
+                      <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Install App</span>
+                    </button>
+                  ) : null}
                 </li>
               </ul>
             </nav>
+            ) : null}
 
             {/* Right actions */}
             <div className="bv-header-actions flex items-center gap-1 sm:gap-2">
@@ -453,7 +539,7 @@ export function NavShell({
                 <>
                   <div
                     data-testid="nav-list-pill"
-                    className={`flex items-stretch flex-1 min-w-0 max-w-xs sm:flex-initial sm:max-w-none rounded-xl border bg-[var(--bg-subtle)] overflow-hidden focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--brand-primary)_22%,transparent)] ${
+                    className={`flex items-stretch flex-1 min-w-0 sm:flex-initial sm:max-w-none rounded-xl border bg-[var(--bg-subtle)] overflow-hidden focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--brand-primary)_22%,transparent)] ${
                       activeTab === 'list'
                         ? 'border-[var(--brand-primary)]'
                         : 'border-[var(--border-default)]'
@@ -482,7 +568,7 @@ export function NavShell({
                         placeholder="Quick-list with AI…"
                         aria-label="Quick-list multiple items with AI"
                         data-testid="nav-quick-list-input"
-                        className="w-full min-w-0 sm:w-44 lg:w-60 xl:w-76 bg-transparent px-2 sm:px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        className="w-0 flex-1 min-w-0 sm:flex-none sm:w-44 lg:w-60 xl:w-76 bg-transparent px-2 sm:px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                       />
                       <input
                         ref={navPhotoInputRef}
@@ -564,6 +650,32 @@ export function NavShell({
                       ) : null}
                     </button>
                   ) : null}
+
+                  <NotificationBell
+                    notifications={notifications}
+                    unreadCount={unreadNotificationsCount}
+                    permission={notificationPermission}
+                    isDeviceSubscribed={isPushSubscribed}
+                    isIosSafariNotInstalled={isIosSafariNotInstalled}
+                    pushBusy={pushBusy}
+                    onMarkRead={onMarkNotificationRead}
+                    onMarkAllRead={onMarkAllNotificationsRead}
+                    onNavigate={onNavigateNotification}
+                    onEnablePush={onEnablePush}
+                    onOpenIosGuide={onOpenIosGuide}
+                    onOpenSettings={() => onOpenProfile('notifications')}
+                  />
+
+                  <button
+                    type="button"
+                    data-testid="nav-preferences-button"
+                    onClick={() => onOpenProfile('profile')}
+                    title="Profile, Matching Preferences & Locations"
+                    aria-label="Profile & Preferences"
+                    className="bv-btn bv-btn-ghost hidden sm:inline-flex p-2"
+                  >
+                    <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  </button>
 
                   <div className="relative inline-flex items-center">
                     <button
@@ -659,6 +771,32 @@ export function NavShell({
                           </div>
                         </div>
 
+                        {/* Primary Profile & Preferences shortcut */}
+                        <div className="space-y-1">
+                          <button
+                            type="button"
+                            data-testid="account-profile-button"
+                            onClick={() => {
+                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                              onOpenProfile('profile');
+                            }}
+                            className="w-full flex items-start gap-2.5 rounded-xl border border-[var(--brand-primary)]/30 bg-[var(--brand-soft)]/45 hover:bg-[var(--brand-soft)]/75 px-2.5 py-2 text-left transition-colors cursor-pointer"
+                          >
+                            <UserCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-xs font-bold text-[var(--text-primary)]">
+                                Profile &amp; Locations
+                              </span>
+                              <span className="block text-[10px] text-[var(--text-secondary)] truncate">
+                                <MapPin className="w-2.5 h-2.5 inline mr-0.5 -mt-0.5" aria-hidden="true" />
+                                {(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])
+                                  ? `${(user.locations?.find((l) => l.isDefault) ?? user.locations?.[0])?.displayArea} · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`
+                                  : `Set your location · ${user.logisticsPreferences?.maxDistanceKm ?? 25} km`}
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+
                         {/* 3-way Theme segmented control */}
                         <div className="space-y-1">
                           <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -694,18 +832,6 @@ export function NavShell({
                             type="button"
                             onClick={() => {
                               hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
-                              onOpenProfile();
-                            }}
-                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
-                          >
-                            <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>Profile &amp; Locations</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
                               onSelectTab('projects');
                             }}
                             className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
@@ -725,6 +851,34 @@ export function NavShell({
                             <Brain className="w-4 h-4 shrink-0" aria-hidden="true" />
                             <span>AI Settings</span>
                           </button>
+
+                          {user.role === 'admin' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                                onSelectTab('admin');
+                              }}
+                              className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                            >
+                              <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>Admin Learning</span>
+                            </button>
+                          ) : null}
+
+                          {canInstallApp ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                                onInstallApp();
+                              }}
+                              className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                            >
+                              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>Install App</span>
+                            </button>
+                          ) : null}
                         </div>
 
                         <div className="border-t border-[var(--border-default)] pt-2">
@@ -758,7 +912,7 @@ export function NavShell({
                   <button
                     type="button"
                     onClick={onCycleTheme}
-                    className="bv-btn bv-btn-ghost hidden sm:inline-flex p-2"
+                    className="bv-btn bv-btn-ghost inline-flex p-2"
                     title={`Theme: ${theme} (click to switch)`}
                     aria-label={`Switch theme, current is ${theme}`}
                   >

@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Wrench,
   Zap,
@@ -37,6 +38,7 @@ import {
   type RemoteItemDTO,
   type UserProfileDTO,
 } from '../lib/api';
+import type { ProfileSection } from './ProfileModal';
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
@@ -46,6 +48,7 @@ interface DiscoverViewProps {
   onMessageRemoteItem?: (remote: RemoteItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onOpenCreateItem: () => void;
+  onOpenProfile?: (section?: ProfileSection) => void;
   onStartQuickList?: (prompt?: string) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
 }
@@ -106,6 +109,7 @@ export function DiscoverView({
   onMessageRemoteItem,
   onFindMatches,
   onOpenCreateItem,
+  onOpenProfile,
   onStartQuickList,
   onRefineInQuickList,
 }: DiscoverViewProps) {
@@ -217,6 +221,8 @@ export function DiscoverView({
     (i) => i.status !== 'available' && i.status !== 'traded' && i.status !== 'archived'
   ).length;
   const mySwappedCount = summaryItems.filter((i) => i.status === 'traded').length;
+  const defaultLocation = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
+  const maxDistanceKm = user?.logisticsPreferences?.maxDistanceKm ?? 25;
 
   return (
     <section className="space-y-5">
@@ -278,6 +284,23 @@ export function DiscoverView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {user && onOpenProfile ? (
+              <button
+                type="button"
+                data-testid="discover-preferences-button"
+                onClick={() => onOpenProfile('locations')}
+                title="Change location, distance radius & matching preferences"
+                className="bv-btn bv-btn-secondary text-xs max-w-full"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {defaultLocation
+                    ? `${defaultLocation.displayArea} · ${maxDistanceKm} km`
+                    : 'Set location & prefs'}
+                </span>
+                <SlidersHorizontal className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+              </button>
+            ) : null}
             {experimentsMode && hasAnyActiveFilter ? (
               <button
                 type="button"
@@ -1129,8 +1152,9 @@ export function DiscoverView({
             </div>
           ) : remoteItems.length === 0 ? (
             <div className="bv-card p-6 text-center text-xs text-[var(--text-muted)]">
-              No listings from other communities yet. Connect another community hub in Open Lab →
-              Network.
+              {experimentsMode
+                ? 'No listings from other communities yet. Connect another community hub in Open Lab → Network.'
+                : 'No listings from other communities yet. Switch to Experiments in the footer to connect hubs in Open Lab → Network.'}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

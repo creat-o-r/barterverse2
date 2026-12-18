@@ -171,6 +171,7 @@ export function TradesView({
       onConsumeInitialTradeId?.();
     }
   }, [initialTradeId, trades, onConsumeInitialTradeId]);
+
   const activeTrades = trades.filter((t) => isActiveStatus(t.status));
   const pastTrades = trades.filter((t) => !isActiveStatus(t.status));
 

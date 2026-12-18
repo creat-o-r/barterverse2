@@ -34,8 +34,15 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
     const check = await pool.query(`
       SELECT
         to_regclass('public.items') AS items_reg,
+        to_regclass('public.collab_entries') AS collab_reg,
+        to_regclass('public.collab_role_claims') AS roles_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
+        to_regclass('public.notifications') AS notifications_reg,
+        to_regclass('public.push_subscriptions') AS push_subs_reg,
+        to_regclass('public.comms_rooms') AS comms_rooms_reg,
+        to_regclass('public.federated_threads') AS fed_threads_reg,
+        to_regclass('public.project_bridges') AS bridges_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
@@ -47,13 +54,29 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
     const row = check.rows?.[0] as
       | {
           items_reg?: string | null;
+          collab_reg?: string | null;
+          roles_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
+          notifications_reg?: string | null;
+          push_subs_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
 
-    if (!row?.items_reg || !row?.remote_reg || !row?.settings_reg || !row?.has_sync_col) {
+    if (
+      !row?.items_reg ||
+      !row?.collab_reg ||
+      !row?.roles_reg ||
+      !row?.remote_reg ||
+      !row?.settings_reg ||
+      !row?.notifications_reg ||
+      !row?.push_subs_reg ||
+      !row?.comms_rooms_reg ||
+      !row?.fed_threads_reg ||
+      !row?.bridges_reg ||
+      !row?.has_sync_col
+    ) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
       });
@@ -401,6 +424,12 @@ export async function handleVercelRequest(request: Request): Promise<Response> {
     bootstrapPeers: parseBootstrapPeers(process.env.BOOTSTRAP_PEERS),
     allowLocalPeers: false,
     nodeSigningPrivateKey: process.env.NODE_SIGNING_PRIVATE_KEY,
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || undefined,
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() || undefined,
+    vapidSubject: process.env.VAPID_SUBJECT?.trim() || undefined,
+    waitUntil: (promise) => {
+      pendingDrains.push(promise.catch(() => undefined));
+    },
   };
   portsRef = ports;
 

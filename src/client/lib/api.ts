@@ -24,7 +24,10 @@ import type {
   LogisticsPreferences,
   MatcherExecutionMode,
   MatchResultCard,
+  NotificationDTO,
+  NotificationPreferences,
   OutcomeEventType,
+  PushSubscriptionSummaryDTO,
   StrategyWeights,
   TradeStatus,
   UserPreferences,
@@ -35,6 +38,9 @@ import type { OpenLabGateEvaluation } from '../../core/learning/open-lab-gate';
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleDefinition,
+  GrowthRoleKey,
   NodeManifest,
   NodeProfile,
   PeerStatus,
@@ -362,6 +368,38 @@ export interface CollabCicdInfoDTO {
   stages: CollabCicdStageDTO[];
 }
 
+export interface GrowthPulseDTO {
+  availableItems: number;
+  giftItems: number;
+  linkedWants: number;
+  sharedPools: number;
+  activeOrCompletedTrades: number;
+  activeRoleClaims: number;
+  openRoleTypes: number;
+}
+
+export interface GrowthRoleClaimDTO {
+  id: string;
+  roleKey: GrowthRoleKey;
+  userId: string;
+  userName: string;
+  userTradesCompleted: number;
+  userRatingAvg: number;
+  focusArea: string;
+  commitmentNote: string;
+  projectId: string | null;
+  projectName: string | null;
+  status: GrowthRoleClaimStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollabRolesResponse {
+  catalog: GrowthRoleDefinition[];
+  claims: GrowthRoleClaimDTO[];
+  sharedPools: Array<{ id: string; name: string }>;
+}
+
 export interface CollabSummaryDTO {
   totalEntries: number;
   byKind: Record<CollabEntryKind, number>;
@@ -371,6 +409,7 @@ export interface CollabSummaryDTO {
   latestGoldenReport: GoldenBenchmarkReport | null;
   gateEvaluation: OpenLabGateEvaluation | null;
   cicd?: CollabCicdInfoDTO;
+  growthPulse?: GrowthPulseDTO;
 }
 
 export interface NetworkPeerDTO {
@@ -524,6 +563,7 @@ export const api = {
       googleOAuthEnabled?: boolean;
       demoLoginEnabled?: boolean;
       emailDeliveryConfigured?: boolean;
+      webPushConfigured?: boolean;
       ts: string;
     }>('/api/health');
     setPlatformAiProvider(res.aiProvider);
@@ -574,7 +614,9 @@ export const api = {
     bio?: string;
     privacy?: UserPrivacy;
     preferredMatcherStrategy?: string;
-    preferences?: Partial<UserPreferences>;
+    preferences?: Partial<Omit<UserPreferences, 'notifications'>> & {
+      notifications?: Partial<NotificationPreferences>;
+    };
     logisticsPreferences?: Partial<LogisticsPreferences>;
   }) {
     return request<{ user: UserProfileDTO }>('/api/me', {
@@ -608,10 +650,35 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  updateLocation(
+    id: string,
+    payload: Partial<{
+      label: string;
+      lat: number;
+      lng: number;
+      displayArea: string;
+      isDefault: boolean;
+    }>
+  ) {
+    return request<{ location: UserLocationDTO }>(`/api/me/locations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
   deleteLocation(id: string) {
     return request<{ ok: boolean }>(`/api/me/locations/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+  searchPlaces(q: string) {
+    return request<{
+      results: Array<{ displayArea: string; subtitle: string; lat: number; lng: number }>;
+    }>(`/api/locations/search?q=${encodeURIComponent(q)}`);
+  },
+  reverseGeocode(lat: number, lng: number) {
+    return request<{ displayArea: string; lat: number; lng: number }>(
+      `/api/locations/reverse?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    );
   },
   getBlocks() {
     return request<{ blocks: UserBlockDTO[] }>('/api/me/blocks');
@@ -1292,5 +1359,106 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/bridges/${encodeURIComponent(bridgeId)}`,
       { method: 'DELETE' }
     );
+  },
+  listCollabRoles() {
+    return request<CollabRolesResponse>('/api/collab/roles');
+  },
+  claimCollabRole(payload: {
+    roleKey: GrowthRoleKey;
+    focusArea: string;
+    commitmentNote?: string;
+    projectId?: string | null;
+    status?: GrowthRoleClaimStatus;
+  }) {
+    return request<{ claim: GrowthRoleClaimDTO }>('/api/collab/roles/claim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCollabRoleClaim(
+    id: string,
+    payload: {
+      focusArea?: string;
+      commitmentNote?: string;
+      projectId?: string | null;
+      status?: GrowthRoleClaimStatus;
+    }
+  ) {
+    return request<{ claim: GrowthRoleClaimDTO }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  releaseCollabRoleClaim(id: string) {
+    return request<{ ok: boolean; id: string }>(
+      `/api/collab/roles/claims/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  // PWA Notifications & Web Push
+  getNotificationConfig() {
+    return request<{ pushSupportedOnServer: boolean; vapidPublicKey: string | null }>(
+      '/api/notifications/config'
+    );
+  },
+  listNotifications() {
+    return request<{ notifications: NotificationDTO[]; unreadCount: number }>('/api/notifications');
+  },
+  markNotificationRead(id: string) {
+    return request<{ ok: boolean; unreadCount: number }>(
+      `/api/notifications/${encodeURIComponent(id)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+  markAllNotificationsRead() {
+    return request<{ ok: boolean; unreadCount: number }>('/api/notifications/read-all', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listPushSubscriptions() {
+    return request<{ subscriptions: PushSubscriptionSummaryDTO[] }>(
+      '/api/notifications/subscriptions'
+    );
+  },
+  subscribePush(payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string | null;
+  }) {
+    return request<{ subscription: PushSubscriptionSummaryDTO }>(
+      '/api/notifications/subscriptions',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  unsubscribePush(payload: { id?: string; endpoint?: string }) {
+    return request<{ ok: boolean }>('/api/notifications/subscriptions', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+  sendTestNotification() {
+    return request<{
+      notification: NotificationDTO | null;
+      pushConfigured: boolean;
+      pushAttempted: number;
+      pushDelivered: number;
+      pushFailed: number;
+    }>('/api/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 };

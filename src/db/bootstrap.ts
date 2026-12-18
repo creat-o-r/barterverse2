@@ -393,6 +393,20 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "updated_at" timestamptz NOT NULL DEFAULT now()
   );`,
 
+  `CREATE TABLE IF NOT EXISTS "collab_role_claims" (
+    "id" text PRIMARY KEY NOT NULL,
+    "role_key" text NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "focus_area" text NOT NULL,
+    "commitment_note" text NOT NULL DEFAULT '',
+    "project_id" text REFERENCES "projects"("id") ON DELETE SET NULL,
+    "status" text NOT NULL DEFAULT 'active',
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "collab_role_claims_role_user_uniq" ON "collab_role_claims" ("role_key", "user_id");`,
+  `CREATE INDEX IF NOT EXISTS "collab_role_claims_role_status_idx" ON "collab_role_claims" ("role_key", "status", "created_at");`,
+
   `CREATE TABLE IF NOT EXISTS "network_peers" (
     "id" text PRIMARY KEY NOT NULL,
     "origin" text NOT NULL UNIQUE,
@@ -519,6 +533,38 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "created_at" timestamptz NOT NULL DEFAULT now()
   );`,
   `CREATE INDEX IF NOT EXISTS "project_bridges_project_idx" ON "project_bridges" ("project_id");`,
+  `CREATE TABLE IF NOT EXISTS "notifications" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "kind" text NOT NULL,
+    "title" text NOT NULL,
+    "body" text NOT NULL,
+    "url" text NOT NULL DEFAULT '/',
+    "entity_type" text,
+    "entity_id" text,
+    "actor_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "metadata_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "read_at" timestamptz,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_created_idx" ON "notifications" ("user_id", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_read_idx" ON "notifications" ("user_id", "read_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "push_subscriptions" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "endpoint" text NOT NULL UNIQUE,
+    "p256dh" text NOT NULL,
+    "auth" text NOT NULL,
+    "user_agent" text,
+    "device_label" text,
+    "last_success_at" timestamptz,
+    "last_failure_at" timestamptz,
+    "failure_count" integer NOT NULL DEFAULT 0,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "push_subscriptions_user_idx" ON "push_subscriptions" ("user_id");`,
 ];
 
 export async function bootstrapDatabase(execSql: (stmt: string) => Promise<void>): Promise<void> {

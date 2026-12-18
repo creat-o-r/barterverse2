@@ -211,6 +211,25 @@ async function runOnce() {
     `[smoke] PASS Open Lab & Network endpoints (entries=${entriesJson.entries.length}, peers=${peersJson.peers.length}, feed=${feedJson.items.length})`
   );
 
+  // 8. PWA manifest & service worker check
+  const [manifestRes, swRes] = await Promise.all([
+    fetch(`${baseUrl}/manifest.webmanifest`),
+    fetch(`${baseUrl}/sw.js`),
+  ]);
+  if (!manifestRes.ok) {
+    throw new Error(`GET /manifest.webmanifest failed with HTTP ${manifestRes.status}`);
+  }
+  const manifestJson = await manifestRes.json();
+  if (manifestJson?.display !== 'standalone' || !Array.isArray(manifestJson?.icons) || manifestJson.icons.length === 0) {
+    throw new Error(`GET /manifest.webmanifest returned invalid manifest: ${JSON.stringify(manifestJson)}`);
+  }
+  if (!swRes.ok) {
+    throw new Error(`GET /sw.js failed with HTTP ${swRes.status}`);
+  }
+  console.log(
+    `[smoke] PASS PWA assets (/manifest.webmanifest display=${manifestJson.display}, icons=${manifestJson.icons.length}, /sw.js HTTP ${swRes.status})`
+  );
+
   return {
     healthJson,
     nodeJson,

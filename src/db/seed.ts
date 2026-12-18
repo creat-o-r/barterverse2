@@ -22,6 +22,7 @@ import {
   chatMessages,
   chatThreads,
   collabEntries,
+  collabRoleClaims,
   collabVotes,
   goldenFixtures,
   items,
@@ -885,6 +886,18 @@ export async function seedDatabase(ports: AppPorts): Promise<{
         status: 'open',
         votesCount: 2,
       },
+      {
+        id: 'collab_seed_growth_1',
+        authorUserId: 'user_chloe',
+        kind: 'growth',
+        title: 'Shareable invite links for 2-of-3 swap chains',
+        summary:
+          'Let traders share an open 3-way trade chain in local or hobby groups so someone with the missing item can join and complete the swap.',
+        externalUrl: null,
+        payloadJson: { loop: '3_way_cycle_recruitment' },
+        status: 'open',
+        votesCount: 2,
+      },
     ])
     .onConflictDoNothing();
 
@@ -896,6 +909,34 @@ export async function seedDatabase(ports: AppPorts): Promise<{
       { id: 'cv_seed_3', entryId: 'collab_seed_test_1', userId: 'user_ben' },
       { id: 'cv_seed_4', entryId: 'collab_seed_network_1', userId: 'user_admin' },
       { id: 'cv_seed_5', entryId: 'collab_seed_network_1', userId: 'user_alice' },
+      { id: 'cv_seed_6', entryId: 'collab_seed_growth_1', userId: 'user_chloe' },
+      { id: 'cv_seed_7', entryId: 'collab_seed_growth_1', userId: 'user_alice' },
+    ])
+    .onConflictDoNothing();
+
+  await db
+    .insert(collabRoleClaims)
+    .values([
+      {
+        id: 'crc_seed_1',
+        roleKey: 'pool_captain',
+        userId: 'user_alice',
+        focusArea: 'Bay Area Camera & Studio Pool',
+        commitmentNote:
+          'Organizing lens, lighting, and studio listings with clear return-wants.',
+        projectId: 'proj_studio_build',
+        status: 'active',
+      },
+      {
+        id: 'crc_seed_2',
+        roleKey: 'cycle_scout',
+        userId: 'user_ben',
+        focusArea: 'East Bay Tools & Maker Swaps',
+        commitmentNote:
+          'Helping connect local tool and audio trades that need a third participant.',
+        projectId: null,
+        status: 'active',
+      },
     ])
     .onConflictDoNothing();
 

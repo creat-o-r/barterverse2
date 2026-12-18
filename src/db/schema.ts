@@ -23,6 +23,7 @@ import {
   type ItemKind,
   type ItemStatus,
   type LogisticsPreferences,
+  type NotificationKind,
   type OutcomeEventType,
   type RawEdgeFeatures,
   type StrategyWeights,
@@ -34,6 +35,8 @@ import {
 import type {
   CollabEntryKind,
   CollabEntryStatus,
+  GrowthRoleClaimStatus,
+  GrowthRoleKey,
   NodeProfile,
   PeerStatus,
 } from '../core/network/protocol';
@@ -562,6 +565,27 @@ export const nodeSettings = pgTable('node_settings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const collabRoleClaims = pgTable(
+  'collab_role_claims',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    roleKey: text('role_key').$type<GrowthRoleKey>().notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    focusArea: text('focus_area').notNull(),
+    commitmentNote: text('commitment_note').notNull().default(''),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    status: text('status').$type<GrowthRoleClaimStatus>().notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('collab_role_claims_role_user_uniq').on(t.roleKey, t.userId),
+    index('collab_role_claims_role_status_idx').on(t.roleKey, t.status, t.createdAt),
+  ]
+);
+
 export const networkPeers = pgTable(
   'network_peers',
   {
@@ -730,4 +754,49 @@ export const projectBridges = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('project_bridges_project_idx').on(t.projectId)]
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<NotificationKind>().notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    url: text('url').notNull().default('/'),
+    entityType: text('entity_type'),
+    entityId: text('entity_id'),
+    actorUserId: text('actor_user_id').references(() => user.id, { onDelete: 'set null' }),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('notifications_user_created_idx').on(t.userId, t.createdAt),
+    index('notifications_user_read_idx').on(t.userId, t.readAt),
+  ]
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    deviceLabel: text('device_label'),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+    failureCount: integer('failure_count').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('push_subscriptions_user_idx').on(t.userId)]
 );

@@ -1,10 +1,11 @@
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
   chatMessages,
   collabEntries,
+  collabRoleClaims,
   collabVotes,
   goldenFixtures,
   items,
@@ -13,9 +14,11 @@ import {
   matchOutcomes,
   moderationReports,
   networkPeers,
+  notifications,
   projectItems,
   projectMembers,
   projects,
+  pushSubscriptions,
   ratings,
   remoteItems,
   tradeLegs,
@@ -82,6 +85,7 @@ import {
 import {
   createItemSchema,
   DEFAULT_LOGISTICS_PREFERENCES,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_USER_PREFERENCES,
   DELIVERY_METHODS,
   DISMISS_REASONS,
@@ -119,6 +123,14 @@ import {
 } from './matchers/registry';
 import { escapeHtml, injectItemOgTags } from './og';
 import {
+  createAndDispatchNotification,
+  getUnreadNotificationCount,
+  isPushConfigured,
+  listUserNotifications,
+  safeNotifyUsers,
+} from './notifications/service';
+import { validatePushEndpoint } from './notifications/web-push';
+import {
   QUICK_LIST_JSON_SCHEMA,
   QUICK_LIST_SYSTEM_PROMPT,
   buildQuickListUserPrompt,
@@ -142,6 +154,7 @@ import {
   COLLAB_ENTRY_KINDS,
   COLLAB_ENTRY_STATUSES,
   createCollabEntrySchema,
+  GROWTH_ROLE_CATALOG,
   importPortableUserBundleSchema,
   OPEN_SOURCE_REPO_URL,
   probePeerManifest,
@@ -151,6 +164,8 @@ import {
   toPortableItemEnvelope,
   updateCollabEntrySchema,
   updatePeerSchema,
+  updateRoleClaimSchema,
+  upsertRoleClaimSchema,
   validateSafePeerOrigin,
   verifyPeerOriginSchema,
   type CollabEntryKind,
@@ -354,7 +369,8 @@ export function createApp(ports: AppPorts) {
     const locations = await db
       .select()
       .from(userLocations)
-      .where(eq(userLocations.userId, u.id));
+      .where(eq(userLocations.userId, u.id))
+      .orderBy(desc(userLocations.isDefault), desc(userLocations.createdAt));
     return {
       id: u.id,
       name: u.name,
@@ -367,7 +383,14 @@ export function createApp(ports: AppPorts) {
       ratingAvg: u.ratingAvg,
       ratingsCount: u.ratingsCount,
       tradesCompleted: u.tradesCompleted,
-      preferences: { ...DEFAULT_USER_PREFERENCES, ...(u.preferences ?? {}) },
+      preferences: {
+        ...DEFAULT_USER_PREFERENCES,
+        ...(u.preferences ?? {}),
+        notifications: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          ...(u.preferences?.notifications ?? {}),
+        },
+      },
       logisticsPreferences: {
         ...DEFAULT_LOGISTICS_PREFERENCES,
         ...(u.logisticsPreferences ?? {}),
@@ -690,6 +713,15 @@ export function createApp(ports: AppPorts) {
         openToChainDelivery: z.boolean().optional(),
         minMatchScore: z.number().min(0).max(1).optional(),
         autoInferPreferences: z.boolean().optional(),
+        notifications: z
+          .object({
+            pushEnabled: z.boolean().optional(),
+            tradeOffers: z.boolean().optional(),
+            tradeMessages: z.boolean().optional(),
+            tradeRatings: z.boolean().optional(),
+            matchAlerts: z.boolean().optional(),
+          })
+          .optional(),
       })
       .optional(),
     logisticsPreferences: z
@@ -709,6 +741,8 @@ export function createApp(ports: AppPorts) {
     displayArea: z.string().min(1).max(120),
     isDefault: z.boolean().optional().default(false),
   });
+
+  const updateLocationSchema = createLocationSchema.partial();
 
   const createBlockSchema = z.object({
     blockedUserId: z.string().min(1),
@@ -901,6 +935,20 @@ export function createApp(ports: AppPorts) {
     resolutionNotes: z.string().max(2000).optional().default(''),
   });
 
+  const pushSubscriptionSchema = z.object({
+    endpoint: z.string().min(1).max(2048),
+    keys: z.object({
+      p256dh: z.string().min(1).max(512),
+      auth: z.string().min(1).max(256),
+    }),
+    deviceLabel: z.string().max(120).optional().nullable(),
+  });
+
+  const deletePushSubscriptionSchema = z.object({
+    id: z.string().optional(),
+    endpoint: z.string().optional(),
+  });
+
   const app = root
     // Health
     .get('/api/health', async (c) => {
@@ -929,6 +977,7 @@ export function createApp(ports: AppPorts) {
         ),
         demoLoginEnabled: envName !== 'production',
         emailDeliveryConfigured: Boolean(ports.emailDeliveryConfigured),
+        webPushConfigured: isPushConfigured(ports),
         ts: new Date().toISOString(),
       });
     })
@@ -944,7 +993,16 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
       const nextPrefs = body.preferences
-        ? { ...DEFAULT_USER_PREFERENCES, ...(me.preferences ?? {}), ...body.preferences }
+        ? {
+            ...DEFAULT_USER_PREFERENCES,
+            ...(me.preferences ?? {}),
+            ...body.preferences,
+            notifications: {
+              ...DEFAULT_NOTIFICATION_PREFERENCES,
+              ...(me.preferences?.notifications ?? {}),
+              ...(body.preferences.notifications ?? {}),
+            },
+          }
         : me.preferences;
       const nextLogistics = body.logisticsPreferences
         ? {
@@ -1039,6 +1097,38 @@ export function createApp(ports: AppPorts) {
         201
       );
     })
+    .patch('/api/me/locations/:id', zValidator('json', updateLocationSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(userLocations)
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Location not found' }, 404);
+
+      const body = c.req.valid('json');
+      if (body.isDefault === true) {
+        await db
+          .update(userLocations)
+          .set({ isDefault: false })
+          .where(eq(userLocations.userId, me.id));
+      }
+      const [updated] = await db
+        .update(userLocations)
+        .set({
+          ...(body.label !== undefined ? { label: body.label.trim() } : {}),
+          ...(body.displayArea !== undefined ? { displayArea: body.displayArea.trim() } : {}),
+          ...(body.lat !== undefined ? { lat: body.lat } : {}),
+          ...(body.lng !== undefined ? { lng: body.lng } : {}),
+          ...(body.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
+        })
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .returning();
+
+      return c.json({ location: { ...updated, createdAt: toIsoString(updated.createdAt)! } });
+    })
     .delete('/api/me/locations/:id', async (c) => {
       const me = await getSessionUser(c);
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
@@ -1047,6 +1137,119 @@ export function createApp(ports: AppPorts) {
         .delete(userLocations)
         .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)));
       return c.json({ ok: true });
+    })
+    .get('/api/locations/search', async (c) => {
+      const rawQ = (c.req.query('q') ?? '').trim().slice(0, 120);
+      if (rawQ.length < 2) {
+        return c.json({ results: [] });
+      }
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ results: [] });
+      }
+      try {
+        const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(rawQ)}`;
+        const res = await fetch(nominatimUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) return c.json({ results: [] });
+        const rows = (await res.json()) as Array<{
+          lat?: string;
+          lon?: string;
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        }>;
+        const results = rows
+          .map((row) => {
+            const lat = Number(row.lat);
+            const lng = Number(row.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const addr = row.address ?? {};
+            const locality =
+              addr.neighbourhood ||
+              addr.suburb ||
+              addr.city_district ||
+              addr.city ||
+              addr.town ||
+              addr.village ||
+              row.name ||
+              (row.display_name ? row.display_name.split(',')[0]?.trim() : '');
+            const regionParts = [addr.city, addr.state, addr.country].filter(
+              (p, i, arr) => Boolean(p) && p !== locality && arr.indexOf(p) === i
+            );
+            const displayArea = locality || 'Selected Area';
+            return {
+              displayArea,
+              subtitle: regionParts.join(', ') || row.display_name || displayArea,
+              lat: Math.round(lat * 10000) / 10000,
+              lng: Math.round(lng * 10000) / 10000,
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        return c.json({ results });
+      } catch {
+        return c.json({ results: [] });
+      }
+    })
+    .get('/api/locations/reverse', async (c) => {
+      const lat = Number(c.req.query('lat'));
+      const lng = Number(c.req.query('lng'));
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return c.json({ error: 'Valid lat (-90..90) and lng (-180..180) are required' }, 400);
+      }
+      const roundedLat = Math.round(lat * 10000) / 10000;
+      const roundedLng = Math.round(lng * 10000) / 10000;
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
+      try {
+        const reverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=${encodeURIComponent(String(roundedLat))}&lon=${encodeURIComponent(String(roundedLng))}`;
+        const res = await fetch(reverseUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) {
+          return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+        }
+        const data = (await res.json()) as {
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        };
+        const addr = data.address ?? {};
+        const neighborhood =
+          addr.neighbourhood || addr.suburb || addr.city_district || addr.town || addr.village;
+        const city = addr.city || addr.state || addr.country;
+        const displayArea =
+          neighborhood && city && neighborhood !== city
+            ? `${neighborhood}, ${city}`
+            : neighborhood || city || data.name || 'My Neighborhood';
+        return c.json({ displayArea, lat: roundedLat, lng: roundedLng });
+      } catch {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
     })
     .get('/api/me/blocks', async (c) => {
       const me = await getSessionUser(c);
@@ -2604,6 +2807,25 @@ export function createApp(ports: AppPorts) {
         senderKind: 'user',
         body: body.trim(),
       });
+      const otherParticipants = await db
+        .select({ userId: tradeParticipants.userId })
+        .from(tradeParticipants)
+        .where(and(eq(tradeParticipants.tradeOfferId, id), ne(tradeParticipants.userId, me.id)));
+      const trimmedPreview = body.trim().slice(0, 140);
+      await safeNotifyUsers(
+        ports,
+        otherParticipants.map((p) => p.userId),
+        {
+          kind: 'trade_message',
+          title: `New message from ${me.name}`,
+          body: trimmedPreview,
+          url: `/?tab=trades&tradeId=${encodeURIComponent(id)}`,
+          entityType: 'trade_offer',
+          entityId: id,
+          actorUserId: me.id,
+          tag: `chat-${id}`,
+        }
+      );
       return c.json({ message }, 201);
     })
     .post('/api/trades/:id/negotiate', zValidator('json', negotiateSchema), async (c) => {
@@ -4227,7 +4449,7 @@ export function createApp(ports: AppPorts) {
     })
 
     // -------------------------------------------------------------------------
-    // Subtle, Optional Collaborative Design, Testing & Development
+    // Subtle, Optional Collaborative Design, Testing, Growth & Development
     // -------------------------------------------------------------------------
     .get('/api/collab/summary', async (c) => {
       const runCheck =
@@ -4236,13 +4458,36 @@ export function createApp(ports: AppPorts) {
         c.req.query('runBenchmark') === '1' ||
         c.req.query('runBenchmark') === 'true';
 
-      const [entryRows, fixtureRow, peerRow] = await Promise.all([
+      const [
+        entryRows,
+        fixtureRow,
+        peerRow,
+        roleClaimRows,
+        availableItemRows,
+        sharedPoolRow,
+        activeTradeRow,
+      ] = await Promise.all([
         db.select({ kind: collabEntries.kind, status: collabEntries.status }).from(collabEntries),
         db.select({ value: count() }).from(goldenFixtures),
         db
           .select({ value: count() })
           .from(networkPeers)
           .where(eq(networkPeers.status, 'active')),
+        db
+          .select({ roleKey: collabRoleClaims.roleKey, status: collabRoleClaims.status })
+          .from(collabRoleClaims),
+        db
+          .select({ intent: items.intent, linkedOfferId: items.linkedOfferId })
+          .from(items)
+          .where(eq(items.status, 'available')),
+        db
+          .select({ value: count() })
+          .from(projects)
+          .where(eq(projects.visibility, 'shared')),
+        db
+          .select({ value: count() })
+          .from(tradeOffers)
+          .where(inArray(tradeOffers.status, ['pending', 'accepted', 'completed'])),
       ]);
 
       if (runCheck) {
@@ -4251,6 +4496,7 @@ export function createApp(ports: AppPorts) {
 
       const byKind: Record<CollabEntryKind, number> = {
         design: 0,
+        growth: 0,
         test: 0,
         dev: 0,
         network: 0,
@@ -4264,6 +4510,23 @@ export function createApp(ports: AppPorts) {
         if (row.kind in byKind) byKind[row.kind]++;
         if (row.status in byStatus) byStatus[row.status]++;
       }
+
+      const activeRoleClaimRows = roleClaimRows.filter((r) => r.status === 'active');
+      const claimedRoleKeys = new Set(activeRoleClaimRows.map((r) => r.roleKey));
+      const giftItems = availableItemRows.filter((i) => i.intent === 'offer_gift').length;
+      const linkedWants = availableItemRows.filter(
+        (i) => i.intent === 'want' && Boolean(i.linkedOfferId)
+      ).length;
+
+      const growthPulse = {
+        availableItems: availableItemRows.length,
+        giftItems,
+        linkedWants,
+        sharedPools: Number(sharedPoolRow[0]?.value ?? 0),
+        activeOrCompletedTrades: Number(activeTradeRow[0]?.value ?? 0),
+        activeRoleClaims: activeRoleClaimRows.length,
+        openRoleTypes: Math.max(0, GROWTH_ROLE_CATALOG.length - claimedRoleKeys.size),
+      };
 
       const goldenFixtureCount = Math.max(
         Number(fixtureRow[0]?.value ?? 0),
@@ -4302,7 +4565,246 @@ export function createApp(ports: AppPorts) {
         latestGoldenReport: latestGoldenReportCache,
         gateEvaluation,
         cicd,
+        growthPulse,
       });
+    })
+    .get('/api/collab/roles', async (c) => {
+      const [claimRows, sharedPools] = await Promise.all([
+        db
+          .select({
+            claim: collabRoleClaims,
+            userName: user.name,
+            userTradesCompleted: user.tradesCompleted,
+            userRatingAvg: user.ratingAvg,
+            projectName: projects.name,
+            projectVisibility: projects.visibility,
+          })
+          .from(collabRoleClaims)
+          .leftJoin(user, eq(collabRoleClaims.userId, user.id))
+          .leftJoin(projects, eq(collabRoleClaims.projectId, projects.id))
+          .orderBy(desc(collabRoleClaims.updatedAt)),
+        db
+          .select({ id: projects.id, name: projects.name })
+          .from(projects)
+          .where(eq(projects.visibility, 'shared'))
+          .orderBy(desc(projects.updatedAt))
+          .limit(50),
+      ]);
+
+      return c.json({
+        catalog: GROWTH_ROLE_CATALOG,
+        claims: claimRows.map((row) => {
+          const isSharedProject = row.projectVisibility === 'shared';
+          return {
+            id: row.claim.id,
+            roleKey: row.claim.roleKey,
+            userId: row.claim.userId,
+            userName: row.userName ?? 'Contributor',
+            userTradesCompleted: row.userTradesCompleted ?? 0,
+            userRatingAvg: row.userRatingAvg ?? 0,
+            focusArea: row.claim.focusArea,
+            commitmentNote: row.claim.commitmentNote,
+            projectId: isSharedProject ? row.claim.projectId : null,
+            projectName: isSharedProject ? row.projectName : null,
+            status: row.claim.status,
+            createdAt: toIsoString(row.claim.createdAt)!,
+            updatedAt: toIsoString(row.claim.updatedAt)!,
+          };
+        }),
+        sharedPools,
+      });
+    })
+    .post('/api/collab/roles/claim', zValidator('json', upsertRoleClaimSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const body = c.req.valid('json');
+      let resolvedProjectId: string | null = null;
+      let resolvedProjectName: string | null = null;
+      if (body.projectId) {
+        const [proj] = await db
+          .select({ id: projects.id, name: projects.name, visibility: projects.visibility })
+          .from(projects)
+          .where(eq(projects.id, body.projectId))
+          .limit(1);
+        if (!proj || proj.visibility !== 'shared') {
+          return c.json({ error: 'Linked pool must be a shared project' }, 400);
+        }
+        resolvedProjectId = proj.id;
+        resolvedProjectName = proj.name;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(
+          and(
+            eq(collabRoleClaims.roleKey, body.roleKey),
+            eq(collabRoleClaims.userId, me.id)
+          )
+        )
+        .limit(1);
+
+      const now = new Date();
+      let saved: typeof collabRoleClaims.$inferSelect;
+      let statusCode: 200 | 201 = 200;
+
+      if (existing) {
+        const [updated] = await db
+          .update(collabRoleClaims)
+          .set({
+            focusArea: body.focusArea,
+            commitmentNote: body.commitmentNote ?? '',
+            projectId: resolvedProjectId,
+            status: body.status ?? 'active',
+            updatedAt: now,
+          })
+          .where(eq(collabRoleClaims.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(collabRoleClaims)
+          .values({
+            roleKey: body.roleKey,
+            userId: me.id,
+            focusArea: body.focusArea,
+            commitmentNote: body.commitmentNote ?? '',
+            projectId: resolvedProjectId,
+            status: body.status ?? 'active',
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        saved = inserted;
+        statusCode = 201;
+      }
+
+      return c.json(
+        {
+          claim: {
+            id: saved.id,
+            roleKey: saved.roleKey,
+            userId: saved.userId,
+            userName: me.name,
+            userTradesCompleted: me.tradesCompleted,
+            userRatingAvg: me.ratingAvg,
+            focusArea: saved.focusArea,
+            commitmentNote: saved.commitmentNote,
+            projectId: resolvedProjectId,
+            projectName: resolvedProjectName,
+            status: saved.status,
+            createdAt: toIsoString(saved.createdAt)!,
+            updatedAt: toIsoString(saved.updatedAt)!,
+          },
+        },
+        statusCode
+      );
+    })
+    .patch('/api/collab/roles/claims/:id', zValidator('json', updateRoleClaimSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(eq(collabRoleClaims.id, id))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Role claim not found' }, 404);
+
+      if (existing.userId !== me.id && me.role !== 'admin') {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+
+      const body = c.req.valid('json');
+      const updates: Partial<typeof collabRoleClaims.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (body.focusArea !== undefined) updates.focusArea = body.focusArea;
+      if (body.commitmentNote !== undefined) updates.commitmentNote = body.commitmentNote;
+      if (body.status !== undefined) updates.status = body.status;
+
+      if (body.projectId !== undefined) {
+        if (body.projectId === null) {
+          updates.projectId = null;
+        } else {
+          const [proj] = await db
+            .select({ id: projects.id, visibility: projects.visibility })
+            .from(projects)
+            .where(eq(projects.id, body.projectId))
+            .limit(1);
+          if (!proj || proj.visibility !== 'shared') {
+            return c.json({ error: 'Linked pool must be a shared project' }, 400);
+          }
+          updates.projectId = proj.id;
+        }
+      }
+
+      const [updated] = await db
+        .update(collabRoleClaims)
+        .set(updates)
+        .where(eq(collabRoleClaims.id, id))
+        .returning();
+
+      const [ownerRow, projRow] = await Promise.all([
+        db
+          .select({
+            name: user.name,
+            tradesCompleted: user.tradesCompleted,
+            ratingAvg: user.ratingAvg,
+          })
+          .from(user)
+          .where(eq(user.id, updated.userId))
+          .limit(1),
+        updated.projectId
+          ? db
+              .select({ id: projects.id, name: projects.name, visibility: projects.visibility })
+              .from(projects)
+              .where(eq(projects.id, updated.projectId))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
+
+      const proj = projRow[0];
+      const isShared = proj?.visibility === 'shared';
+
+      return c.json({
+        claim: {
+          id: updated.id,
+          roleKey: updated.roleKey,
+          userId: updated.userId,
+          userName: ownerRow[0]?.name ?? 'Contributor',
+          userTradesCompleted: ownerRow[0]?.tradesCompleted ?? 0,
+          userRatingAvg: ownerRow[0]?.ratingAvg ?? 0,
+          focusArea: updated.focusArea,
+          commitmentNote: updated.commitmentNote,
+          projectId: isShared ? updated.projectId : null,
+          projectName: isShared ? proj.name : null,
+          status: updated.status,
+          createdAt: toIsoString(updated.createdAt)!,
+          updatedAt: toIsoString(updated.updatedAt)!,
+        },
+      });
+    })
+    .delete('/api/collab/roles/claims/:id', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(collabRoleClaims)
+        .where(eq(collabRoleClaims.id, id))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Role claim not found' }, 404);
+
+      if (existing.userId !== me.id && me.role !== 'admin') {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+
+      await db.delete(collabRoleClaims).where(eq(collabRoleClaims.id, id));
+      return c.json({ ok: true, id });
     })
     .get('/api/collab/entries', async (c) => {
       const me = await getSessionUser(c);
@@ -4545,6 +5047,180 @@ export function createApp(ports: AppPorts) {
         baseUrl
       );
       return c.html(html);
+    })
+
+    // PWA Notifications & Web Push
+    .get('/api/notifications/config', (c) => {
+      return c.json({
+        pushSupportedOnServer: isPushConfigured(ports),
+        vapidPublicKey: isPushConfigured(ports) ? ports.vapidPublicKey!.trim() : null,
+      });
+    })
+    .get('/api/notifications', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const data = await listUserNotifications(ports, me.id, 50);
+      return c.json(data);
+    })
+    .post('/api/notifications/read-all', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(and(eq(notifications.userId, me.id), isNull(notifications.readAt)));
+      return c.json({ ok: true, unreadCount: 0 });
+    })
+    .post('/api/notifications/:id/read', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      await db
+        .update(notifications)
+        .set({ readAt: new Date() })
+        .where(
+          and(
+            eq(notifications.id, id),
+            eq(notifications.userId, me.id),
+            isNull(notifications.readAt)
+          )
+        );
+      const unreadCount = await getUnreadNotificationCount(ports, me.id);
+      return c.json({ ok: true, unreadCount });
+    })
+    .get('/api/notifications/subscriptions', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const rows = await db
+        .select()
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.userId, me.id))
+        .orderBy(desc(pushSubscriptions.createdAt));
+      return c.json({
+        subscriptions: rows.map((r) => ({
+          id: r.id,
+          endpoint: r.endpoint,
+          deviceLabel: r.deviceLabel ?? null,
+          createdAt: toIsoString(r.createdAt)!,
+          lastSuccessAt: toIsoString(r.lastSuccessAt),
+          failureCount: r.failureCount,
+        })),
+      });
+    })
+    .post('/api/notifications/subscriptions', zValidator('json', pushSubscriptionSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const allowLocal = Boolean(ports.isDev || ports.environment === 'test');
+      const endpointCheck = validatePushEndpoint(body.endpoint, allowLocal);
+      if (!endpointCheck.ok) {
+        return c.json({ error: endpointCheck.error }, 400);
+      }
+
+      const now = new Date();
+      const userAgent = c.req.header('User-Agent')?.slice(0, 300) ?? null;
+      const deviceLabel = body.deviceLabel?.trim() || null;
+
+      const [existing] = await db
+        .select({ id: pushSubscriptions.id })
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, body.endpoint))
+        .limit(1);
+
+      let saved: typeof pushSubscriptions.$inferSelect;
+      if (existing) {
+        const [updated] = await db
+          .update(pushSubscriptions)
+          .set({
+            userId: me.id,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            ...(deviceLabel ? { deviceLabel } : {}),
+            failureCount: 0,
+            updatedAt: now,
+          })
+          .where(eq(pushSubscriptions.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(pushSubscriptions)
+          .values({
+            userId: me.id,
+            endpoint: body.endpoint,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+            userAgent,
+            deviceLabel,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        saved = inserted;
+      }
+
+      return c.json(
+        {
+          subscription: {
+            id: saved.id,
+            endpoint: saved.endpoint,
+            deviceLabel: saved.deviceLabel ?? null,
+            createdAt: toIsoString(saved.createdAt)!,
+            lastSuccessAt: toIsoString(saved.lastSuccessAt),
+            failureCount: saved.failureCount,
+          },
+        },
+        201
+      );
+    })
+    .delete(
+      '/api/notifications/subscriptions',
+      zValidator('json', deletePushSubscriptionSchema),
+      async (c) => {
+        const me = await getSessionUser(c);
+        if (!me) return c.json({ error: 'Unauthorized' }, 401);
+        const body = c.req.valid('json');
+        if (body.id) {
+          await db
+            .delete(pushSubscriptions)
+            .where(and(eq(pushSubscriptions.id, body.id), eq(pushSubscriptions.userId, me.id)));
+        } else if (body.endpoint) {
+          await db
+            .delete(pushSubscriptions)
+            .where(
+              and(eq(pushSubscriptions.endpoint, body.endpoint), eq(pushSubscriptions.userId, me.id))
+            );
+        } else {
+          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, me.id));
+        }
+        return c.json({ ok: true });
+      }
+    )
+    .post('/api/notifications/test', async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const result = await createAndDispatchNotification(ports, me.id, {
+        kind: 'system',
+        title: 'Test alert from BarterVerse',
+        body: 'Mobile PWA notifications and trade alerts are working on this account.',
+        url: '/?tab=trades',
+        entityType: 'system',
+        entityId: 'test',
+        actorUserId: me.id,
+        tag: `test-${me.id}`,
+        awaitPush: true,
+      });
+      return c.json(
+        {
+          notification: result.notification,
+          pushConfigured: isPushConfigured(ports),
+          pushAttempted: result.pushAttempted,
+          pushDelivered: result.pushDelivered,
+          pushFailed: result.pushFailed,
+        },
+        201
+      );
     });
 
   return { app, auth };
