@@ -462,6 +462,77 @@ const BOOTSTRAP_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS "remote_items_peer_updated_idx" ON "remote_items" ("peer_id", "remote_updated_at");`,
   `CREATE INDEX IF NOT EXISTS "remote_items_intent_cat_idx" ON "remote_items" ("intent", "category");`,
 
+  `CREATE TABLE IF NOT EXISTS "comms_rooms" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_key" text NOT NULL UNIQUE,
+    "scope" text NOT NULL,
+    "entity_id" text NOT NULL,
+    "title" text NOT NULL,
+    "metadata_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "last_message_at" timestamptz,
+    "last_message_preview" text,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "comms_rooms_scope_entity_idx" ON "comms_rooms" ("scope", "entity_id");`,
+  `CREATE INDEX IF NOT EXISTS "comms_rooms_last_msg_idx" ON "comms_rooms" ("last_message_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "comms_room_members" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "role" text NOT NULL DEFAULT 'member',
+    "last_read_at" timestamptz,
+    "muted" boolean NOT NULL DEFAULT false,
+    "joined_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "comms_room_members_uniq" ON "comms_room_members" ("room_id", "user_id");`,
+  `CREATE INDEX IF NOT EXISTS "comms_room_members_user_idx" ON "comms_room_members" ("user_id", "last_read_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "comms_messages" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "room_key" text NOT NULL,
+    "sender_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "sender_name" text NOT NULL,
+    "sender_kind" text NOT NULL DEFAULT 'user',
+    "body" text NOT NULL,
+    "card_type" text,
+    "metadata_json" jsonb,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "comms_messages_room_key_idx" ON "comms_messages" ("room_key", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "comms_messages_room_id_idx" ON "comms_messages" ("room_id", "created_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "federated_threads" (
+    "id" text PRIMARY KEY NOT NULL,
+    "room_id" text NOT NULL UNIQUE REFERENCES "comms_rooms"("id") ON DELETE CASCADE,
+    "peer_origin" text NOT NULL,
+    "peer_node_id" text NOT NULL,
+    "peer_name" text NOT NULL,
+    "remote_thread_id" text NOT NULL,
+    "canonical_item_uri" text,
+    "local_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "remote_user_handle" text NOT NULL,
+    "signature_verified" boolean NOT NULL DEFAULT false,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "federated_threads_peer_thread_uniq" ON "federated_threads" ("peer_origin", "remote_thread_id");`,
+
+  `CREATE TABLE IF NOT EXISTS "project_bridges" (
+    "id" text PRIMARY KEY NOT NULL,
+    "project_id" text NOT NULL REFERENCES "projects"("id") ON DELETE CASCADE,
+    "kind" text NOT NULL,
+    "label" text NOT NULL,
+    "webhook_url" text NOT NULL,
+    "events_json" jsonb NOT NULL DEFAULT '["item_added","missing_hop","message"]'::jsonb,
+    "enabled" boolean NOT NULL DEFAULT true,
+    "created_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "last_delivered_at" timestamptz,
+    "last_error" text,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "project_bridges_project_idx" ON "project_bridges" ("project_id");`,
   `CREATE TABLE IF NOT EXISTS "notifications" (
     "id" text PRIMARY KEY NOT NULL,
     "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,

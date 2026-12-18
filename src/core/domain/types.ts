@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CommsMessageDTO, CommsRoomScope } from '../comms/types';
 
 export const ITEM_INTENTS = ['offer_trade', 'offer_gift', 'want'] as const;
 export type ItemIntent = (typeof ITEM_INTENTS)[number];
@@ -445,7 +446,20 @@ export interface ChatMessageDTO {
 export type RealtimeEvent =
   | { type: 'chat_message'; message: ChatMessageDTO }
   | { type: 'typing'; userId: string; userName: string; isTyping: boolean }
-  | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus };
+  | { type: 'trade_updated'; tradeOfferId: string; status: TradeStatus }
+  | { type: 'comms_message'; roomKey: string; message: CommsMessageDTO }
+  | { type: 'comms_message_updated'; roomKey: string; message: CommsMessageDTO }
+  | { type: 'presence'; roomKey: string; count: number; users: Array<{ userId: string; userName: string }> }
+  | {
+      type: 'inbox_event';
+      roomKey: string;
+      scope: CommsRoomScope;
+      entityId: string;
+      title: string;
+      preview: string;
+      senderName: string;
+      createdAt: string;
+    };
 
 /**
  * Silently infers an internal 1-5 fairness band from listing metadata when the caller

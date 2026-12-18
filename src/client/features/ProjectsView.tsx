@@ -1,15 +1,31 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderKanban, Globe, Lock, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { FolderKanban, Globe, Link2, Lock, MessageSquare, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import type { ProjectBridgeKind } from '../../core/comms/types';
+import { CommsThread } from '../components/CommsThread';
 import { api, ApiError, type ProjectDTO, type UserProfileDTO } from '../lib/api';
 
 interface ProjectsViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
+  initialProjectId?: string | null;
+  onConsumeInitialProjectId?: () => void;
+  onOpenItem?: (itemId: string) => void;
+  onOpenTrade?: (tradeOfferId: string) => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
-export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProps) {
+export function ProjectsView({
+  user,
+  experimentsMode = false,
+  initialProjectId,
+  onConsumeInitialProjectId,
+  onOpenItem,
+  onOpenTrade,
+  onRequireAuth,
+  onNotify,
+}: ProjectsViewProps) {
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<string>('');
   const [name, setName] = useState('');
@@ -17,6 +33,10 @@ export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProp
   const [visibility, setVisibility] = useState<'private' | 'shared'>('shared');
   const [addItemId, setAddItemId] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bridgeKind, setBridgeKind] = useState<ProjectBridgeKind>('discord');
+  const [bridgeLabel, setBridgeLabel] = useState('');
+  const [bridgeUrl, setBridgeUrl] = useState('');
+  const [showBridgeForm, setShowBridgeForm] = useState(false);
 
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -40,6 +60,21 @@ export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProp
 
   const activeProject: ProjectDTO | undefined =
     projectDetailQuery.data?.project ?? projects.find((p) => p.id === activeProjectId);
+
+  useEffect(() => {
+    if (!initialProjectId || projects.length === 0) return;
+    if (projects.some((p) => p.id === initialProjectId)) {
+      setSelectedId(initialProjectId);
+      onConsumeInitialProjectId?.();
+    }
+  }, [initialProjectId, projects, onConsumeInitialProjectId]);
+
+  const isOwner = Boolean(user && activeProject && user.id === activeProject.ownerId);
+  const bridgesQuery = useQuery({
+    queryKey: ['project-bridges', activeProject?.id],
+    queryFn: () => api.listProjectBridges(activeProject!.id),
+    enabled: Boolean(experimentsMode && isOwner && activeProject?.id),
+  });
 
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
@@ -349,6 +384,146 @@ export function ProjectsView({ user, onRequireAuth, onNotify }: ProjectsViewProp
                 })
               )}
             </div>
+
+            {/* Embedded Pool Lounge (Experiments UI) */}
+            {experimentsMode ? (
+              <div
+                data-testid="project-pool-lounge"
+                className="border-t border-[var(--border-default)] pt-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Pool Lounge &amp; Missing-Hop Callouts</span>
+                  </h3>
+                </div>
+                <CommsThread
+                  scope="project"
+                  entityId={activeProject.id}
+                  user={user}
+                  onRequireAuth={onRequireAuth}
+                  onOpenItem={onOpenItem}
+                  onOpenTrade={onOpenTrade}
+                  onNotify={onNotify}
+                />
+              </div>
+            ) : null}
+
+            {/* Owner External Community Bridges (Discord / Telegram / Webhook) */}
+            {experimentsMode && isOwner ? (
+              <div
+                data-testid="project-bridges-section"
+                className="border-t border-[var(--border-default)] pt-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 text-[var(--accent-indigo)]" aria-hidden="true" />
+                    <span>Community Chat Bridges (Discord / Telegram / Webhook)</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowBridgeForm((s) => !s)}
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    <Plus className="w-3 h-3" aria-hidden="true" />
+                    <span>{showBridgeForm ? 'Hide' : 'Add Bridge'}</span>
+                  </button>
+                </div>
+
+                {showBridgeForm ? (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!bridgeLabel.trim() || !bridgeUrl.trim()) return;
+                      setBusy(true);
+                      try {
+                        await api.createProjectBridge(activeProject.id, {
+                          kind: bridgeKind,
+                          label: bridgeLabel.trim(),
+                          webhookUrl: bridgeUrl.trim(),
+                          events: ['item_added', 'missing_hop', 'message'],
+                        });
+                        setBridgeLabel('');
+                        setBridgeUrl('');
+                        setShowBridgeForm(false);
+                        await qc.invalidateQueries({ queryKey: ['project-bridges', activeProject.id] });
+                        onNotify('success', 'Community bridge added');
+                      } catch (err) {
+                        onNotify('error', 'Could not add bridge', err instanceof Error ? err.message : undefined);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 space-y-2 text-xs"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={bridgeKind}
+                        onChange={(e) => setBridgeKind(e.target.value as ProjectBridgeKind)}
+                        className="bv-select text-xs"
+                      >
+                        <option value="discord">Discord Webhook</option>
+                        <option value="telegram">Telegram Webhook</option>
+                        <option value="webhook">Generic JSON Webhook</option>
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        value={bridgeLabel}
+                        onChange={(e) => setBridgeLabel(e.target.value)}
+                        placeholder="Label (e.g. Synth Discord)"
+                        className="bv-input text-xs sm:col-span-2"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        required
+                        value={bridgeUrl}
+                        onChange={(e) => setBridgeUrl(e.target.value)}
+                        placeholder="https://discord.com/api/webhooks/..."
+                        className="bv-input text-xs flex-1"
+                      />
+                      <button type="submit" disabled={busy} className="bv-btn bv-btn-primary text-xs shrink-0">
+                        Save Bridge
+                      </button>
+                    </div>
+                  </form>
+                ) : null}
+
+                {(bridgesQuery.data?.bridges ?? []).length > 0 ? (
+                  <div className="space-y-1.5">
+                    {(bridgesQuery.data?.bridges ?? []).map((b) => (
+                      <div
+                        key={b.id}
+                        className="rounded-xl border border-[var(--border-default)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-[var(--text-primary)]">{b.label}</span>
+                          <span className="ml-2 text-[10px] uppercase font-semibold text-[var(--text-muted)]">
+                            {b.kind}
+                          </span>
+                          {b.lastError ? (
+                            <p className="text-[10px] text-[var(--accent-rose)] truncate">{b.lastError}</p>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.deleteProjectBridge(activeProject.id, b.id);
+                            void qc.invalidateQueries({ queryKey: ['project-bridges', activeProject.id] });
+                            onNotify('info', 'Bridge removed');
+                          }}
+                          className="bv-btn bv-btn-ghost text-[11px] text-[var(--accent-rose)] py-1 px-2"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </>
         )}
       </div>

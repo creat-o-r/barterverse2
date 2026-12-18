@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ITEM_CONDITIONS, type ItemCondition } from '../../core/domain/types';
+import { CommsThread } from '../components/CommsThread';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
@@ -35,6 +36,9 @@ interface ItemDetailModalProps {
   onProposeTradeSuccess: () => void;
   onItemUpdated?: (item: ItemDTO) => void;
   onItemDeleted: () => void;
+  onRequireAuth?: () => void;
+  onMessageTrader?: (targetUserId: string, contextItemId?: string) => void;
+  onOpenTrade?: (tradeOfferId: string) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -48,6 +52,9 @@ export function ItemDetailModal({
   onProposeTradeSuccess,
   onItemUpdated,
   onItemDeleted,
+  onRequireAuth,
+  onMessageTrader,
+  onOpenTrade,
   onNotify,
 }: ItemDetailModalProps) {
   const [copied, setCopied] = useState(false);
@@ -503,7 +510,18 @@ export function ItemDetailModal({
               />
             </div>
             {user && !isOwn ? (
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {experimentsMode && onMessageTrader ? (
+                  <button
+                    type="button"
+                    data-testid="item-detail-message-trader"
+                    onClick={() => onMessageTrader(item.ownerId, item.id)}
+                    className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Message Trader</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => setShowReportForm((s) => !s)}
@@ -544,6 +562,42 @@ export function ItemDetailModal({
                 ))}
               </ul>
             ) : null}
+          </div>
+        ) : null}
+
+        {/* Embedded Public Listing Q&A (Experiments UI) */}
+        {experimentsMode ? (
+          <div
+            data-testid="item-qa-section"
+            className="bv-card p-3.5 space-y-2.5 bg-[var(--bg-subtle)]/25"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                <MessageCircle className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                <span>Public Questions &amp; Answers</span>
+              </h2>
+              {!isOwn && onMessageTrader && user ? (
+                <button
+                  type="button"
+                  onClick={() => onMessageTrader(item.ownerId, item.id)}
+                  className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-2 text-[var(--brand-primary)]"
+                >
+                  Move to Private DM
+                </button>
+              ) : null}
+            </div>
+            <CommsThread
+              scope="item"
+              entityId={item.id}
+              user={user}
+              compact
+              onRequireAuth={() => {
+                onClose();
+                onRequireAuth?.();
+              }}
+              onOpenTrade={onOpenTrade}
+              onNotify={onNotify}
+            />
           </div>
         ) : null}
 

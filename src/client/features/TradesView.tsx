@@ -10,18 +10,30 @@ import {
   CheckCircle2,
   Clock,
   Lock,
+  MapPin,
   Send,
   Star,
   Unlock,
   XCircle,
+  Zap,
 } from 'lucide-react';
-import type { ChatMessageDTO, RealtimeEvent } from '../../core/domain/types';
+import type { CommsCardType } from '../../core/comms/types';
+import {
+  DELIVERY_METHODS,
+  type ChatMessageDTO,
+  type DeliveryMethod,
+  type RealtimeEvent,
+} from '../../core/domain/types';
+import { CommsActionCard } from '../components/CommsActionCard';
 import { api, type TradeOfferDTO, type UserProfileDTO } from '../lib/api';
 
 interface TradesViewProps {
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   initialTradeId?: string | null;
   onConsumeInitialTradeId?: () => void;
+  onOpenItem?: (itemId: string) => void;
+  onOpenTrade?: (tradeOfferId: string) => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -103,8 +115,11 @@ function getTradeBadge(
 
 export function TradesView({
   user,
+  experimentsMode = false,
   initialTradeId,
   onConsumeInitialTradeId,
+  onOpenItem,
+  onOpenTrade,
   onRequireAuth,
   onNotify,
 }: TradesViewProps) {
@@ -117,6 +132,13 @@ export function TradesView({
   const [wsConnected, setWsConnected] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [negotiating, setNegotiating] = useState(false);
+  const [tradeTool, setTradeTool] = useState<'meetup' | 'quicklist' | null>(null);
+  const [meetupLoc, setMeetupLoc] = useState('');
+  const [meetupDelivery, setMeetupDelivery] = useState<DeliveryMethod>('public_meetup');
+  const [meetupWhen, setMeetupWhen] = useState(() =>
+    new Date(Date.now() + 86_400_000).toISOString().slice(0, 16)
+  );
+  const [quickListNote, setQuickListNote] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
   const chatLogRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
@@ -219,6 +241,13 @@ export function TradesView({
           if (payload.type === 'chat_message') {
             setLiveMessages((prev) =>
               prev.some((m) => m.id === payload.message.id) ? prev : [...prev, payload.message]
+            );
+          } else if (payload.type === 'comms_message_updated') {
+            const updated = payload.message;
+            setLiveMessages((prev) =>
+              prev.map((m) =>
+                m.id === updated.id ? { ...m, metadataJson: updated.metadataJson ?? null } : m
+              )
             );
           } else if (payload.type === 'typing') {
             if (payload.userId !== user.id) {
@@ -934,16 +963,166 @@ export function TradesView({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={negotiating}
-                  onClick={() => void handleAskAiNegotiator()}
-                  className="bv-btn bv-btn-secondary text-xs py-1.5"
-                >
-                  <Bot className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                  <span>{negotiating ? 'Thinking…' : 'Suggest Meetup / Terms'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {experimentsMode ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setTradeTool((t) => (t === 'meetup' ? null : 'meetup'))}
+                        className={`bv-btn text-xs py-1.5 ${
+                          tradeTool === 'meetup' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Meetup</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTradeTool((t) => (t === 'quicklist' ? null : 'quicklist'))}
+                        className={`bv-btn text-xs py-1.5 ${
+                          tradeTool === 'quicklist' ? 'bv-btn-primary' : 'bv-btn-secondary'
+                        }`}
+                      >
+                        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Quick-List</span>
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={negotiating}
+                    onClick={() => void handleAskAiNegotiator()}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5"
+                  >
+                    <Bot className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>{negotiating ? 'Thinking…' : 'Suggest Meetup / Terms'}</span>
+                  </button>
+                </div>
               </div>
+
+              {experimentsMode && tradeTool === 'meetup' ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!meetupLoc.trim() || !activeTrade) return;
+                    setBusyAction('meetup');
+                    try {
+                      const res = await api.sendCommsMessage('trade', activeTrade.id, {
+                        body: `Meetup proposal: ${meetupLoc.trim()}`,
+                        card: {
+                          cardType: 'meetup_proposal',
+                          locationLabel: meetupLoc.trim(),
+                          deliveryMethod: meetupDelivery,
+                          proposedTimeIso: new Date(meetupWhen).toISOString(),
+                        },
+                      });
+                      setLiveMessages((prev) => [
+                        ...prev,
+                        {
+                          id: res.message.id,
+                          tradeOfferId: activeTrade.id,
+                          senderUserId: res.message.senderUserId,
+                          senderName: res.message.senderName,
+                          senderKind: 'user',
+                          body: res.message.body,
+                          metadataJson: res.message.metadataJson ?? null,
+                          createdAt: res.message.createdAt,
+                        },
+                      ]);
+                      setMeetupLoc('');
+                      setTradeTool(null);
+                    } catch (err) {
+                      onNotify('error', 'Failed to propose meetup', err instanceof Error ? err.message : undefined);
+                    } finally {
+                      setBusyAction(null);
+                    }
+                  }}
+                  className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 space-y-2 text-xs"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={meetupLoc}
+                      onChange={(e) => setMeetupLoc(e.target.value)}
+                      placeholder="Public meetup spot"
+                      className="bv-input text-xs"
+                    />
+                    <select
+                      value={meetupDelivery}
+                      onChange={(e) => setMeetupDelivery(e.target.value as DeliveryMethod)}
+                      className="bv-select text-xs"
+                    >
+                      {DELIVERY_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m.replace('_', ' ')}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="datetime-local"
+                      value={meetupWhen}
+                      onChange={(e) => setMeetupWhen(e.target.value)}
+                      className="bv-input text-xs"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setTradeTool(null)} className="bv-btn bv-btn-ghost text-xs py-1">
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={busyAction !== null} className="bv-btn bv-btn-primary text-xs py-1">
+                      Send Meetup Card
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              {experimentsMode && tradeTool === 'quicklist' ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!quickListNote.trim() || !activeTrade) return;
+                    setBusyAction('quicklist');
+                    try {
+                      const res = await api.quickListInRoom('trade', activeTrade.id, quickListNote.trim());
+                      setLiveMessages((prev) => [
+                        ...prev,
+                        {
+                          id: res.message.id,
+                          tradeOfferId: activeTrade.id,
+                          senderUserId: res.message.senderUserId,
+                          senderName: res.message.senderName,
+                          senderKind: 'user',
+                          body: res.message.body,
+                          metadataJson: res.message.metadataJson ?? null,
+                          createdAt: res.message.createdAt,
+                        },
+                      ]);
+                      setQuickListNote('');
+                      setTradeTool(null);
+                      void qc.invalidateQueries({ queryKey: ['items'] });
+                      onNotify('success', 'Quick-listed into trade chat');
+                    } catch (err) {
+                      onNotify('error', 'Quick-List failed', err instanceof Error ? err.message : undefined);
+                    } finally {
+                      setBusyAction(null);
+                    }
+                  }}
+                  className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 flex gap-2 text-xs"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={quickListNote}
+                    onChange={(e) => setQuickListNote(e.target.value)}
+                    placeholder="Add a sweetener listing (e.g. Offering spare camera bag)"
+                    className="bv-input text-xs flex-1"
+                  />
+                  <button type="submit" disabled={busyAction !== null} className="bv-btn bv-btn-primary text-xs shrink-0">
+                    List &amp; Share
+                  </button>
+                </form>
+              ) : null}
 
               <div ref={chatLogRef} className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {liveMessages.length === 0 ? (
@@ -954,10 +1133,14 @@ export function TradesView({
                   liveMessages.map((msg) => {
                     const isMine = msg.senderUserId === user.id && msg.senderKind === 'user';
                     const isAi = msg.senderKind === 'ai_negotiator';
+                    const cardType =
+                      msg.metadataJson && typeof msg.metadataJson.cardType === 'string'
+                        ? (msg.metadataJson.cardType as CommsCardType)
+                        : null;
                     return (
                       <div
                         key={msg.id}
-                        className={`rounded-xl px-3.5 py-2 text-xs space-y-0.5 ${
+                        className={`rounded-xl px-3.5 py-2 text-xs space-y-1.5 ${
                           isMine
                             ? 'ml-8 bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                             : isAi
@@ -970,6 +1153,40 @@ export function TradesView({
                           <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
                         </div>
                         <p className="leading-relaxed whitespace-pre-wrap">{msg.body}</p>
+                        {experimentsMode && cardType && msg.metadataJson ? (
+                          <CommsActionCard
+                            messageId={msg.id}
+                            cardType={cardType}
+                            metadataJson={msg.metadataJson}
+                            currentUserId={user.id}
+                            busy={busyAction !== null}
+                            onCardAction={async (mId, action, itemId) => {
+                              setBusyAction('card');
+                              try {
+                                const res = await api.actOnCommsCard('trade', activeTrade.id, mId, {
+                                  action,
+                                  itemId,
+                                });
+                                if (res.message) {
+                                  setLiveMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === res.message!.id
+                                        ? { ...m, metadataJson: res.message!.metadataJson ?? null }
+                                        : m
+                                    )
+                                  );
+                                }
+                                void qc.invalidateQueries({ queryKey: ['trade-messages', activeTrade.id] });
+                              } catch (err) {
+                                onNotify('error', 'Action failed', err instanceof Error ? err.message : undefined);
+                              } finally {
+                                setBusyAction(null);
+                              }
+                            }}
+                            onOpenItem={onOpenItem}
+                            onOpenTrade={onOpenTrade}
+                          />
+                        ) : null}
                       </div>
                     );
                   })

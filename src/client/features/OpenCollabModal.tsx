@@ -11,6 +11,7 @@ import {
   FlaskConical,
   GitBranch,
   Globe,
+  MessageSquare,
   Network,
   Plus,
   RefreshCw,
@@ -66,11 +67,13 @@ interface OpenCollabModalProps {
   onSelectTab: (tab: CollabTab) => void;
   onClose: () => void;
   user: UserProfileDTO | null;
+  experimentsMode?: boolean;
   qaMode: boolean;
   onToggleQaMode: (enabled: boolean) => void;
   prefillTestCase?: TestCaseDraft | null;
   onClearPrefill?: () => void;
   onRequireAuth: () => void;
+  onDiscussEntry?: (entry: CollabEntryDTO) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -93,11 +96,13 @@ export function OpenCollabModal({
   onSelectTab,
   onClose,
   user,
+  experimentsMode = false,
   qaMode,
   onToggleQaMode,
   prefillTestCase,
   onClearPrefill,
   onRequireAuth,
+  onDiscussEntry,
   onNotify,
 }: OpenCollabModalProps) {
   const qc = useQueryClient();
@@ -1035,6 +1040,17 @@ export function OpenCollabModal({
                           <ThumbsUp className="h-3 w-3" />
                           <span>{entry.votesCount}</span>
                         </button>
+                        {experimentsMode && onDiscussEntry ? (
+                          <button
+                            type="button"
+                            data-testid="collab-discuss-button"
+                            onClick={() => onDiscussEntry(entry)}
+                            className="bv-btn bv-btn-secondary text-[11px] px-2.5 py-1"
+                          >
+                            <MessageSquare className="h-3 w-3" />
+                            <span>Discuss</span>
+                          </button>
+                        ) : null}
 
                         {user?.role === 'admin' ? (
                           <select

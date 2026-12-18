@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { nodeSettings } from '../../db/schema';
+import type { FederatedMessageEnvelope } from '../comms/types';
 import type { DbPort } from '../ports';
 import type { PortableItemEnvelope } from './protocol';
 
@@ -255,6 +256,67 @@ export async function verifyPortableEnvelope(
       ['verify']
     );
     const payload = canonicalizeEnvelopePayload(envelope);
+    return await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      pubKey,
+      new Uint8Array(sigBytes),
+      encoder.encode(payload)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function canonicalizeFederatedMessagePayload(
+  envelope: Omit<FederatedMessageEnvelope, 'signature'> | FederatedMessageEnvelope
+): string {
+  return JSON.stringify({
+    protocolVersion: envelope.protocolVersion,
+    messageId: envelope.messageId,
+    threadId: envelope.threadId,
+    originNode: envelope.originNode,
+    originNodeName: envelope.originNodeName,
+    targetOriginNode: envelope.targetOriginNode,
+    canonicalItemUri: envelope.canonicalItemUri ?? null,
+    senderHandle: envelope.senderHandle,
+    senderUserId: envelope.senderUserId,
+    recipientHandle: envelope.recipientHandle ?? null,
+    body: envelope.body,
+    sentAt: envelope.sentAt,
+  });
+}
+
+export async function signFederatedMessage(
+  envelope: Omit<FederatedMessageEnvelope, 'signature'> | FederatedMessageEnvelope,
+  privateKey: CryptoKey
+): Promise<string> {
+  const payload = canonicalizeFederatedMessagePayload(envelope);
+  const sigBuf = await crypto.subtle.sign(
+    { name: 'Ed25519' },
+    privateKey,
+    encoder.encode(payload)
+  );
+  return bytesToBase64Url(new Uint8Array(sigBuf));
+}
+
+export async function verifyFederatedMessage(
+  envelope: FederatedMessageEnvelope,
+  publicKeyBase64Url: string
+): Promise<boolean> {
+  if (!envelope.signature || !publicKeyBase64Url) return false;
+  if (typeof globalThis.crypto?.subtle?.verify !== 'function') return false;
+
+  try {
+    const pubBytes = base64UrlToBytes(publicKeyBase64Url);
+    const sigBytes = base64UrlToBytes(envelope.signature);
+    const pubKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(pubBytes),
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    const payload = canonicalizeFederatedMessagePayload(envelope);
     return await crypto.subtle.verify(
       { name: 'Ed25519' },
       pubKey,

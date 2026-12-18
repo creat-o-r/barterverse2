@@ -40,6 +40,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
         to_regclass('public.node_settings') AS settings_reg,
         to_regclass('public.notifications') AS notifications_reg,
         to_regclass('public.push_subscriptions') AS push_subs_reg,
+        to_regclass('public.comms_rooms') AS comms_rooms_reg,
+        to_regclass('public.federated_threads') AS fed_threads_reg,
+        to_regclass('public.project_bridges') AS bridges_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
@@ -57,6 +60,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           settings_reg?: string | null;
           notifications_reg?: string | null;
           push_subs_reg?: string | null;
+          comms_rooms_reg?: string | null;
+          fed_threads_reg?: string | null;
+          bridges_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
@@ -69,6 +75,9 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.settings_reg ||
       !row?.notifications_reg ||
       !row?.push_subs_reg ||
+      !row?.comms_rooms_reg ||
+      !row?.fed_threads_reg ||
+      !row?.bridges_reg ||
       !row?.has_sync_col
     ) {
       await bootstrapDatabase(async (stmt) => {

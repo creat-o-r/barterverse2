@@ -9,6 +9,20 @@ import { and, asc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { createApp } from '../core/app';
 import { createPlatformAI } from '../core/ai/providers';
+import {
+  canAccessCommsRoom,
+  dbAppendRoomMessage,
+  dbGetRoomMessages,
+  dbUpdateRoomMessageMetadata,
+} from '../core/comms/rooms';
+import {
+  buildRoomKey,
+  COMMS_ROOM_SCOPES,
+  type CommsMessageDTO,
+  type CommsPresenceDTO,
+  type CommsRoomScope,
+  parseRoomKey,
+} from '../core/comms/types';
 import type { ChatMessageDTO, RealtimeEvent } from '../core/domain/types';
 import { drainPendingJobs } from '../core/jobs';
 import { bootstrapConfiguredPeers } from '../core/network/federation';
@@ -18,6 +32,7 @@ import type {
   DbPort,
   JobRunnerPort,
   NewChatMessageInput,
+  NewCommsMessageInput,
   ObjectStorePort,
   PlatformAIPort,
   RealtimeHubPort,
@@ -26,7 +41,6 @@ import { createPgliteDb } from '../db/bootstrap';
 import {
   backgroundJobs,
   chatMessages,
-  chatThreads,
   tradeParticipants,
   user,
 } from '../db/schema';
@@ -38,7 +52,13 @@ interface WsPeer {
   readyState?: number;
 }
 
+interface PeerIdentity {
+  userId: string;
+  userName: string;
+}
+
 const roomPeersByHub = new WeakMap<RealtimeHubPort, Map<string, Set<WsPeer>>>();
+const peerIdentityMap = new WeakMap<WsPeer, PeerIdentity>();
 
 async function streamToUint8Array(
   body: Uint8Array | ReadableStream<Uint8Array>
@@ -135,25 +155,44 @@ function createInMemoryRealtimeHub(dbPort: DbPort): {
 } {
   const rooms = new Map<string, Set<WsPeer>>();
 
+  const broadcastToChannel = (channelKey: string, event: RealtimeEvent): void => {
+    const peers = rooms.get(channelKey);
+    if (!peers || peers.size === 0) return;
+    const serialized = JSON.stringify(event);
+    for (const peer of Array.from(peers)) {
+      try {
+        if (peer.readyState !== undefined && peer.readyState !== 1) {
+          peers.delete(peer);
+          continue;
+        }
+        peer.send(serialized);
+      } catch {
+        peers.delete(peer);
+      }
+    }
+  };
+
+  const toChatDto = (dto: CommsMessageDTO): ChatMessageDTO => ({
+    id: dto.id,
+    tradeOfferId: dto.entityId,
+    senderUserId: dto.senderUserId,
+    senderName: dto.senderName,
+    senderKind: dto.senderKind === 'federated' ? 'system' : dto.senderKind,
+    body: dto.body,
+    metadataJson: dto.metadataJson ?? null,
+    createdAt: dto.createdAt,
+  });
+
   const hub: RealtimeHubPort = {
     async publish(tradeOfferId: string, event: RealtimeEvent): Promise<void> {
-      const peers = rooms.get(tradeOfferId);
-      if (!peers || peers.size === 0) return;
-      const serialized = JSON.stringify(event);
-      for (const peer of Array.from(peers)) {
-        try {
-          if (peer.readyState !== undefined && peer.readyState !== 1) {
-            peers.delete(peer);
-            continue;
-          }
-          peer.send(serialized);
-        } catch {
-          peers.delete(peer);
-        }
-      }
+      broadcastToChannel(buildRoomKey('trade', tradeOfferId), event);
     },
 
     async getMessages(tradeOfferId: string, limit = 100): Promise<ChatMessageDTO[]> {
+      const commsMsgs = await dbGetRoomMessages(dbPort, buildRoomKey('trade', tradeOfferId), limit);
+      if (commsMsgs.length > 0) {
+        return commsMsgs.map(toChatDto);
+      }
       const rows = await dbPort.drizzle
         .select({
           id: chatMessages.id,
@@ -190,47 +229,72 @@ function createInMemoryRealtimeHub(dbPort: DbPort): {
     },
 
     async appendMessage(msg: NewChatMessageInput): Promise<ChatMessageDTO> {
-      const now = new Date();
-      await dbPort.drizzle
-        .insert(chatThreads)
-        .values({
-          tradeOfferId: msg.tradeOfferId,
-          lastMessageAt: now,
-          summaryJson: {},
-          createdAt: now,
-        })
-        .onConflictDoNothing();
-
-      const [inserted] = await dbPort.drizzle
-        .insert(chatMessages)
-        .values({
-          tradeOfferId: msg.tradeOfferId,
-          senderUserId: msg.senderUserId,
-          senderKind: msg.senderKind,
-          body: msg.body,
-          metadataJson: msg.metadataJson ?? null,
-          createdAt: now,
-        })
-        .returning();
-
-      await dbPort.drizzle
-        .update(chatThreads)
-        .set({ lastMessageAt: now })
-        .where(eq(chatThreads.tradeOfferId, msg.tradeOfferId));
-
-      const dto: ChatMessageDTO = {
-        id: inserted.id,
-        tradeOfferId: inserted.tradeOfferId,
-        senderUserId: inserted.senderUserId,
+      const dto = await hub.appendRoomMessage!({
+        roomKey: buildRoomKey('trade', msg.tradeOfferId),
+        scope: 'trade',
+        entityId: msg.tradeOfferId,
+        senderUserId: msg.senderUserId,
         senderName: msg.senderName,
-        senderKind: inserted.senderKind,
-        body: inserted.body,
-        metadataJson: inserted.metadataJson ?? null,
-        createdAt: inserted.createdAt.toISOString(),
-      };
+        senderKind: msg.senderKind,
+        body: msg.body,
+        metadataJson: msg.metadataJson ?? null,
+      });
+      return toChatDto(dto);
+    },
 
-      await hub.publish(msg.tradeOfferId, { type: 'chat_message', message: dto });
+    async publishRoom(roomKey: string, event: RealtimeEvent): Promise<void> {
+      broadcastToChannel(roomKey, event);
+    },
+
+    async getRoomMessages(roomKey: string, limit = 100): Promise<CommsMessageDTO[]> {
+      return dbGetRoomMessages(dbPort, roomKey, limit);
+    },
+
+    async appendRoomMessage(msg: NewCommsMessageInput): Promise<CommsMessageDTO> {
+      const dto = await dbAppendRoomMessage(dbPort, msg);
+      broadcastToChannel(msg.roomKey, { type: 'comms_message', roomKey: msg.roomKey, message: dto });
+      if (msg.scope === 'trade') {
+        broadcastToChannel(msg.roomKey, { type: 'chat_message', message: toChatDto(dto) });
+      }
       return dto;
+    },
+
+    async updateRoomMessageMetadata(
+      roomKey: string,
+      messageId: string,
+      metadataJson: Record<string, unknown>
+    ): Promise<CommsMessageDTO | null> {
+      const updated = await dbUpdateRoomMessageMetadata(dbPort, roomKey, messageId, metadataJson);
+      if (updated) {
+        broadcastToChannel(roomKey, {
+          type: 'comms_message_updated',
+          roomKey,
+          message: updated,
+        });
+      }
+      return updated;
+    },
+
+    async getRoomPresence(roomKey: string): Promise<CommsPresenceDTO> {
+      const peers = rooms.get(roomKey);
+      const uniqueUsers = new Map<string, string>();
+      if (peers) {
+        for (const peer of peers) {
+          const ident = peerIdentityMap.get(peer);
+          if (ident) {
+            uniqueUsers.set(ident.userId, ident.userName);
+          }
+        }
+      }
+      const users = Array.from(uniqueUsers.entries()).map(([userId, userName]) => ({
+        userId,
+        userName,
+      }));
+      return { roomKey, count: users.length, users };
+    },
+
+    async publishUserInbox(userId: string, event: RealtimeEvent): Promise<void> {
+      broadcastToChannel(`inbox:${userId}`, event);
     },
   };
 
@@ -421,10 +485,22 @@ async function startLocalServer(): Promise<void> {
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app: hostApp });
   const rooms = roomPeersByHub.get(env.ports.realtime) ?? new Map<string, Set<WsPeer>>();
 
+  const broadcastPresence = async (roomKey: string) => {
+    if (!env.ports.realtime.getRoomPresence || !env.ports.realtime.publishRoom) return;
+    const presence = await env.ports.realtime.getRoomPresence(roomKey);
+    await env.ports.realtime.publishRoom(roomKey, {
+      type: 'presence',
+      roomKey,
+      count: presence.count,
+      users: presence.users,
+    });
+  };
+
   hostApp.get(
     '/ws/trades/:tradeId',
     upgradeWebSocket(async (c) => {
       const tradeId = c.req.param('tradeId') ?? '';
+      const roomKey = buildRoomKey('trade', tradeId);
       const session = await env.auth.api.getSession({ headers: c.req.raw.headers });
       let allowedUser: { id: string; name: string } | null = null;
 
@@ -453,12 +529,14 @@ async function startLocalServer(): Promise<void> {
             ws.close(4401, 'Unauthorized');
             return;
           }
-          let set = rooms.get(tradeId);
+          let set = rooms.get(roomKey);
           if (!set) {
             set = new Set();
-            rooms.set(tradeId, set);
+            rooms.set(roomKey, set);
           }
+          peerIdentityMap.set(ws, { userId: allowedUser.id, userName: allowedUser.name });
           set.add(ws);
+          void broadcastPresence(roomKey);
         },
         async onMessage(evt, ws) {
           if (!allowedUser) return;
@@ -495,7 +573,122 @@ async function startLocalServer(): Promise<void> {
           }
         },
         onClose(_evt, ws) {
-          rooms.get(tradeId)?.delete(ws);
+          rooms.get(roomKey)?.delete(ws);
+          void broadcastPresence(roomKey);
+        },
+      };
+    })
+  );
+
+  hostApp.get(
+    '/ws/rooms/:scope/:entityId',
+    upgradeWebSocket(async (c) => {
+      const rawScope = c.req.param('scope') ?? '';
+      const entityId = decodeURIComponent(c.req.param('entityId') ?? '');
+      const session = await env.auth.api.getSession({ headers: c.req.raw.headers });
+      let allowedUser: { id: string; name: string } | null = null;
+      let roomKey = '';
+
+      if (
+        session?.user?.id &&
+        (COMMS_ROOM_SCOPES as readonly string[]).includes(rawScope) &&
+        entityId
+      ) {
+        const scope = rawScope as CommsRoomScope;
+        const access = await canAccessCommsRoom(env.ports.db, session.user.id, scope, entityId);
+        if (access.ok) {
+          allowedUser = {
+            id: session.user.id,
+            name: session.user.name || 'Trader',
+          };
+          roomKey = buildRoomKey(scope, entityId);
+        }
+      }
+
+      return {
+        onOpen(_evt, ws) {
+          if (!allowedUser || !roomKey) {
+            ws.close(4401, 'Unauthorized');
+            return;
+          }
+          let set = rooms.get(roomKey);
+          if (!set) {
+            set = new Set();
+            rooms.set(roomKey, set);
+          }
+          peerIdentityMap.set(ws, { userId: allowedUser.id, userName: allowedUser.name });
+          set.add(ws);
+          void broadcastPresence(roomKey);
+        },
+        async onMessage(evt, ws) {
+          if (!allowedUser || !roomKey) return;
+          const parsedKey = parseRoomKey(roomKey);
+          if (!parsedKey) return;
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
+            const payload = JSON.parse(raw) as {
+              type?: string;
+              body?: string;
+              isTyping?: boolean;
+            };
+            if (payload.type === 'typing' && env.ports.realtime.publishRoom) {
+              await env.ports.realtime.publishRoom(roomKey, {
+                type: 'typing',
+                userId: allowedUser.id,
+                userName: allowedUser.name,
+                isTyping: Boolean(payload.isTyping),
+              });
+            } else if (
+              (payload.type === 'chat_message' || payload.type === 'message') &&
+              typeof payload.body === 'string' &&
+              payload.body.trim().length > 0 &&
+              env.ports.realtime.appendRoomMessage
+            ) {
+              await env.ports.realtime.appendRoomMessage({
+                roomKey,
+                scope: parsedKey.scope,
+                entityId: parsedKey.entityId,
+                senderUserId: allowedUser.id,
+                senderName: allowedUser.name,
+                senderKind: 'user',
+                body: payload.body.trim(),
+              });
+            }
+          } catch {
+            void ws;
+          }
+        },
+        onClose(_evt, ws) {
+          if (!roomKey) return;
+          rooms.get(roomKey)?.delete(ws);
+          void broadcastPresence(roomKey);
+        },
+      };
+    })
+  );
+
+  hostApp.get(
+    '/ws/inbox',
+    upgradeWebSocket(async (c) => {
+      const session = await env.auth.api.getSession({ headers: c.req.raw.headers });
+      const inboxKey = session?.user?.id ? `inbox:${session.user.id}` : '';
+      return {
+        onOpen(_evt, ws) {
+          if (!inboxKey) {
+            ws.close(4401, 'Unauthorized');
+            return;
+          }
+          let set = rooms.get(inboxKey);
+          if (!set) {
+            set = new Set();
+            rooms.set(inboxKey, set);
+          }
+          set.add(ws);
+        },
+        onClose(_evt, ws) {
+          if (inboxKey) {
+            rooms.get(inboxKey)?.delete(ws);
+          }
         },
       };
     })
