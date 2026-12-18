@@ -1,5 +1,5 @@
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, count, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, countDistinct, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
@@ -34,6 +34,7 @@ import {
   canViewProject,
   createItemWithReturnWants,
   deleteProjectWithGuard,
+  resolveItemLocations,
   validateAndNormalizeItemInput,
 } from './domain/guards';
 import {
@@ -53,6 +54,7 @@ import {
   ITEM_CONDITIONS,
   ITEM_INTENTS,
   ITEM_KINDS,
+  itemLocationSchema,
   ITEM_STATUSES,
   MATCHER_EXECUTION_MODES,
   MOTIVATIONS,
@@ -68,6 +70,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type OutcomeEventType,
 } from './domain/types';
 import { fitWeightsAndCalibration, approveWeightProposal, rollbackWeightProposal } from './learning/fitter';
@@ -208,6 +211,33 @@ function toIsoString(val: Date | string | null | undefined): string | null {
   return val instanceof Date ? val.toISOString() : new Date(val).toISOString();
 }
 
+function normalizeSerializedLocations(
+  rawLocations: unknown,
+  primary: {
+    locationId: string | null;
+    lat: number | null;
+    lng: number | null;
+    displayArea: string | null;
+  }
+): ItemLocationEntry[] {
+  const parsed = parseJsonField<ItemLocationEntry[]>(rawLocations, []);
+  if (Array.isArray(parsed) && parsed.length > 0) {
+    return parsed;
+  }
+  if (primary.displayArea && primary.displayArea.trim()) {
+    return [
+      {
+        locationId: primary.locationId ?? null,
+        label: null,
+        displayArea: primary.displayArea.trim(),
+        lat: primary.lat ?? null,
+        lng: primary.lng ?? null,
+      },
+    ];
+  }
+  return [];
+}
+
 function serializeItemRow(
   row: typeof items.$inferSelect,
   owner?: { name: string; ratingAvg: number; tradesCompleted: number } | null,
@@ -234,6 +264,12 @@ function serializeItemRow(
     lat: row.lat,
     lng: row.lng,
     displayArea: row.displayArea,
+    locations: normalizeSerializedLocations(row.locations, {
+      locationId: row.locationId,
+      lat: row.lat,
+      lng: row.lng,
+      displayArea: row.displayArea,
+    }),
     deliveryMethods: row.deliveryMethods ?? ['public_meetup'],
     availableFrom: toIsoString(row.availableFrom),
     availableUntil: toIsoString(row.availableUntil),
@@ -534,13 +570,35 @@ export function createApp(ports: AppPorts) {
       .optional(),
   });
 
-  const createLocationSchema = z.object({
-    label: z.string().min(1).max(80),
-    lat: z.number().min(-90).max(90),
-    lng: z.number().min(-180).max(180),
-    displayArea: z.string().min(1).max(120),
-    isDefault: z.boolean().optional().default(false),
-  });
+  const createLocationSchema = z
+    .object({
+      label: z.string().min(1).max(80),
+      lat: z.number().min(-90).max(90).nullable().optional(),
+      lng: z.number().min(-180).max(180).nullable().optional(),
+      displayArea: z.string().min(1).max(120),
+      isDefault: z.boolean().optional().default(false),
+    })
+    .refine((d) => (d.lat == null && d.lng == null) || (d.lat != null && d.lng != null), {
+      message: 'Provide both lat and lng, or leave both empty',
+    });
+
+  const updateLocationSchema = z
+    .object({
+      label: z.string().min(1).max(80).optional(),
+      lat: z.number().min(-90).max(90).nullable().optional(),
+      lng: z.number().min(-180).max(180).nullable().optional(),
+      displayArea: z.string().min(1).max(120).optional(),
+      isDefault: z.boolean().optional(),
+    })
+    .refine(
+      (d) =>
+        (d.lat === undefined && d.lng === undefined) ||
+        (d.lat == null && d.lng == null) ||
+        (d.lat != null && d.lng != null),
+      {
+        message: 'Provide both lat and lng, or leave both empty',
+      }
+    );
 
   const createBlockSchema = z.object({
     blockedUserId: z.string().min(1),
@@ -549,6 +607,12 @@ export function createApp(ports: AppPorts) {
 
   const patchItemSchema = createItemSchema.partial().extend({
     status: z.enum(ITEM_STATUSES).optional(),
+  });
+
+  const bulkLocationsSchema = z.object({
+    itemIds: z.array(z.string().min(1)).min(1).max(50),
+    mode: z.enum(['replace', 'add']),
+    locations: z.array(itemLocationSchema).max(5),
   });
 
   const quickListDraftSchema = z.object({
@@ -562,6 +626,7 @@ export function createApp(ports: AppPorts) {
     name: z.string().min(2).max(180),
     description: z.string().min(3).max(4000),
     imageUrls: z.array(z.string().max(500)).max(5).optional(),
+    locations: z.array(itemLocationSchema).max(5).optional(),
     estimatedValueTier: z.number().int().min(1).max(5).default(3),
     deliveryMethods: z.array(z.enum(DELIVERY_METHODS)).min(1).default(['public_meetup']),
     specifications: z.record(z.string(), z.string()).default({}),
@@ -846,8 +911,8 @@ export function createApp(ports: AppPorts) {
         .values({
           userId: me.id,
           label: body.label.trim(),
-          lat: body.lat,
-          lng: body.lng,
+          lat: body.lat ?? null,
+          lng: body.lng ?? null,
           displayArea: body.displayArea.trim(),
           isDefault: body.isDefault,
         })
@@ -856,6 +921,39 @@ export function createApp(ports: AppPorts) {
         { location: { ...inserted, createdAt: toIsoString(inserted.createdAt)! } },
         201
       );
+    })
+    .patch('/api/me/locations/:id', zValidator('json', updateLocationSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      const body = c.req.valid('json');
+      const [existing] = await db
+        .select()
+        .from(userLocations)
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Location not found' }, 404);
+
+      if (body.isDefault) {
+        await db
+          .update(userLocations)
+          .set({ isDefault: false })
+          .where(eq(userLocations.userId, me.id));
+      }
+
+      const [updated] = await db
+        .update(userLocations)
+        .set({
+          ...(body.label !== undefined ? { label: body.label.trim() } : {}),
+          ...(body.displayArea !== undefined ? { displayArea: body.displayArea.trim() } : {}),
+          ...(body.lat !== undefined ? { lat: body.lat ?? null } : {}),
+          ...(body.lng !== undefined ? { lng: body.lng ?? null } : {}),
+          ...(body.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
+        })
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .returning();
+
+      return c.json({ location: { ...updated, createdAt: toIsoString(updated.createdAt)! } });
     })
     .delete('/api/me/locations/:id', async (c) => {
       const me = await getSessionUser(c);
@@ -931,6 +1029,105 @@ export function createApp(ports: AppPorts) {
       return c.json({ ok: true });
     })
 
+    // Public Trader Profile (privacy- and block-aware)
+    .get('/api/users/:id', async (c) => {
+      const targetId = c.req.param('id');
+      const [target] = await db
+        .select({
+          id: user.id,
+          name: user.name,
+          image: user.image,
+          bio: user.bio,
+          privacy: user.privacy,
+          ratingAvg: user.ratingAvg,
+          ratingsCount: user.ratingsCount,
+          tradesCompleted: user.tradesCompleted,
+        })
+        .from(user)
+        .where(eq(user.id, targetId))
+        .limit(1);
+
+      if (!target) {
+        return c.json({ error: 'Trader not found' }, 404);
+      }
+
+      const me = await getSessionUser(c);
+      if (me && me.id !== target.id) {
+        const [blocked] = await db
+          .select({ id: userBlocks.id })
+          .from(userBlocks)
+          .where(
+            or(
+              and(
+                eq(userBlocks.blockerUserId, me.id),
+                eq(userBlocks.blockedUserId, target.id)
+              ),
+              and(
+                eq(userBlocks.blockerUserId, target.id),
+                eq(userBlocks.blockedUserId, me.id)
+              )
+            )
+          )
+          .limit(1);
+        if (blocked) {
+          return c.json({ error: 'Trader not found' }, 404);
+        }
+      }
+
+      const traderItems = await db
+        .select({
+          intent: items.intent,
+          displayArea: items.displayArea,
+          locations: items.locations,
+        })
+        .from(items)
+        .where(and(eq(items.ownerId, target.id), eq(items.status, 'available')));
+
+      let offerTrade = 0;
+      let want = 0;
+      let offerGift = 0;
+      const areaSet = new Set<string>();
+
+      for (const row of traderItems) {
+        if (row.intent === 'offer_trade') offerTrade += 1;
+        else if (row.intent === 'want') want += 1;
+        else if (row.intent === 'offer_gift') offerGift += 1;
+
+        const locs = parseJsonField<ItemLocationEntry[]>(row.locations, []);
+        for (const loc of locs) {
+          const area = loc?.displayArea?.trim();
+          if (area) areaSet.add(area);
+        }
+        const primaryArea = row.displayArea?.trim();
+        if (primaryArea) areaSet.add(primaryArea);
+      }
+
+      const canSeeBio =
+        me?.id === target.id ||
+        target.privacy === 'public' ||
+        (target.privacy === 'members_only' && Boolean(me));
+
+      return c.json({
+        trader: {
+          id: target.id,
+          name: target.name,
+          image: target.image ?? null,
+          bio: canSeeBio ? target.bio : '',
+          privacy: target.privacy,
+          ratingAvg: Number(target.ratingAvg ?? 0),
+          ratingsCount: Number(target.ratingsCount ?? 0),
+          tradesCompleted: Number(target.tradesCompleted ?? 0),
+          areas: Array.from(areaSet).slice(0, 3),
+          listingCounts: {
+            total: traderItems.length,
+            offerTrade,
+            want,
+            offerGift,
+          },
+        },
+      });
+    })
+
     // Items Catalog
     .get('/api/items', zValidator('query', itemsQuerySchema), async (c) => {
       const query = c.req.valid('query');
@@ -942,7 +1139,13 @@ export function createApp(ports: AppPorts) {
         const [defaultLoc] = await db
           .select({ lat: userLocations.lat, lng: userLocations.lng })
           .from(userLocations)
-          .where(eq(userLocations.userId, me.id))
+          .where(
+            and(
+              eq(userLocations.userId, me.id),
+              isNotNull(userLocations.lat),
+              isNotNull(userLocations.lng)
+            )
+          )
           .orderBy(desc(userLocations.isDefault))
           .limit(1);
         if (defaultLoc) {
@@ -1009,14 +1212,24 @@ export function createApp(ports: AppPorts) {
       if (refLat !== null && refLng !== null) {
         const latP = addParam(refLat);
         const lngP = addParam(refLng);
-        distanceExpr = `CASE WHEN i.lat IS NOT NULL AND i.lng IS NOT NULL
-          THEN earth_distance(ll_to_earth(i.lat, i.lng), ll_to_earth(${latP}, ${lngP})) / 1000.0
-          ELSE NULL::double precision END`;
+        distanceExpr = `LEAST(
+          CASE WHEN i.lat IS NOT NULL AND i.lng IS NOT NULL
+            THEN earth_distance(ll_to_earth(i.lat, i.lng), ll_to_earth(${latP}, ${lngP})) / 1000.0
+            ELSE NULL::double precision END,
+          (SELECT MIN(
+            earth_distance(
+              ll_to_earth((loc->>'lat')::double precision, (loc->>'lng')::double precision),
+              ll_to_earth(${latP}, ${lngP})
+            ) / 1000.0
+          )
+          FROM jsonb_array_elements(coalesce(i.locations, '[]'::jsonb)) AS loc
+          WHERE nullif(loc->>'lat', '') IS NOT NULL AND nullif(loc->>'lng', '') IS NOT NULL)
+        )`;
 
         if (query.maxDistanceKm !== undefined) {
           const maxKmP = addParam(query.maxDistanceKm);
           whereClauses.push(
-            `(i.item_kind IN ('digital', 'service') OR (i.lat IS NOT NULL AND i.lng IS NOT NULL AND earth_distance(ll_to_earth(i.lat, i.lng), ll_to_earth(${latP}, ${lngP})) / 1000.0 <= ${maxKmP}))`
+            `(i.item_kind IN ('digital', 'service') OR ((${distanceExpr}) IS NOT NULL AND (${distanceExpr}) <= ${maxKmP}))`
           );
         }
       }
@@ -1075,6 +1288,7 @@ export function createApp(ports: AppPorts) {
         lat: number | null;
         lng: number | null;
         display_area: string | null;
+        locations: unknown;
         delivery_methods: unknown;
         available_from: Date | string | null;
         available_until: Date | string | null;
@@ -1093,7 +1307,7 @@ export function createApp(ports: AppPorts) {
         `SELECT
            i.id, i.owner_id, i.intent, i.item_kind, i.flexibility, i.condition, i.status,
            i.category, i.name, i.description, i.image_urls, i.specifications,
-           i.estimated_value_tier, i.location_id, i.lat, i.lng, i.display_area,
+           i.estimated_value_tier, i.location_id, i.lat, i.lng, i.display_area, i.locations,
            i.delivery_methods, i.available_from, i.available_until, i.fixed_date,
            i.logistics_notes, i.desired_categories, i.desired_summary, i.linked_offer_id,
            i.created_at, i.updated_at,
@@ -1133,6 +1347,12 @@ export function createApp(ports: AppPorts) {
         lat: r.lat !== null ? Number(r.lat) : null,
         lng: r.lng !== null ? Number(r.lng) : null,
         displayArea: r.display_area,
+        locations: normalizeSerializedLocations(r.locations, {
+          locationId: r.location_id,
+          lat: r.lat !== null ? Number(r.lat) : null,
+          lng: r.lng !== null ? Number(r.lng) : null,
+          displayArea: r.display_area,
+        }),
         deliveryMethods: parseJsonField<DeliveryMethod[]>(r.delivery_methods, ['public_meetup']),
         availableFrom: toIsoString(r.available_from),
         availableUntil: toIsoString(r.available_until),
@@ -1152,6 +1372,90 @@ export function createApp(ports: AppPorts) {
         page: query.page,
         limit: query.limit,
         hasMore: offset + mapped.length < total,
+      });
+    })
+    .post('/api/items/bulk-locations', zValidator('json', bulkLocationsSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+
+      const uniqueIds = Array.from(new Set(body.itemIds));
+      const rows = await db.select().from(items).where(inArray(items.id, uniqueIds));
+      const rowMap = new Map(rows.map((r) => [r.id, r]));
+
+      for (const id of uniqueIds) {
+        const found = rowMap.get(id);
+        if (!found) return c.json({ error: `Item ${id} not found` }, 404);
+        if (found.ownerId !== me.id && me.role !== 'admin') {
+          return c.json({ error: 'Forbidden' }, 403);
+        }
+      }
+
+      const ownerInfo = {
+        name: me.name,
+        ratingAvg: me.ratingAvg,
+        tradesCompleted: me.tradesCompleted,
+      };
+      const updatedSerialized = [];
+
+      for (const id of uniqueIds) {
+        const existing = rowMap.get(id)!;
+        const resolvedIncoming = await resolveItemLocations(db, existing.ownerId, {
+          locations: body.locations,
+        });
+
+        let finalResolved = resolvedIncoming;
+        if (body.mode === 'add') {
+          const existingList = normalizeSerializedLocations(existing.locations, {
+            locationId: existing.locationId,
+            lat: existing.lat,
+            lng: existing.lng,
+            displayArea: existing.displayArea,
+          });
+          finalResolved = await resolveItemLocations(db, existing.ownerId, {
+            locations: [...existingList, ...resolvedIncoming.locations],
+          });
+        }
+
+        const [updated] = await db
+          .update(items)
+          .set({
+            locationId: finalResolved.locationId,
+            lat: finalResolved.lat,
+            lng: finalResolved.lng,
+            displayArea: finalResolved.displayArea,
+            locations: finalResolved.locations,
+            updatedAt: new Date(),
+          })
+          .where(eq(items.id, existing.id))
+          .returning();
+
+        await db
+          .update(items)
+          .set({
+            locationId: finalResolved.locationId,
+            lat: finalResolved.lat,
+            lng: finalResolved.lng,
+            displayArea: finalResolved.displayArea,
+            locations: finalResolved.locations,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(items.linkedOfferId, existing.id),
+              eq(items.ownerId, existing.ownerId),
+              eq(items.status, 'available')
+            )
+          );
+
+        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        updatedSerialized.push(serializeItemRow(updated, ownerInfo));
+      }
+
+      ports.jobs.kick();
+      return c.json({
+        updatedCount: updatedSerialized.length,
+        items: updatedSerialized,
       });
     })
     .get('/api/items/:id', async (c) => {
@@ -1223,18 +1527,53 @@ export function createApp(ports: AppPorts) {
       if (existing.ownerId !== me.id && me.role !== 'admin') {
         return c.json({ error: 'Forbidden' }, 403);
       }
+      if (existing.status === 'pending' && patch.status !== undefined && patch.status !== 'pending') {
+        return c.json({ error: 'Cannot change status of an item locked in an accepted trade' }, 409);
+      }
 
+      const nextAvailableFrom =
+        patch.availableFrom !== undefined
+          ? patch.availableFrom
+            ? new Date(patch.availableFrom)
+            : null
+          : existing.availableFrom;
+      const nextAvailableUntil =
+        patch.availableUntil !== undefined
+          ? patch.availableUntil
+            ? new Date(patch.availableUntil)
+            : null
+          : existing.availableUntil;
+      if (
+        nextAvailableFrom &&
+        nextAvailableUntil &&
+        nextAvailableFrom.getTime() > nextAvailableUntil.getTime()
+      ) {
+        return c.json({ error: 'availableFrom must be before or equal to availableUntil' }, 400);
+      }
+
+      const nextIntent = patch.intent ?? existing.intent;
+      const nextItemKind = patch.itemKind ?? existing.itemKind;
+      const nextFlexibility = nextIntent === 'offer_gift' ? 'any' : (patch.flexibility ?? existing.flexibility);
       const nextName = patch.name?.trim() ?? existing.name;
       const nextCategory = patch.category?.trim() ?? existing.category;
       const nextDescription = patch.description?.trim() ?? existing.description;
       const nextSpecs = patch.specifications ?? existing.specifications;
-      const nextCondition = patch.condition ?? existing.condition;
+      const nextCondition =
+        nextItemKind !== 'physical' && patch.itemKind !== undefined && patch.condition === undefined
+          ? 'not_applicable'
+          : (patch.condition ?? existing.condition);
       const nextDesiredSummary =
-        patch.desiredSummary !== undefined ? patch.desiredSummary : existing.desiredSummary;
+        nextIntent === 'offer_gift'
+          ? null
+          : patch.desiredSummary !== undefined
+            ? patch.desiredSummary
+            : existing.desiredSummary;
       const nextDesiredCategories =
-        patch.desiredCategories !== undefined
-          ? patch.desiredCategories
-          : existing.desiredCategories;
+        nextIntent === 'offer_gift'
+          ? []
+          : patch.desiredCategories !== undefined
+            ? patch.desiredCategories
+            : existing.desiredCategories;
 
       const textChanged =
         patch.name !== undefined ||
@@ -1242,6 +1581,7 @@ export function createApp(ports: AppPorts) {
         patch.description !== undefined ||
         patch.specifications !== undefined ||
         patch.condition !== undefined ||
+        patch.intent !== undefined ||
         patch.desiredSummary !== undefined ||
         patch.desiredCategories !== undefined;
 
@@ -1271,15 +1611,34 @@ export function createApp(ports: AppPorts) {
             Array.isArray(dVecs[0]) && dVecs[0].length === 384
               ? dVecs[0]
               : embedTextDeterministic(desiredText);
+        } else if (nextIntent === 'offer_gift') {
+          nextDesiredEmbedding = null;
         }
       }
+
+      const locationFieldsTouched =
+        patch.locations !== undefined ||
+        patch.locationId !== undefined ||
+        patch.lat !== undefined ||
+        patch.lng !== undefined ||
+        patch.displayArea !== undefined;
+
+      const resolvedLocs = locationFieldsTouched
+        ? await resolveItemLocations(db, existing.ownerId, {
+            locations: patch.locations,
+            locationId: patch.locationId !== undefined ? patch.locationId : existing.locationId,
+            lat: patch.lat !== undefined ? patch.lat : existing.lat,
+            lng: patch.lng !== undefined ? patch.lng : existing.lng,
+            displayArea: patch.displayArea !== undefined ? patch.displayArea : existing.displayArea,
+          })
+        : null;
 
       const [updated] = await db
         .update(items)
         .set({
-          ...(patch.intent !== undefined ? { intent: patch.intent } : {}),
-          ...(patch.itemKind !== undefined ? { itemKind: patch.itemKind } : {}),
-          ...(patch.flexibility !== undefined ? { flexibility: patch.flexibility } : {}),
+          intent: nextIntent,
+          itemKind: nextItemKind,
+          flexibility: nextFlexibility,
           condition: nextCondition,
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           category: nextCategory,
@@ -1290,11 +1649,22 @@ export function createApp(ports: AppPorts) {
           ...(patch.estimatedValueTier !== undefined
             ? { estimatedValueTier: patch.estimatedValueTier }
             : {}),
-          ...(patch.lat !== undefined ? { lat: patch.lat } : {}),
-          ...(patch.lng !== undefined ? { lng: patch.lng } : {}),
-          ...(patch.displayArea !== undefined ? { displayArea: patch.displayArea } : {}),
+          ...(resolvedLocs
+            ? {
+                locationId: resolvedLocs.locationId,
+                lat: resolvedLocs.lat,
+                lng: resolvedLocs.lng,
+                displayArea: resolvedLocs.displayArea,
+                locations: resolvedLocs.locations,
+              }
+            : {}),
           ...(patch.deliveryMethods !== undefined
             ? { deliveryMethods: patch.deliveryMethods }
+            : {}),
+          ...(patch.availableFrom !== undefined ? { availableFrom: nextAvailableFrom } : {}),
+          ...(patch.availableUntil !== undefined ? { availableUntil: nextAvailableUntil } : {}),
+          ...(patch.fixedDate !== undefined
+            ? { fixedDate: patch.fixedDate ? new Date(patch.fixedDate) : null }
             : {}),
           ...(patch.logisticsNotes !== undefined
             ? { logisticsNotes: patch.logisticsNotes }
@@ -1307,6 +1677,26 @@ export function createApp(ports: AppPorts) {
         })
         .where(eq(items.id, id))
         .returning();
+
+      if (resolvedLocs) {
+        await db
+          .update(items)
+          .set({
+            locationId: resolvedLocs.locationId,
+            lat: resolvedLocs.lat,
+            lng: resolvedLocs.lng,
+            displayArea: resolvedLocs.displayArea,
+            locations: resolvedLocs.locations,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(items.linkedOfferId, existing.id),
+              eq(items.ownerId, existing.ownerId),
+              eq(items.status, 'available')
+            )
+          );
+      }
 
       await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
       ports.jobs.kick();
@@ -1449,6 +1839,11 @@ export function createApp(ports: AppPorts) {
           lat: existing ? existing.lat : (defaultLoc?.lat ?? null),
           lng: existing ? existing.lng : (defaultLoc?.lng ?? null),
           displayArea: existing ? existing.displayArea : (defaultLoc?.displayArea ?? null),
+          ...(rawDraft.locations !== undefined
+            ? { locations: rawDraft.locations }
+            : existing && existing.locations?.length
+              ? { locations: existing.locations }
+              : {}),
           deliveryMethods: draft.deliveryMethods,
           desiredCategories: draft.desiredCategories,
           desiredSummary: draft.desiredSummary ?? null,
@@ -1511,6 +1906,12 @@ export function createApp(ports: AppPorts) {
 
         const existing = entry.existing;
         const normalized = entry.input;
+        const resolvedExistingLocs =
+          normalized.locations !== undefined
+            ? await resolveItemLocations(db, existing.ownerId, {
+                locations: normalized.locations,
+              })
+            : null;
         const embText = buildItemEmbeddingText({
           name: normalized.name,
           category: normalized.category,
@@ -1560,6 +1961,15 @@ export function createApp(ports: AppPorts) {
             imageUrls: normalized.imageUrls,
             specifications: normalized.specifications,
             estimatedValueTier: normalized.estimatedValueTier,
+            ...(resolvedExistingLocs
+              ? {
+                  locationId: resolvedExistingLocs.locationId,
+                  lat: resolvedExistingLocs.lat,
+                  lng: resolvedExistingLocs.lng,
+                  displayArea: resolvedExistingLocs.displayArea,
+                  locations: resolvedExistingLocs.locations,
+                }
+              : {}),
             deliveryMethods: normalized.deliveryMethods,
             desiredCategories: normalized.desiredCategories,
             desiredSummary: normalized.desiredSummary ?? null,
@@ -1610,10 +2020,18 @@ export function createApp(ports: AppPorts) {
                 imageUrls: [],
                 specifications: {},
                 estimatedValueTier: wantDraft.estimatedValueTier ?? normalized.estimatedValueTier,
-                locationId: existing.locationId,
-                lat: existing.lat,
-                lng: existing.lng,
-                displayArea: existing.displayArea,
+                locationId: resolvedExistingLocs ? resolvedExistingLocs.locationId : existing.locationId,
+                lat: resolvedExistingLocs ? resolvedExistingLocs.lat : existing.lat,
+                lng: resolvedExistingLocs ? resolvedExistingLocs.lng : existing.lng,
+                displayArea: resolvedExistingLocs ? resolvedExistingLocs.displayArea : existing.displayArea,
+                locations: resolvedExistingLocs
+                  ? resolvedExistingLocs.locations
+                  : normalizeSerializedLocations(existing.locations, {
+                      locationId: existing.locationId,
+                      lat: existing.lat,
+                      lng: existing.lng,
+                      displayArea: existing.displayArea,
+                    }),
                 deliveryMethods: normalized.deliveryMethods,
                 desiredCategories: [],
                 desiredSummary: null,
@@ -2012,12 +2430,24 @@ export function createApp(ports: AppPorts) {
         .orderBy(desc(projects.updatedAt));
 
       const projectIds = visibleRows.map((r) => r.project.id);
-      const statsMap = new Map<string, { itemCount: number; owners: Set<string> }>();
+      const statsMap = new Map<
+        string,
+        {
+          itemCount: number;
+          owners: Set<string>;
+          offerCount: number;
+          wantCount: number;
+          giftCount: number;
+          previewImageUrls: string[];
+        }
+      >();
       if (projectIds.length > 0) {
         const piRows = await db
           .select({
             projectId: projectItems.projectId,
             ownerId: items.ownerId,
+            intent: items.intent,
+            imageUrls: items.imageUrls,
           })
           .from(projectItems)
           .innerJoin(items, eq(projectItems.itemId, items.id))
@@ -2026,11 +2456,32 @@ export function createApp(ports: AppPorts) {
         for (const r of piRows) {
           let entry = statsMap.get(r.projectId);
           if (!entry) {
-            entry = { itemCount: 0, owners: new Set() };
+            entry = {
+              itemCount: 0,
+              owners: new Set(),
+              offerCount: 0,
+              wantCount: 0,
+              giftCount: 0,
+              previewImageUrls: [],
+            };
             statsMap.set(r.projectId, entry);
           }
           entry.itemCount++;
           entry.owners.add(r.ownerId);
+          if (r.intent === 'offer_trade') entry.offerCount++;
+          else if (r.intent === 'want') entry.wantCount++;
+          else if (r.intent === 'offer_gift') entry.giftCount++;
+
+          const coverUrl = Array.isArray(r.imageUrls)
+            ? r.imageUrls.find((u) => typeof u === 'string' && u.trim().length > 0)
+            : undefined;
+          if (
+            coverUrl &&
+            entry.previewImageUrls.length < 3 &&
+            !entry.previewImageUrls.includes(coverUrl)
+          ) {
+            entry.previewImageUrls.push(coverUrl);
+          }
         }
       }
 
@@ -2042,6 +2493,11 @@ export function createApp(ports: AppPorts) {
             ownerName,
             itemCount: stats?.itemCount ?? 0,
             uniqueOwnerCount: stats?.owners.size ?? 0,
+            offerCount: stats?.offerCount ?? 0,
+            wantCount: stats?.wantCount ?? 0,
+            giftCount: stats?.giftCount ?? 0,
+            previewImageUrls: stats?.previewImageUrls ?? [],
+            contributedByMe: Boolean(me && stats?.owners.has(me.id)),
             createdAt: toIsoString(project.createdAt)!,
             updatedAt: toIsoString(project.updatedAt)!,
           };
@@ -2075,6 +2531,11 @@ export function createApp(ports: AppPorts) {
             ownerName: me.name,
             itemCount: 0,
             uniqueOwnerCount: 0,
+            offerCount: 0,
+            wantCount: 0,
+            giftCount: 0,
+            previewImageUrls: [],
+            contributedByMe: false,
             createdAt: toIsoString(created.createdAt)!,
             updatedAt: toIsoString(created.updatedAt)!,
           },
@@ -2107,15 +2568,24 @@ export function createApp(ports: AppPorts) {
         .from(projectItems)
         .innerJoin(items, eq(projectItems.itemId, items.id))
         .innerJoin(user, eq(items.ownerId, user.id))
-        .where(eq(projectItems.projectId, id));
+        .where(eq(projectItems.projectId, id))
+        .orderBy(desc(projectItems.createdAt));
 
       const uniqueOwners = new Set(linked.map((r) => r.item.ownerId));
+      const offerCount = linked.filter((r) => r.item.intent === 'offer_trade').length;
+      const wantCount = linked.filter((r) => r.item.intent === 'want').length;
+      const giftCount = linked.filter((r) => r.item.intent === 'offer_gift').length;
+
       return c.json({
         project: {
           ...projRow.project,
           ownerName: projRow.ownerName,
           itemCount: linked.length,
           uniqueOwnerCount: uniqueOwners.size,
+          offerCount,
+          wantCount,
+          giftCount,
+          contributedByMe: Boolean(me && uniqueOwners.has(me.id)),
           items: linked.map((r) => ({
             ...serializeItemRow(r.item, {
               name: r.ownerName,
@@ -2138,6 +2608,28 @@ export function createApp(ports: AppPorts) {
       if (!existing) return c.json({ error: 'Project not found' }, 404);
       if (existing.ownerId !== me.id) return c.json({ error: 'Forbidden' }, 403);
 
+      const [countsRow] = await db
+        .select({
+          itemCount: count(projectItems.id),
+          uniqueOwners: countDistinct(items.ownerId),
+        })
+        .from(projectItems)
+        .innerJoin(items, eq(projectItems.itemId, items.id))
+        .where(eq(projectItems.projectId, id));
+
+      const itemCount = Number(countsRow?.itemCount ?? 0);
+      const uniqueOwnerCount = Number(countsRow?.uniqueOwners ?? 0);
+
+      if (existing.visibility === 'shared' && body.visibility === 'private' && uniqueOwnerCount > 1) {
+        return c.json(
+          {
+            error:
+              'Cannot switch a shared project to private while it contains items from multiple owners',
+          },
+          409
+        );
+      }
+
       const [updated] = await db
         .update(projects)
         .set({
@@ -2153,6 +2645,8 @@ export function createApp(ports: AppPorts) {
         project: {
           ...updated,
           ownerName: me.name,
+          itemCount,
+          uniqueOwnerCount,
           createdAt: toIsoString(updated.createdAt)!,
           updatedAt: toIsoString(updated.updatedAt)!,
         },
@@ -2213,6 +2707,11 @@ export function createApp(ports: AppPorts) {
       await db
         .delete(projectItems)
         .where(and(eq(projectItems.projectId, projectId), eq(projectItems.itemId, itemId)));
+
+      await db
+        .update(projects)
+        .set({ updatedAt: new Date() })
+        .where(eq(projects.id, projectId));
       return c.json({ ok: true });
     })
     .delete('/api/projects/:id/items', zValidator('json', projectItemBodySchema), async (c) => {
@@ -2229,6 +2728,11 @@ export function createApp(ports: AppPorts) {
       await db
         .delete(projectItems)
         .where(and(eq(projectItems.projectId, projectId), eq(projectItems.itemId, itemId)));
+
+      await db
+        .update(projects)
+        .set({ updatedAt: new Date() })
+        .where(eq(projects.id, projectId));
       return c.json({ ok: true });
     })
 

@@ -1,4 +1,4 @@
-import { and, countDistinct, eq } from 'drizzle-orm';
+import { and, countDistinct, eq, inArray } from 'drizzle-orm';
 import {
   items,
   moderationReports,
@@ -13,6 +13,7 @@ import {
   createItemSchema,
   inferEstimatedValueTier,
   type CreateItemInput,
+  type ItemLocationEntry,
   type NormalizedCreateItemInput,
 } from './types';
 
@@ -168,6 +169,139 @@ async function computeSingleEmbedding(ports: AppPorts, text: string): Promise<nu
   return embedTextDeterministic(text);
 }
 
+export interface ResolvedItemLocations {
+  locations: ItemLocationEntry[];
+  locationId: string | null;
+  lat: number | null;
+  lng: number | null;
+  displayArea: string | null;
+}
+
+export async function resolveItemLocations(
+  db: DrizzleDb,
+  ownerId: string,
+  input: {
+    locations?: ItemLocationEntry[];
+    locationId?: string | null;
+    lat?: number | null;
+    lng?: number | null;
+    displayArea?: string | null;
+  }
+): Promise<ResolvedItemLocations> {
+  if (input.locations !== undefined) {
+    const requestedIds = Array.from(
+      new Set(
+        input.locations
+          .map((loc) => loc.locationId?.trim())
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const savedById = new Map<string, typeof userLocations.$inferSelect>();
+    if (requestedIds.length > 0) {
+      const rows = await db
+        .select()
+        .from(userLocations)
+        .where(and(eq(userLocations.userId, ownerId), inArray(userLocations.id, requestedIds)));
+      for (const row of rows) {
+        savedById.set(row.id, row);
+      }
+    }
+
+    const deduped: ItemLocationEntry[] = [];
+    const seenKeys = new Set<string>();
+    for (const rawLoc of input.locations) {
+      const savedId = rawLoc.locationId?.trim() || null;
+      const saved = savedId ? savedById.get(savedId) : undefined;
+      const displayArea = (rawLoc.displayArea?.trim() || saved?.displayArea || '').slice(0, 120);
+      if (!displayArea) continue;
+
+      const label = rawLoc.label?.trim() || saved?.label || null;
+      const lat =
+        rawLoc.lat !== undefined && rawLoc.lat !== null && Number.isFinite(rawLoc.lat)
+          ? rawLoc.lat
+          : saved?.lat ?? null;
+      const lng =
+        rawLoc.lng !== undefined && rawLoc.lng !== null && Number.isFinite(rawLoc.lng)
+          ? rawLoc.lng
+          : saved?.lng ?? null;
+
+      const key = saved ? `id:${saved.id}` : `area:${displayArea.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      deduped.push({
+        locationId: saved ? saved.id : null,
+        label,
+        displayArea,
+        lat: lat !== null && lng !== null ? lat : null,
+        lng: lat !== null && lng !== null ? lng : null,
+      });
+      if (deduped.length >= 5) break;
+    }
+
+    const primary = deduped[0] ?? null;
+    return {
+      locations: deduped,
+      locationId: primary?.locationId ?? null,
+      lat: primary?.lat ?? null,
+      lng: primary?.lng ?? null,
+      displayArea: primary?.displayArea ?? null,
+    };
+  }
+
+  let resolvedLocationId = input.locationId?.trim() || null;
+  let resolvedLat =
+    input.lat !== undefined && input.lat !== null && Number.isFinite(input.lat) ? input.lat : null;
+  let resolvedLng =
+    input.lng !== undefined && input.lng !== null && Number.isFinite(input.lng) ? input.lng : null;
+  let resolvedDisplayArea = input.displayArea?.trim() || null;
+  let resolvedLabel: string | null = null;
+
+  if (resolvedLocationId) {
+    const [loc] = await db
+      .select()
+      .from(userLocations)
+      .where(and(eq(userLocations.id, resolvedLocationId), eq(userLocations.userId, ownerId)))
+      .limit(1);
+    if (loc) {
+      resolvedLocationId = loc.id;
+      resolvedLabel = loc.label;
+      if (resolvedLat == null || resolvedLng == null) {
+        resolvedLat = loc.lat ?? null;
+        resolvedLng = loc.lng ?? null;
+      }
+      resolvedDisplayArea = resolvedDisplayArea ?? loc.displayArea;
+    } else {
+      resolvedLocationId = null;
+    }
+  }
+
+  if (resolvedLat == null || resolvedLng == null) {
+    resolvedLat = null;
+    resolvedLng = null;
+  }
+
+  const locations: ItemLocationEntry[] = resolvedDisplayArea
+    ? [
+        {
+          locationId: resolvedLocationId,
+          label: resolvedLabel,
+          displayArea: resolvedDisplayArea,
+          lat: resolvedLat,
+          lng: resolvedLng,
+        },
+      ]
+    : [];
+
+  return {
+    locations,
+    locationId: resolvedLocationId,
+    lat: resolvedLat,
+    lng: resolvedLng,
+    displayArea: resolvedDisplayArea,
+  };
+}
+
 export async function createItemWithReturnWants(
   ports: AppPorts,
   ownerId: string,
@@ -179,22 +313,13 @@ export async function createItemWithReturnWants(
   const { normalized, safetyFlag } = validateAndNormalizeItemInput(input);
   const db = ports.db.drizzle;
 
-  let resolvedLat = normalized.lat ?? null;
-  let resolvedLng = normalized.lng ?? null;
-  let resolvedDisplayArea = normalized.displayArea ?? null;
-
-  if (normalized.locationId && (resolvedLat == null || resolvedLng == null)) {
-    const [loc] = await db
-      .select()
-      .from(userLocations)
-      .where(and(eq(userLocations.id, normalized.locationId), eq(userLocations.userId, ownerId)))
-      .limit(1);
-    if (loc) {
-      resolvedLat = loc.lat;
-      resolvedLng = loc.lng;
-      resolvedDisplayArea = resolvedDisplayArea ?? loc.displayArea;
-    }
-  }
+  const resolvedLocs = await resolveItemLocations(db, ownerId, {
+    locations: normalized.locations,
+    locationId: normalized.locationId,
+    lat: normalized.lat,
+    lng: normalized.lng,
+    displayArea: normalized.displayArea,
+  });
 
   const itemText = buildItemEmbeddingText({
     name: normalized.name,
@@ -239,10 +364,11 @@ export async function createItemWithReturnWants(
       imageUrls: normalized.imageUrls,
       specifications: normalized.specifications,
       estimatedValueTier: normalized.estimatedValueTier,
-      locationId: normalized.locationId ?? null,
-      lat: resolvedLat,
-      lng: resolvedLng,
-      displayArea: resolvedDisplayArea,
+      locationId: resolvedLocs.locationId,
+      lat: resolvedLocs.lat,
+      lng: resolvedLocs.lng,
+      displayArea: resolvedLocs.displayArea,
+      locations: resolvedLocs.locations,
       deliveryMethods: normalized.deliveryMethods,
       availableFrom: normalized.availableFrom ? new Date(normalized.availableFrom) : null,
       availableUntil: normalized.availableUntil ? new Date(normalized.availableUntil) : null,
@@ -279,10 +405,11 @@ export async function createItemWithReturnWants(
         imageUrls: [],
         specifications: {},
         estimatedValueTier: wantDraft.estimatedValueTier ?? normalized.estimatedValueTier,
-        locationId: normalized.locationId ?? null,
-        lat: resolvedLat,
-        lng: resolvedLng,
-        displayArea: resolvedDisplayArea,
+        locationId: resolvedLocs.locationId,
+        lat: resolvedLocs.lat,
+        lng: resolvedLocs.lng,
+        displayArea: resolvedLocs.displayArea,
+        locations: resolvedLocs.locations,
         deliveryMethods: normalized.deliveryMethods,
         availableFrom: normalized.availableFrom ? new Date(normalized.availableFrom) : null,
         availableUntil: normalized.availableUntil ? new Date(normalized.availableUntil) : null,

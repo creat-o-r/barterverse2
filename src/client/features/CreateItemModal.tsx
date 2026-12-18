@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
@@ -12,9 +12,11 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type ReturnWantDraft,
 } from '../../core/domain/types';
 import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
+import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -23,6 +25,7 @@ export interface CreateItemFormProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
   byoConnection?: ByoAiConnection | null;
+  onUserUpdated?: () => Promise<void> | void;
   onCreated: () => void;
   onCancel?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -32,6 +35,7 @@ interface CreateItemModalProps {
   open: boolean;
   onClose: () => void;
   user: UserProfileDTO | null;
+  onUserUpdated?: () => Promise<void> | void;
   onCreated: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -72,6 +76,7 @@ export function CreateItemForm({
   user,
   experimentsMode = false,
   byoConnection: _byoConnection,
+  onUserUpdated,
   onCreated,
   onCancel,
   onNotify,
@@ -84,8 +89,36 @@ export function CreateItemForm({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
-  const [locationId, setLocationId] = useState('');
-  const [displayArea, setDisplayArea] = useState('Downtown');
+  const [locations, setLocations] = useState<ItemLocationEntry[]>(() => {
+    const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    return def
+      ? [
+          {
+            locationId: def.id,
+            label: def.label,
+            displayArea: def.displayArea,
+            lat: def.lat ?? null,
+            lng: def.lng ?? null,
+          },
+        ]
+      : [];
+  });
+  const locationsTouchedRef = useRef(false);
+  useEffect(() => {
+    if (locationsTouchedRef.current || locations.length > 0) return;
+    const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    if (def) {
+      setLocations([
+        {
+          locationId: def.id,
+          label: def.label,
+          displayArea: def.displayArea,
+          lat: def.lat ?? null,
+          lng: def.lng ?? null,
+        },
+      ]);
+    }
+  }, [user?.locations, locations.length]);
   const [logisticsNotes, setLogisticsNotes] = useState('');
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
@@ -178,7 +211,8 @@ export function CreateItemForm({
     setSubmitting(true);
 
     try {
-      const loc = user.locations?.find((l) => l.id === locationId);
+      const nextLocations = itemKind === 'digital' ? [] : locations;
+      const primaryLoc = nextLocations[0] ?? null;
       const specMap: Record<string, string> = {};
       for (const s of specs) {
         if (s.key.trim() && s.val.trim()) {
@@ -201,10 +235,11 @@ export function CreateItemForm({
         description: description.trim(),
         imageUrls,
         specifications: specMap,
-        locationId: loc ? loc.id : null,
-        lat: loc ? loc.lat : null,
-        lng: loc ? loc.lng : null,
-        displayArea: loc ? loc.displayArea : displayArea.trim() || null,
+        locationId: primaryLoc?.locationId ?? null,
+        lat: primaryLoc?.lat ?? null,
+        lng: primaryLoc?.lng ?? null,
+        displayArea: primaryLoc?.displayArea ?? null,
+        locations: nextLocations,
         deliveryMethods,
         availableFrom: availableFrom ? new Date(availableFrom).toISOString() : null,
         availableUntil: availableUntil ? new Date(availableUntil).toISOString() : null,
@@ -356,55 +391,38 @@ export function CreateItemForm({
 
   const secondaryDetailsFields = (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="item-flexibility" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-            Match Flexibility
-          </label>
-          <select
-            id="item-flexibility"
-            value={flexibility}
-            onChange={(e) => setFlexibility(e.target.value as Flexibility)}
-            className="bv-select"
-          >
-            {FLEXIBILITIES.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-            Location / Saved Place
-          </label>
-          {user?.locations && user.locations.length > 0 ? (
-            <select
-              id="item-area"
-              value={locationId}
-              onChange={(e) => setLocationId(e.target.value)}
-              className="bv-select"
-            >
-              <option value="">Custom ({displayArea})</option>
-              {user.locations.map((loc) => (
-                <option key={loc.id} value={loc.id}>
-                  {loc.label} — {loc.displayArea}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              id="item-area"
-              type="text"
-              value={displayArea}
-              onChange={(e) => setDisplayArea(e.target.value)}
-              placeholder="Neighborhood or city"
-              className="bv-input"
-            />
-          )}
-        </div>
+      <div>
+        <label htmlFor="item-flexibility" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+          Match Flexibility
+        </label>
+        <select
+          id="item-flexibility"
+          value={flexibility}
+          onChange={(e) => setFlexibility(e.target.value as Flexibility)}
+          className="bv-select"
+        >
+          {FLEXIBILITIES.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
       </div>
+
+      {itemKind !== 'digital' ? (
+        <ListingLocationsEditor
+          locations={locations}
+          onChange={(next) => {
+            locationsTouchedRef.current = true;
+            setLocations(next);
+          }}
+          savedLocations={user?.locations ?? []}
+          onLocationCreated={onUserUpdated}
+          onNotify={onNotify}
+          disabled={submitting}
+          testIdPrefix="create-item-locations"
+        />
+      ) : null}
 
       {/* Delivery methods */}
       <div>
@@ -732,6 +750,7 @@ export function CreateItemModal({
   open,
   onClose,
   user,
+  onUserUpdated,
   onCreated,
   onNotify,
 }: CreateItemModalProps) {
@@ -745,6 +764,7 @@ export function CreateItemModal({
     >
       <CreateItemForm
         user={user}
+        onUserUpdated={onUserUpdated}
         onCreated={() => {
           onCreated();
           onClose();

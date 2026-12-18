@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -10,6 +10,7 @@ import {
   FlaskConical,
   Gift,
   Lightbulb,
+  MapPin,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -26,9 +27,10 @@ import type {
   MatcherExecutionMode,
   MatchResultCard,
 } from '../../core/domain/types';
+import { MaxDistanceControl } from '../components/MaxDistanceControl';
 import { ScoreBar } from '../components/ScoreBar';
 import { TrustBadge } from '../components/TrustBadge';
-import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
+import { api, type ItemDTO, type TraderFilterRef, type UserProfileDTO } from '../lib/api';
 import { runClientDeepRerank } from '../lib/byo-ai/reranker';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { TestCaseDraft } from './OpenCollabModal';
@@ -38,9 +40,11 @@ interface MatchesViewProps {
   initialItemId: string | null;
   byoConnection: ByoAiConnection | null;
   qaMode?: boolean;
+  onSelectTrader?: (trader: TraderFilterRef) => void;
   onSuggestTestCase?: (draft: TestCaseDraft) => void;
   onOpenConnectAi: () => void;
   onRequireAuth: () => void;
+  onUserUpdated?: () => Promise<void> | void;
   onOpenCreateItem?: () => void;
   onOpenQuickList?: () => void;
   onTradeCreated: () => void;
@@ -137,14 +141,17 @@ export function MatchesView({
   initialItemId,
   byoConnection,
   qaMode = false,
+  onSelectTrader,
   onSuggestTestCase,
   onOpenConnectAi,
   onRequireAuth,
+  onUserUpdated,
   onOpenCreateItem,
   onOpenQuickList,
   onTradeCreated,
   onNotify,
 }: MatchesViewProps) {
+  const qc = useQueryClient();
   const [selectedItemId, setSelectedItemId] = useState<string>(initialItemId ?? '');
   const [strategyId, setStrategyId] = useState<string>(
     user?.preferredMatcherStrategy || 'auto'
@@ -153,6 +160,13 @@ export function MatchesView({
   const [mode, setMode] = useState<MatcherExecutionMode>('single');
   const [activeSubTab, setActiveSubTab] = useState<'direct' | 'cycles'>('direct');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showDistancePanel, setShowDistancePanel] = useState(false);
+  const [draftDistanceKm, setDraftDistanceKm] = useState<number | null>(() =>
+    user?.logisticsPreferences.locationSensitive === false
+      ? null
+      : (user?.logisticsPreferences.maxDistanceKm ?? 25)
+  );
+  const [savingDistance, setSavingDistance] = useState(false);
 
   const [overrideCards, setOverrideCards] = useState<MatchResultCard[] | null>(null);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
@@ -162,6 +176,48 @@ export function MatchesView({
   const [loadingExplainId, setLoadingExplainId] = useState<string | null>(null);
   const [deepMatching, setDeepMatching] = useState(false);
   const [proposingKey, setProposingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setDraftDistanceKm(
+      user.logisticsPreferences.locationSensitive === false
+        ? null
+        : (user.logisticsPreferences.maxDistanceKm ?? 25)
+    );
+  }, [
+    user?.id,
+    user?.logisticsPreferences.locationSensitive,
+    user?.logisticsPreferences.maxDistanceKm,
+  ]);
+
+  async function commitMatchDistance(nextKm: number | null) {
+    if (!user) return;
+    setDraftDistanceKm(nextKm);
+    setSavingDistance(true);
+    try {
+      await api.updateMe({
+        logisticsPreferences: {
+          locationSensitive: nextKm !== null,
+          ...(nextKm !== null ? { maxDistanceKm: nextKm } : {}),
+        },
+      });
+      await onUserUpdated?.();
+      await qc.invalidateQueries({ queryKey: ['matches'] });
+      onNotify(
+        'success',
+        'Match radius updated',
+        nextKm !== null ? `Within ${nextKm} km` : 'Any distance'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Could not update match radius',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setSavingDistance(false);
+    }
+  }
 
   useEffect(() => {
     if (initialItemId) {
@@ -471,6 +527,23 @@ export function MatchesView({
 
             <button
               type="button"
+              aria-expanded={showDistancePanel}
+              data-testid="matches-distance-trigger"
+              onClick={() => setShowDistancePanel((s) => !s)}
+              className={`bv-btn text-xs ${
+                showDistancePanel || draftDistanceKm !== null
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+              <span>
+                {draftDistanceKm !== null ? `Radius: ${draftDistanceKm} km` : 'Radius: Any'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               aria-expanded={advancedVisible}
               onClick={() => setShowAdvanced((s) => !s)}
               className={`bv-btn text-xs ${
@@ -482,6 +555,26 @@ export function MatchesView({
             </button>
           </div>
         </div>
+
+        {/* Collapsible Live Match Radius Control */}
+        {showDistancePanel ? (
+          <div
+            data-testid="matches-distance-panel"
+            className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/45 p-3.5"
+          >
+            <MaxDistanceControl
+              compact
+              value={draftDistanceKm}
+              onChange={setDraftDistanceKm}
+              onCommit={(nextKm) => void commitMatchDistance(nextKm)}
+              maxKm={5000}
+              saving={savingDistance}
+              label="Match Radius"
+              testIdPrefix="matches-distance"
+              helperText="Changes apply immediately to your direct swaps & 3-way match loops."
+            />
+          </div>
+        ) : null}
 
         {/* Primary listing selector */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
@@ -673,14 +766,36 @@ export function MatchesView({
         </div>
       ) : activeSubTab === 'direct' ? (
         visibleMatches.length === 0 ? (
-          <div className="bv-card p-8 text-center space-y-2">
+          <div className="bv-card p-8 text-center space-y-3">
             <p className="text-sm font-bold text-[var(--text-primary)]">
               No direct swaps found for this listing yet
             </p>
             <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-              Check the 3-Way Loops tab, try another listing above, or add more detail to what
-              you&apos;d take in return.
+              Check the 3-Way Loops tab, try another listing above, or widen your match radius.
             </p>
+            {draftDistanceKm !== null ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {draftDistanceKm < 100 ? (
+                  <button
+                    type="button"
+                    disabled={savingDistance}
+                    onClick={() => void commitMatchDistance(100)}
+                    className="bv-btn bv-btn-secondary text-xs"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Widen to 100 km</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={savingDistance}
+                  onClick={() => void commitMatchDistance(null)}
+                  className="bv-btn bv-btn-primary text-xs"
+                >
+                  <span>Try Any distance</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -828,9 +943,27 @@ export function MatchesView({
                           {cand.description}
                         </p>
                         <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
-                          <span className="font-semibold text-[var(--text-primary)]">
-                            {cand.ownerName}
-                          </span>
+                          {onSelectTrader ? (
+                            <button
+                              type="button"
+                              data-testid="match-trader-button"
+                              onClick={() =>
+                                onSelectTrader({
+                                  id: cand.ownerId,
+                                  name: cand.ownerName,
+                                  ratingAvg: cand.ownerRatingAvg,
+                                  tradesCompleted: cand.ownerTradesCompleted,
+                                })
+                              }
+                              className="font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              {cand.ownerName}
+                            </button>
+                          ) : (
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              {cand.ownerName}
+                            </span>
+                          )}
                           <TrustBadge
                             tradesCompleted={cand.ownerTradesCompleted}
                             ratingAvg={cand.ownerRatingAvg}
@@ -1086,18 +1219,48 @@ export function MatchesView({
                           <span>{Math.round(hop.pFairness * 100)}% fair</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-                          <span className={`truncate ${isFromMe ? 'text-[var(--brand-primary)]' : ''}`}>
-                            {hop.fromUserName}
-                            {isFromMe ? ' (You)' : ''}
-                          </span>
+                          {onSelectTrader && !isFromMe ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectTrader({
+                                  id: hop.fromUserId,
+                                  name: hop.fromUserName,
+                                })
+                              }
+                              className="truncate font-bold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              {hop.fromUserName}
+                            </button>
+                          ) : (
+                            <span className={`truncate ${isFromMe ? 'text-[var(--brand-primary)]' : ''}`}>
+                              {hop.fromUserName}
+                              {isFromMe ? ' (You)' : ''}
+                            </span>
+                          )}
                           <ArrowRight
                             className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0"
                             aria-hidden="true"
                           />
-                          <span className={`truncate ${isToMe ? 'text-[var(--brand-primary)]' : ''}`}>
-                            {hop.toUserName}
-                            {isToMe ? ' (You)' : ''}
-                          </span>
+                          {onSelectTrader && !isToMe ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectTrader({
+                                  id: hop.toUserId,
+                                  name: hop.toUserName,
+                                })
+                              }
+                              className="truncate font-bold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              {hop.toUserName}
+                            </button>
+                          ) : (
+                            <span className={`truncate ${isToMe ? 'text-[var(--brand-primary)]' : ''}`}>
+                              {hop.toUserName}
+                              {isToMe ? ' (You)' : ''}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs font-semibold text-[var(--brand-primary)] truncate">
                           {hop.item.name}

@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Camera,
   Filter,
   Gift,
   Globe,
+  LocateFixed,
   MapPin,
   Package,
   Pencil,
@@ -13,7 +14,9 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  User,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -25,18 +28,33 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
 } from '../../core/domain/types';
+import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
+import { MaxDistanceControl } from '../components/MaxDistanceControl';
 import { TrustBadge } from '../components/TrustBadge';
-import { api, type ItemDTO, type ItemsFilterParams, type UserProfileDTO } from '../lib/api';
+import {
+  api,
+  type ItemDTO,
+  type ItemsFilterParams,
+  type TraderFilterRef,
+  type UserProfileDTO,
+} from '../lib/api';
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
+  selectedTrader?: TraderFilterRef | null;
+  onSelectTrader?: (trader: TraderFilterRef) => void;
+  onClearTrader?: () => void;
   onSelectItem: (item: ItemDTO) => void;
+  onEditItem?: (item: ItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onOpenCreateItem: () => void;
   onStartQuickList?: (prompt?: string) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
+  onUserUpdated?: () => Promise<void> | void;
+  onNotify?: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
 const CATEGORIES = [
@@ -87,18 +105,44 @@ function isConversationalListingQuery(q: string): boolean {
   return /\b(offering|looking for|want|wanted|gifting|swap|trade|have a)\b/i.test(q);
 }
 
+function traderInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'T';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+}
+
 export function DiscoverView({
   user,
   experimentsMode = false,
+  selectedTrader = null,
+  onSelectTrader,
+  onClearTrader,
   onSelectItem,
+  onEditItem,
   onFindMatches,
   onOpenCreateItem,
   onStartQuickList,
   onRefineInQuickList,
+  onUserUpdated,
+  onNotify,
 }: DiscoverViewProps) {
+  const qc = useQueryClient();
   const [searchInput, setSearchInput] = useState('');
   const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState<ItemsFilterParams>({
+  const [showDistancePanel, setShowDistancePanel] = useState(false);
+  const [originCoord, setOriginCoord] = useState<{ label: string; lat: number; lng: number } | null>(
+    null
+  );
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [savingDefaultDist, setSavingDefaultDist] = useState(false);
+  const [showBulkLocations, setShowBulkLocations] = useState(false);
+  const [bulkMode, setBulkMode] = useState<'add' | 'replace'>('add');
+  const [bulkLocations, setBulkLocations] = useState<ItemLocationEntry[]>([]);
+  const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
+  const [applyingBulk, setApplyingBulk] = useState(false);
+  const [viewMine, setViewMine] = useState(false);
+  const [filters, setFilters] = useState<Omit<ItemsFilterParams, 'ownerId'>>({
     q: '',
     intent: '',
     category: '',
@@ -111,20 +155,102 @@ export function DiscoverView({
     hasImages: false,
     page: 1,
     limit: 20,
-    ownerId: '',
   });
 
-  const isMyListings = Boolean(experimentsMode && user && filters.ownerId === user.id);
+  useEffect(() => {
+    setFilters((p) => (p.page === 1 ? p : { ...p, page: 1 }));
+    if (selectedTrader && selectedTrader.id !== user?.id) {
+      setViewMine(false);
+    }
+  }, [selectedTrader?.id, user?.id]);
+
+  const effectiveOwnerId = selectedTrader
+    ? selectedTrader.id
+    : viewMine && user
+      ? user.id
+      : '';
+  const isViewingOwnCatalog = Boolean(user && effectiveOwnerId === user.id);
+  const isMyListings = Boolean(experimentsMode && isViewingOwnCatalog);
+  const isOtherTraderFilter = Boolean(
+    selectedTrader && (!user || selectedTrader.id !== user.id)
+  );
+
+  const coordLocations = (user?.locations ?? []).filter((l) => l.lat != null && l.lng != null);
+  const defaultCoordLoc = coordLocations.find((l) => l.isDefault) ?? coordLocations[0] ?? null;
 
   const effectiveFilters: ItemsFilterParams = {
     ...filters,
+    lat: originCoord?.lat ?? undefined,
+    lng: originCoord?.lng ?? undefined,
+    ownerId: effectiveOwnerId,
     photosFirst: experimentsMode && !isMyListings ? true : undefined,
     hasImages: experimentsMode && filters.hasImages ? true : undefined,
   };
 
+  function handleUseDiscoverGps() {
+    if (locatingGps) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      onNotify?.('info', 'Geolocation unavailable in this browser');
+      return;
+    }
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setOriginCoord({
+          label: 'Current GPS location',
+          lat: Number(pos.coords.latitude.toFixed(5)),
+          lng: Number(pos.coords.longitude.toFixed(5)),
+        });
+        setFilters((p) => ({ ...p, page: 1 }));
+        setLocatingGps(false);
+      },
+      (err) => {
+        setLocatingGps(false);
+        onNotify?.('error', 'Could not get current location', err.message);
+      },
+      { enableHighAccuracy: false, timeout: 8000 }
+    );
+  }
+
+  async function handleSaveDefaultMatchDistance() {
+    if (!user || savingDefaultDist) return;
+    const km = filters.maxDistanceKm ?? null;
+    setSavingDefaultDist(true);
+    try {
+      await api.updateMe({
+        logisticsPreferences: {
+          locationSensitive: km !== null,
+          ...(km !== null ? { maxDistanceKm: km } : {}),
+        },
+      });
+      await onUserUpdated?.();
+      onNotify?.(
+        'success',
+        'Default match radius saved',
+        km !== null ? `Within ${km} km` : 'Any distance'
+      );
+    } catch (err) {
+      onNotify?.(
+        'error',
+        'Could not save match radius',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setSavingDefaultDist(false);
+    }
+  }
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['items', effectiveFilters],
     queryFn: () => api.listItems(effectiveFilters),
+  });
+
+  const traderProfileQuery = useQuery({
+    queryKey: ['trader-profile', selectedTrader?.id],
+    queryFn: () => api.getTraderProfile(selectedTrader!.id),
+    enabled: Boolean(isOtherTraderFilter && selectedTrader?.id),
+    staleTime: 30_000,
+    retry: false,
   });
 
   const myItemsSummaryQuery = useQuery({
@@ -140,6 +266,9 @@ export function DiscoverView({
 
   function resetFilters() {
     setSearchInput('');
+    if (isOtherTraderFilter) {
+      onClearTrader?.();
+    }
     setFilters((prev) => ({
       ...prev,
       q: '',
@@ -156,6 +285,20 @@ export function DiscoverView({
   }
 
   const items = data?.items ?? [];
+  const traderProfile = traderProfileQuery.data?.trader ?? null;
+  const activeTraderName =
+    traderProfile?.name || selectedTrader?.name || items[0]?.ownerName || 'Trader';
+  const activeTraderTrades =
+    traderProfile?.tradesCompleted ??
+    selectedTrader?.tradesCompleted ??
+    items[0]?.ownerTradesCompleted ??
+    0;
+  const activeTraderRating =
+    traderProfile?.ratingAvg ??
+    selectedTrader?.ratingAvg ??
+    items[0]?.ownerRatingAvg ??
+    0;
+
   const activeAdvancedFilterCount = [
     filters.category,
     filters.itemKind,
@@ -164,8 +307,42 @@ export function DiscoverView({
     filters.maxDistanceKm,
     filters.minScore,
   ].filter((v) => v !== undefined && v !== null && v !== '').length;
+  const activeMobileCollapsedCount =
+    activeAdvancedFilterCount +
+    (filters.intent ? 1 : 0) +
+    (experimentsMode && filters.hasImages ? 1 : 0) +
+    (filters.sort && filters.sort !== 'newest' ? 1 : 0) +
+    (isViewingOwnCatalog && !experimentsMode ? 1 : 0);
+  const mobileSortLabel =
+    filters.sort === 'best_match'
+      ? 'Best Match'
+      : filters.sort === 'closest'
+        ? 'Closest'
+        : filters.sort === 'highest_rated'
+          ? 'Highest Rated'
+          : 'Newest';
+  const mobileIntentLabel =
+    filters.intent === 'offer_trade'
+      ? experimentsMode
+        ? 'Offering'
+        : 'Offer Trade'
+      : filters.intent === 'offer_gift'
+        ? experimentsMode
+          ? 'Free Gift'
+          : 'Gift It Forward'
+        : filters.intent === 'want'
+          ? experimentsMode
+            ? 'Looking For'
+            : 'Wants'
+          : '';
+  const mobileChipCount =
+    activeMobileCollapsedCount + (isOtherTraderFilter ? 1 : 0);
   const hasAnyActiveFilter = Boolean(
-    filters.q || filters.intent || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages)
+    filters.q ||
+      filters.intent ||
+      isOtherTraderFilter ||
+      activeAdvancedFilterCount > 0 ||
+      (experimentsMode && filters.hasImages)
   );
   const activeSearchText = filters.q || searchInput.trim();
   const isDraftConversational =
@@ -189,10 +366,14 @@ export function DiscoverView({
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
-                {isMyListings ? 'My Listings' : 'Discover Barter Inventory'}
+                {isMyListings
+                  ? 'My Listings'
+                  : isOtherTraderFilter
+                    ? `${activeTraderName}'s Listings`
+                    : 'Discover Barter Inventory'}
               </h1>
               {!experimentsMode ? (
-                <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                <p className="hidden sm:block text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
                   Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
                 </p>
               ) : null}
@@ -209,9 +390,11 @@ export function DiscoverView({
                   role="tab"
                   data-testid="discover-browse-tab"
                   aria-selected={!isMyListings}
-                  onClick={() =>
-                    setFilters((p) => ({ ...p, ownerId: '', intent: '', page: 1 }))
-                  }
+                  onClick={() => {
+                    onClearTrader?.();
+                    setViewMine(false);
+                    setFilters((p) => ({ ...p, intent: '', page: 1 }));
+                  }}
                   className={`bv-btn text-xs py-1 px-3 ${
                     !isMyListings
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
@@ -225,9 +408,11 @@ export function DiscoverView({
                   role="tab"
                   data-testid="discover-my-listings-tab"
                   aria-selected={isMyListings}
-                  onClick={() =>
-                    setFilters((p) => ({ ...p, ownerId: user.id, intent: '', page: 1 }))
-                  }
+                  onClick={() => {
+                    onClearTrader?.();
+                    setViewMine(true);
+                    setFilters((p) => ({ ...p, intent: '', page: 1 }));
+                  }}
                   className={`bv-btn text-xs py-1 px-3 ${
                     isMyListings
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
@@ -251,19 +436,70 @@ export function DiscoverView({
                 <span>Reset</span>
               </button>
             ) : null}
+            {isViewingOwnCatalog ? (
+              <button
+                type="button"
+                aria-expanded={showBulkLocations}
+                data-testid="bulk-locations-toggle"
+                onClick={() => {
+                  const next = !showBulkLocations;
+                  setShowBulkLocations(next);
+                  if (next && selectedBulkIds.length === 0) {
+                    setSelectedBulkIds(items.filter((i) => i.ownerId === user?.id).map((i) => i.id));
+                  }
+                }}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                <span>Update Locations</span>
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => setShowFilters((s) => !s)}
-              className="bv-btn bv-btn-secondary text-xs"
+              aria-expanded={showDistancePanel}
+              data-testid="discover-distance-trigger"
+              onClick={() => setShowDistancePanel((s) => !s)}
+              className={`${showFilters ? 'inline-flex' : 'hidden sm:inline-flex'} bv-btn text-xs ${
+                filters.maxDistanceKm != null || showDistancePanel
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                  : 'bv-btn-secondary'
+              }`}
             >
-              <Filter className="w-3.5 h-3.5" />
+              <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
               <span>
-                {showFilters
-                  ? 'Hide Filters'
-                  : experimentsMode && activeAdvancedFilterCount > 0
-                    ? `Filters (${activeAdvancedFilterCount})`
-                    : 'Filters'}
+                {filters.maxDistanceKm != null
+                  ? `Within ${filters.maxDistanceKm} km`
+                  : 'Distance: Any'}
               </span>
+            </button>
+            <button
+              type="button"
+              data-testid="discover-filters-toggle"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters((s) => !s)}
+              className={`bv-btn text-xs ${
+                !showFilters && activeMobileCollapsedCount > 0
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)] sm:bg-[var(--bg-surface)] sm:text-[var(--text-primary)] sm:border-[var(--border-strong)]'
+                  : 'bv-btn-secondary'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+              {showFilters ? (
+                <span>Hide Filters</span>
+              ) : (
+                <>
+                  <span className="sm:hidden">
+                    {activeMobileCollapsedCount > 0
+                      ? `Filters (${activeMobileCollapsedCount})`
+                      : 'Filters'}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {activeAdvancedFilterCount > 0
+                      ? `Filters (${activeAdvancedFilterCount})`
+                      : 'Filters'}
+                  </span>
+                </>
+              )}
             </button>
             {user ? (
               <button
@@ -278,8 +514,8 @@ export function DiscoverView({
           </div>
         </div>
 
-        <form onSubmit={applySearch} className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
+        <form onSubmit={applySearch} className="flex flex-row items-center gap-2">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -300,14 +536,14 @@ export function DiscoverView({
                 page: 1,
               }))
             }
-            className="bv-select sm:w-48"
+            className="hidden sm:block bv-select sm:w-48"
           >
             <option value="best_match">Sort: Best Match</option>
             <option value="newest">Sort: Newest</option>
             <option value="closest">Sort: Closest</option>
             <option value="highest_rated">Sort: Highest Rated</option>
           </select>
-          <button type="submit" className="bv-btn bv-btn-primary px-5">
+          <button type="submit" className="bv-btn bv-btn-primary px-3.5 sm:px-5 shrink-0">
             Search
           </button>
         </form>
@@ -362,6 +598,90 @@ export function DiscoverView({
                 </div>
               </>
             )}
+          </div>
+        ) : null}
+
+        {/* Dynamic Trader Profile Banner (shown only when a trader profile is clicked) */}
+        {isOtherTraderFilter ? (
+          <div
+            data-testid="active-trader-banner"
+            className="rounded-xl border border-[var(--brand-primary)]/35 bg-[var(--brand-soft)]/35 p-2.5 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
+          >
+            <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+              {traderProfile?.image ? (
+                <img
+                  src={traderProfile.image}
+                  alt={activeTraderName}
+                  className="w-10 h-10 rounded-full object-cover border border-[var(--border-default)] shrink-0"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="w-10 h-10 rounded-full bg-[var(--brand-primary)] text-[var(--brand-primary-fg)] flex items-center justify-center text-xs font-extrabold shrink-0"
+                >
+                  {traderInitials(activeTraderName)}
+                </div>
+              )}
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-extrabold text-[var(--text-primary)]">
+                    {activeTraderName}
+                  </span>
+                  <TrustBadge
+                    tradesCompleted={activeTraderTrades}
+                    ratingAvg={activeTraderRating}
+                  />
+                </div>
+                {traderProfileQuery.isError ? (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Trader profile unavailable or hidden.
+                  </p>
+                ) : (
+                  <>
+                    {traderProfile?.bio ? (
+                      <p className="text-xs text-[var(--text-secondary)] line-clamp-1 sm:line-clamp-2">
+                        {traderProfile.bio}
+                      </p>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                      {traderProfile ? (
+                        <span>
+                          {traderProfile.listingCounts.total} available
+                          {traderProfile.listingCounts.offerTrade > 0
+                            ? ` · ${traderProfile.listingCounts.offerTrade} offers`
+                            : ''}
+                          {traderProfile.listingCounts.want > 0
+                            ? ` · ${traderProfile.listingCounts.want} wants`
+                            : ''}
+                          {traderProfile.listingCounts.offerGift > 0
+                            ? ` · ${traderProfile.listingCounts.offerGift} gifts`
+                            : ''}
+                        </span>
+                      ) : null}
+                      {traderProfile?.areas?.length ? (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3 h-3 text-[var(--brand-primary)]" aria-hidden="true" />
+                          <span>{traderProfile.areas.join(' · ')}</span>
+                        </span>
+                      ) : null}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="clear-trader-filter"
+              onClick={() => {
+                onClearTrader?.();
+                setFilters((p) => ({ ...p, page: 1 }));
+              }}
+              className="bv-btn bv-btn-secondary text-xs shrink-0 self-start sm:self-center"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>All Traders</span>
+            </button>
           </div>
         ) : null}
 
@@ -425,98 +745,521 @@ export function DiscoverView({
             </div>
           </div>
         ) : (
-          /* Quick intent pills */
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                setFilters((p) => ({ ...p, intent: '', ownerId: '', hasImages: false, page: 1 }))
+          <>
+            {/* Quick intent pills (desktop always visible; collapsed on mobile until Filters is opened) */}
+            <div
+              data-testid="discover-quick-pills"
+              className={
+                showFilters
+                  ? 'flex flex-wrap items-center gap-2'
+                  : 'hidden sm:flex flex-wrap items-center gap-2'
               }
-              className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                !filters.intent && !filters.ownerId && !(experimentsMode && filters.hasImages)
-                  ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
-                  : 'bv-btn-secondary'
-              }`}
             >
-              All Listings
-            </button>
-            {experimentsMode ? (
               <button
                 type="button"
-                data-testid="filter-with-photos"
-                aria-pressed={Boolean(filters.hasImages)}
-                onClick={() =>
-                  setFilters((p) => ({ ...p, hasImages: !p.hasImages, page: 1 }))
-                }
+                onClick={() => {
+                  onClearTrader?.();
+                  setViewMine(false);
+                  setFilters((p) => ({ ...p, intent: '', hasImages: false, page: 1 }));
+                }}
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.hasImages
+                  !filters.intent && !effectiveOwnerId && !(experimentsMode && filters.hasImages)
                     ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                     : 'bv-btn-secondary'
                 }`}
               >
-                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>With Photos</span>
+                All Listings
               </button>
-            ) : null}
-            {ITEM_INTENTS.map((intent) => {
-              const label =
-                intent === 'offer_trade'
-                  ? experimentsMode
-                    ? 'Offering'
-                    : 'Offer Trade'
-                  : intent === 'offer_gift'
-                    ? experimentsMode
-                      ? 'Free Gift'
-                      : 'Gift It Forward'
-                    : experimentsMode
-                      ? 'Looking For'
-                      : 'Wants';
-              return (
+              {isOtherTraderFilter ? (
                 <button
-                  key={intent}
                   type="button"
+                  data-testid="active-trader-filter-chip"
+                  aria-label={`Remove trader filter: ${activeTraderName}`}
+                  onClick={() => {
+                    onClearTrader?.();
+                    setFilters((p) => ({ ...p, page: 1 }));
+                  }}
+                  className="bv-btn text-xs py-1 px-3 rounded-full bg-[var(--accent-indigo)] text-white"
+                >
+                  <User className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Trader: {activeTraderName}</span>
+                  <X className="w-3 h-3" aria-hidden="true" />
+                </button>
+              ) : null}
+              {experimentsMode ? (
+                <button
+                  type="button"
+                  data-testid="filter-with-photos"
+                  aria-pressed={Boolean(filters.hasImages)}
                   onClick={() =>
-                    setFilters((p) => ({
-                      ...p,
-                      intent: p.intent === intent ? '' : intent,
-                      page: 1,
-                    }))
+                    setFilters((p) => ({ ...p, hasImages: !p.hasImages, page: 1 }))
                   }
                   className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                    filters.intent === intent
+                    filters.hasImages
                       ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                       : 'bv-btn-secondary'
                   }`}
                 >
-                  {label}
+                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>With Photos</span>
                 </button>
-              );
-            })}
-            {user && !experimentsMode ? (
+              ) : null}
+              {ITEM_INTENTS.map((intent) => {
+                const label =
+                  intent === 'offer_trade'
+                    ? experimentsMode
+                      ? 'Offering'
+                      : 'Offer Trade'
+                    : intent === 'offer_gift'
+                      ? experimentsMode
+                        ? 'Free Gift'
+                        : 'Gift It Forward'
+                      : experimentsMode
+                        ? 'Looking For'
+                        : 'Wants';
+                return (
+                  <button
+                    key={intent}
+                    type="button"
+                    onClick={() =>
+                      setFilters((p) => ({
+                        ...p,
+                        intent: p.intent === intent ? '' : intent,
+                        page: 1,
+                      }))
+                    }
+                    className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                      filters.intent === intent
+                        ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                        : 'bv-btn-secondary'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              {user && !experimentsMode ? (
+                <button
+                  type="button"
+                  data-testid="discover-my-items-pill"
+                  onClick={() => {
+                    onClearTrader?.();
+                    setViewMine(!isViewingOwnCatalog);
+                    setFilters((p) => ({ ...p, page: 1 }));
+                  }}
+                  className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                    isViewingOwnCatalog
+                      ? 'bg-[var(--accent-indigo)] text-white'
+                      : 'bv-btn-secondary'
+                  }`}
+                >
+                  My Items
+                </button>
+              ) : null}
+            </div>
+
+            {/* Mobile-only active filter chips when collapsed */}
+            {!showFilters && mobileChipCount > 0 ? (
+              <div
+                data-testid="mobile-active-filters"
+                className="sm:hidden flex flex-wrap items-center gap-1.5"
+              >
+                {isOtherTraderFilter ? (
+                  <button
+                    type="button"
+                    data-testid="mobile-active-trader-chip"
+                    aria-label={`Remove trader filter: ${activeTraderName}`}
+                    onClick={() => {
+                      onClearTrader?.();
+                      setFilters((p) => ({ ...p, page: 1 }));
+                    }}
+                    className="bv-btn text-xs py-1 px-2.5 rounded-full bg-[var(--accent-indigo)] text-white"
+                  >
+                    <User className="w-3 h-3" aria-hidden="true" />
+                    <span>Trader: {activeTraderName}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {isViewingOwnCatalog && !experimentsMode ? (
+                  <button
+                    type="button"
+                    aria-label="Remove My Items filter"
+                    onClick={() => {
+                      onClearTrader?.();
+                      setViewMine(false);
+                      setFilters((p) => ({ ...p, page: 1 }));
+                    }}
+                    className="bv-btn text-xs py-1 px-2.5 rounded-full bg-[var(--accent-indigo)] text-white"
+                  >
+                    <span>My Items</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.intent ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${mobileIntentLabel} filter`}
+                    onClick={() => setFilters((p) => ({ ...p, intent: '', page: 1 }))}
+                    className="bv-btn text-xs py-1 px-2.5 rounded-full bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]"
+                  >
+                    <span>{mobileIntentLabel}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {experimentsMode && filters.hasImages ? (
+                  <button
+                    type="button"
+                    aria-label="Remove With Photos filter"
+                    onClick={() => setFilters((p) => ({ ...p, hasImages: false, page: 1 }))}
+                    className="bv-btn text-xs py-1 px-2.5 rounded-full bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]"
+                  >
+                    <span>With Photos</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.sort && filters.sort !== 'newest' ? (
+                  <button
+                    type="button"
+                    aria-label={`Reset sort ${mobileSortLabel}`}
+                    onClick={() => setFilters((p) => ({ ...p, sort: 'newest', page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>Sort: {mobileSortLabel}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.category ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove category filter: ${filters.category}`}
+                    onClick={() => setFilters((p) => ({ ...p, category: '', page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>{filters.category}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.itemKind ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove item kind filter: ${filters.itemKind}`}
+                    onClick={() => setFilters((p) => ({ ...p, itemKind: '', page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>{filters.itemKind}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.condition ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove condition filter: ${filters.condition.replace('_', ' ')}`}
+                    onClick={() => setFilters((p) => ({ ...p, condition: '', page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>{filters.condition.replace('_', ' ')}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.deliveryMethod ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove delivery filter: ${filters.deliveryMethod.replace('_', ' ')}`}
+                    onClick={() => setFilters((p) => ({ ...p, deliveryMethod: '', page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>{filters.deliveryMethod.replace('_', ' ')}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.maxDistanceKm != null ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove distance filter: Within ${filters.maxDistanceKm} km`}
+                    onClick={() => setFilters((p) => ({ ...p, maxDistanceKm: null, page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>Within {filters.maxDistanceKm} km</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {filters.minScore != null ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove min score filter: ${filters.minScore}`}
+                    onClick={() => setFilters((p) => ({ ...p, minScore: null, page: 1 }))}
+                    className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 rounded-full"
+                  >
+                    <span>Score ≥ {filters.minScore}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {mobileChipCount >= 2 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetFilters();
+                      setViewMine(false);
+                      setFilters((p) => ({ ...p, sort: 'newest', page: 1 }));
+                    }}
+                    className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                  >
+                    Clear all
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {/* Collapsible Bulk Location Updater for own listings */}
+        {isViewingOwnCatalog && showBulkLocations ? (
+          <div
+            data-testid="bulk-locations-panel"
+            className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-bold text-[var(--text-primary)]">
+                  Bulk Update Locations ({selectedBulkIds.length} selected)
+                </h2>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Add meetup areas or replace locations across selected listings.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedBulkIds(
+                      items.filter((i) => i.ownerId === user?.id).map((i) => i.id)
+                    )
+                  }
+                  className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                >
+                  Select all shown ({items.filter((i) => i.ownerId === user?.id).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBulkIds([])}
+                  className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-[var(--text-secondary)]">Mode:</span>
               <button
                 type="button"
-                onClick={() =>
-                  setFilters((p) => ({
-                    ...p,
-                    ownerId: p.ownerId === user.id ? '' : user.id,
-                    page: 1,
-                  }))
-                }
-                className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.ownerId === user.id
-                    ? 'bg-[var(--accent-indigo)] text-white'
+                aria-pressed={bulkMode === 'add'}
+                onClick={() => setBulkMode('add')}
+                className={`bv-btn text-xs py-1 px-2.5 ${
+                  bulkMode === 'add'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
                     : 'bv-btn-secondary'
                 }`}
               >
-                My Items
+                Add location(s)
               </button>
-            ) : null}
+              <button
+                type="button"
+                aria-pressed={bulkMode === 'replace'}
+                onClick={() => setBulkMode('replace')}
+                className={`bv-btn text-xs py-1 px-2.5 ${
+                  bulkMode === 'replace'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                Replace location(s)
+              </button>
+            </div>
+
+            <ListingLocationsEditor
+              compact
+              locations={bulkLocations}
+              onChange={setBulkLocations}
+              savedLocations={user?.locations ?? []}
+              onLocationCreated={onUserUpdated}
+              onNotify={onNotify ?? (() => {})}
+              disabled={applyingBulk}
+              legend="Locations to apply"
+              testIdPrefix="bulk-locations"
+            />
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkLocations(false)}
+                className="bv-btn bv-btn-secondary text-xs py-1.5"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={
+                  applyingBulk ||
+                  selectedBulkIds.length === 0 ||
+                  (bulkMode === 'add' && bulkLocations.length === 0)
+                }
+                data-testid="bulk-locations-apply"
+                onClick={async () => {
+                  setApplyingBulk(true);
+                  try {
+                    const res = await api.bulkUpdateItemLocations({
+                      itemIds: selectedBulkIds,
+                      mode: bulkMode,
+                      locations: bulkLocations,
+                    });
+                    await qc.invalidateQueries({ queryKey: ['items'] });
+                    onNotify?.(
+                      'success',
+                      `Updated locations on ${res.updatedCount} listing${res.updatedCount === 1 ? '' : 's'}`
+                    );
+                    setShowBulkLocations(false);
+                  } catch (err) {
+                    onNotify?.(
+                      'error',
+                      'Bulk location update failed',
+                      err instanceof Error ? err.message : undefined
+                    );
+                  } finally {
+                    setApplyingBulk(false);
+                  }
+                }}
+                className="bv-btn bv-btn-primary text-xs py-1.5"
+              >
+                {applyingBulk
+                  ? 'Applying…'
+                  : `Apply to ${selectedBulkIds.length} listing${selectedBulkIds.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
           </div>
-        )}
+        ) : null}
+
+        {/* Collapsible Distance Slider + Origin Picker */}
+        {showDistancePanel ? (
+          <div
+            data-testid="discover-distance-panel"
+            className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-3"
+          >
+            <MaxDistanceControl
+              value={filters.maxDistanceKm ?? null}
+              onChange={(next) =>
+                setFilters((p) => ({
+                  ...p,
+                  maxDistanceKm: next,
+                  page: 1,
+                }))
+              }
+              label="Browse Within Distance"
+              testIdPrefix="discover-distance"
+              helperText="Digital and digital-delivery listings remain visible regardless of distance."
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)] text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  From:
+                </span>
+                {coordLocations.map((loc) => {
+                  const active =
+                    originCoord !== null
+                      ? originCoord.lat === loc.lat && originCoord.lng === loc.lng
+                      : defaultCoordLoc?.id === loc.id;
+                  return (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setOriginCoord({
+                          label: `${loc.label} — ${loc.displayArea}`,
+                          lat: loc.lat!,
+                          lng: loc.lng!,
+                        });
+                        setFilters((p) => ({ ...p, page: 1 }));
+                      }}
+                      className={`bv-btn text-[11px] py-1 px-2 rounded-full ${
+                        active
+                          ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                          : 'bv-btn-secondary'
+                      }`}
+                    >
+                      {loc.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  disabled={locatingGps}
+                  onClick={handleUseDiscoverGps}
+                  data-testid="discover-distance-gps"
+                  className={`bv-btn text-[11px] py-1 px-2 rounded-full ${
+                    originCoord?.label === 'Current GPS location'
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                      : 'bv-btn-secondary'
+                  }`}
+                >
+                  <LocateFixed className="w-3 h-3 text-[var(--brand-primary)]" aria-hidden="true" />
+                  <span>{locatingGps ? 'Locating…' : 'Use my GPS'}</span>
+                </button>
+                {!originCoord && !defaultCoordLoc ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Tip: use GPS or save a place with coordinates to measure distance.
+                  </span>
+                ) : null}
+              </div>
+
+              {user ? (
+                <button
+                  type="button"
+                  disabled={savingDefaultDist}
+                  data-testid="discover-distance-save-default"
+                  onClick={() => void handleSaveDefaultMatchDistance()}
+                  className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5 shrink-0"
+                >
+                  {savingDefaultDist ? 'Saving…' : 'Save as my match default'}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
 
         {/* Expanded Filter grid */}
         {showFilters ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2 border-t border-[var(--border-default)]">
+          <div
+            data-testid="discover-filters-panel"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2 border-t border-[var(--border-default)]"
+          >
+            <div className="sm:hidden">
+              <label
+                htmlFor="discover-mobile-sort"
+                className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+              >
+                Sort by
+              </label>
+              <select
+                id="discover-mobile-sort"
+                value={filters.sort ?? 'newest'}
+                onChange={(e) =>
+                  setFilters((p) => ({
+                    ...p,
+                    sort: e.target.value as ItemsFilterParams['sort'],
+                    page: 1,
+                  }))
+                }
+                className="bv-select text-xs"
+              >
+                <option value="best_match">Sort: Best Match</option>
+                <option value="newest">Sort: Newest</option>
+                <option value="closest">Sort: Closest</option>
+                <option value="highest_rated">Sort: Highest Rated</option>
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
                 Category
@@ -610,24 +1353,52 @@ export function DiscoverView({
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+              <label
+                htmlFor="discover-filter-max-distance"
+                className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+              >
                 Max Distance (km)
               </label>
-              <input
-                type="number"
-                min={1}
-                max={2000}
-                placeholder="e.g. 25"
-                value={filters.maxDistanceKm ?? ''}
-                onChange={(e) =>
-                  setFilters((p) => ({
-                    ...p,
-                    maxDistanceKm: e.target.value ? Number(e.target.value) : null,
-                    page: 1,
-                  }))
-                }
-                className="bv-input text-xs"
-              />
+              <div className="space-y-1.5">
+                <input
+                  id="discover-filter-max-distance"
+                  type="number"
+                  min={1}
+                  max={2000}
+                  placeholder="Any"
+                  value={filters.maxDistanceKm ?? ''}
+                  onChange={(e) =>
+                    setFilters((p) => ({
+                      ...p,
+                      maxDistanceKm: e.target.value ? Number(e.target.value) : null,
+                      page: 1,
+                    }))
+                  }
+                  className="bv-input text-xs"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {([null, 10, 25, 50, 100] as const).map((km) => {
+                    const active = (filters.maxDistanceKm ?? null) === km;
+                    return (
+                      <button
+                        key={km ?? 'any'}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setFilters((p) => ({ ...p, maxDistanceKm: km, page: 1 }))
+                        }
+                        className={`bv-btn text-[10px] py-0.5 px-1.5 rounded-full ${
+                          active
+                            ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                            : 'bv-btn-secondary'
+                        }`}
+                      >
+                        {km === null ? 'Any' : `${km}km`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div>
@@ -723,6 +1494,18 @@ export function DiscoverView({
               >
                 Clear search
               </button>
+              {isOtherTraderFilter ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearTrader?.();
+                    setFilters((p) => ({ ...p, page: 1 }));
+                  }}
+                  className="bv-btn bv-btn-secondary text-xs"
+                >
+                  Show all traders
+                </button>
+              ) : null}
             </div>
           </div>
         ) : isMyListings ? (
@@ -750,6 +1533,53 @@ export function DiscoverView({
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Single Item</span>
               </button>
+            </div>
+          </div>
+        ) : isOtherTraderFilter ? (
+          <div className="bv-card p-10 text-center space-y-3">
+            <p className="text-base font-bold text-[var(--text-primary)]">
+              No matching listings for {activeTraderName}
+            </p>
+            <p className="text-xs text-[var(--text-muted)]">
+              {filters.q || filters.intent || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages)
+                ? 'Try clearing other filters or return to all traders.'
+                : 'This trader has no active public listings right now.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClearTrader?.();
+                  setFilters((p) => ({ ...p, page: 1 }));
+                }}
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                Show all traders
+              </button>
+              {filters.q || filters.intent || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setFilters((p) => ({
+                      ...p,
+                      q: '',
+                      intent: '',
+                      hasImages: false,
+                      category: '',
+                      itemKind: '',
+                      condition: '',
+                      maxDistanceKm: null,
+                      deliveryMethod: '',
+                      minScore: null,
+                      page: 1,
+                    }));
+                  }}
+                  className="bv-btn bv-btn-secondary text-xs"
+                >
+                  Clear other filters
+                </button>
+              ) : null}
             </div>
           </div>
         ) : (
@@ -909,15 +1739,28 @@ export function DiscoverView({
                         <span className="inline-flex items-center gap-1 text-[var(--brand-primary)] font-medium">
                           <Globe className="w-3 h-3" /> Remote / Digital
                         </span>
-                      ) : item.displayArea ? (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="w-3 h-3" />
-                          {item.displayArea}
-                          {typeof item.distanceKm === 'number'
-                            ? ` (${item.distanceKm.toFixed(1)} km)`
-                            : ''}
-                        </span>
-                      ) : null}
+                      ) : (() => {
+                        const cardLocs =
+                          item.locations && item.locations.length > 0
+                            ? item.locations
+                            : item.displayArea
+                              ? [{ displayArea: item.displayArea, label: null }]
+                              : [];
+                        if (cardLocs.length === 0) return null;
+                        const fullTitle = cardLocs
+                          .map((l) => (l.label ? `${l.label} — ${l.displayArea}` : l.displayArea))
+                          .join(', ');
+                        return (
+                          <span className="inline-flex items-center gap-1" title={fullTitle}>
+                            <MapPin className="w-3 h-3" />
+                            {cardLocs[0].displayArea}
+                            {cardLocs.length > 1 ? ` +${cardLocs.length - 1} more` : ''}
+                            {typeof item.distanceKm === 'number'
+                              ? ` (${item.distanceKm.toFixed(1)} km)`
+                              : ''}
+                          </span>
+                        );
+                      })()}
                       <span>· {item.condition.replace('_', ' ')}</span>
                       {item.status !== 'available' ? (
                         <span className="uppercase font-bold text-[var(--accent-amber)]">
@@ -925,6 +1768,25 @@ export function DiscoverView({
                         </span>
                       ) : null}
                     </div>
+
+                    {isViewingOwnCatalog && showBulkLocations && isOwn ? (
+                      <label className="flex items-center gap-2 pt-1 text-xs font-semibold text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedBulkIds.includes(item.id)}
+                          onChange={(e) => {
+                            setSelectedBulkIds((prev) =>
+                              e.target.checked
+                                ? prev.includes(item.id)
+                                  ? prev
+                                  : [...prev, item.id]
+                                : prev.filter((id) => id !== item.id)
+                            );
+                          }}
+                        />
+                        <span>Include in bulk location update</span>
+                      </label>
+                    ) : null}
 
                     {isMyListings && isOwn && item.imageUrls.length === 0 ? (
                       <button
@@ -941,8 +1803,22 @@ export function DiscoverView({
                 </div>
 
                 <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  <button
+                    type="button"
+                    data-testid="card-trader-button"
+                    aria-label={isOwn ? 'View your listings' : `Filter listings by ${item.ownerName}`}
+                    title={isOwn ? 'View your listings' : `View ${item.ownerName}'s profile & listings`}
+                    onClick={() =>
+                      onSelectTrader?.({
+                        id: item.ownerId,
+                        name: item.ownerName,
+                        ratingAvg: item.ownerRatingAvg,
+                        tradesCompleted: item.ownerTradesCompleted,
+                      })
+                    }
+                    className="group flex items-center gap-2 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer hover:text-[var(--brand-primary)] transition-colors"
+                  >
+                    <span className="text-xs font-semibold text-[var(--text-primary)] group-hover:text-[var(--brand-primary)] group-hover:underline truncate">
                       {item.ownerName}
                     </span>
                     <TrustBadge
@@ -950,7 +1826,7 @@ export function DiscoverView({
                       ratingAvg={item.ownerRatingAvg}
                       compact
                     />
-                  </div>
+                  </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {isMyListings && isOwn ? (
                       <>
@@ -967,7 +1843,7 @@ export function DiscoverView({
                         ) : null}
                         <button
                           type="button"
-                          onClick={() => onSelectItem(item)}
+                          onClick={() => (onEditItem ? onEditItem(item) : onSelectItem(item))}
                           className="bv-btn bv-btn-secondary text-xs py-1 px-2"
                         >
                           <Pencil className="w-3 h-3" />
@@ -1002,14 +1878,24 @@ export function DiscoverView({
                             : 'Details'}
                         </button>
                         {isOwn ? (
-                          <button
-                            type="button"
-                            onClick={() => onFindMatches(item)}
-                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
-                          >
-                            <Sparkles className="w-3 h-3" />
-                            Matches
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => (onEditItem ? onEditItem(item) : onSelectItem(item))}
+                              className="bv-btn bv-btn-secondary text-xs py-1 px-2"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onFindMatches(item)}
+                              className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              Matches
+                            </button>
+                          </>
                         ) : null}
                       </>
                     )}

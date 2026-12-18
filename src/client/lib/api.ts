@@ -11,6 +11,7 @@ import type {
   ItemCondition,
   ItemIntent,
   ItemKind,
+  ItemLocationEntry,
   ItemStatus,
   LogisticsPreferences,
   MatcherExecutionMode,
@@ -44,8 +45,8 @@ export interface UserLocationDTO {
   id: string;
   userId: string;
   label: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   displayArea: string;
   isDefault: boolean;
   createdAt: string;
@@ -78,6 +79,31 @@ export interface UserProfileDTO {
   locations?: UserLocationDTO[];
 }
 
+export interface TraderFilterRef {
+  id: string;
+  name?: string;
+  ratingAvg?: number;
+  tradesCompleted?: number;
+}
+
+export interface PublicTraderProfileDTO {
+  id: string;
+  name: string;
+  image?: string | null;
+  bio: string;
+  privacy: UserPrivacy;
+  ratingAvg: number;
+  ratingsCount: number;
+  tradesCompleted: number;
+  areas: string[];
+  listingCounts: {
+    total: number;
+    offerTrade: number;
+    want: number;
+    offerGift: number;
+  };
+}
+
 export interface ItemDTO {
   id: string;
   ownerId: string;
@@ -99,6 +125,7 @@ export interface ItemDTO {
   lat: number | null;
   lng: number | null;
   displayArea: string | null;
+  locations?: ItemLocationEntry[];
   deliveryMethods: DeliveryMethod[];
   availableFrom: string | null;
   availableUntil: string | null;
@@ -127,6 +154,8 @@ export interface ItemsFilterParams {
   category?: string;
   itemKind?: ItemKind | '';
   condition?: ItemCondition | '';
+  lat?: number | null;
+  lng?: number | null;
   maxDistanceKm?: number | null;
   deliveryMethod?: DeliveryMethod | '';
   minScore?: number | null;
@@ -150,6 +179,7 @@ export interface QuickListDraftItem {
   name: string;
   description: string;
   imageUrls?: string[];
+  locations?: ItemLocationEntry[];
   estimatedValueTier: number;
   deliveryMethods: DeliveryMethod[];
   specifications: Record<string, string>;
@@ -205,6 +235,11 @@ export interface ProjectDTO {
   visibility: 'private' | 'shared';
   itemCount?: number;
   uniqueOwnerCount?: number;
+  offerCount?: number;
+  wantCount?: number;
+  giftCount?: number;
+  previewImageUrls?: string[];
+  contributedByMe?: boolean;
   items?: Array<ItemDTO & { addedByUserId?: string }>;
   createdAt: string;
   updatedAt: string;
@@ -535,13 +570,28 @@ export const api = {
   },
   createLocation(payload: {
     label: string;
-    lat: number;
-    lng: number;
+    lat?: number | null;
+    lng?: number | null;
     displayArea: string;
     isDefault?: boolean;
   }) {
     return request<{ location: UserLocationDTO }>('/api/me/locations', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateLocation(
+    id: string,
+    payload: {
+      label?: string;
+      lat?: number | null;
+      lng?: number | null;
+      displayArea?: string;
+      isDefault?: boolean;
+    }
+  ) {
+    return request<{ location: UserLocationDTO }>(`/api/me/locations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
@@ -564,6 +614,9 @@ export const api = {
       method: 'DELETE',
     });
   },
+  getTraderProfile(id: string) {
+    return request<{ trader: PublicTraderProfileDTO }>(`/api/users/${encodeURIComponent(id)}`);
+  },
 
   // Items & Uploads
   listItems(filters: ItemsFilterParams = {}) {
@@ -573,6 +626,8 @@ export const api = {
       category: filters.category,
       itemKind: filters.itemKind,
       condition: filters.condition,
+      lat: filters.lat,
+      lng: filters.lng,
       maxDistanceKm: filters.maxDistanceKm,
       deliveryMethod: filters.deliveryMethod,
       minScore: filters.minScore,
@@ -604,6 +659,16 @@ export const api = {
   deleteItem(id: string) {
     return request<{ ok: boolean }>(`/api/items/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+  bulkUpdateItemLocations(payload: {
+    itemIds: string[];
+    mode: 'replace' | 'add';
+    locations: ItemLocationEntry[];
+  }) {
+    return request<{ updatedCount: number; items: ItemDTO[] }>('/api/items/bulk-locations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
   async uploadImage(file: File): Promise<{ url: string; key: string }> {
@@ -763,6 +828,15 @@ export const api = {
   createProject(payload: { name: string; description?: string; visibility: 'private' | 'shared' }) {
     return request<{ project: ProjectDTO }>('/api/projects', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateProject(
+    id: string,
+    payload: { name?: string; description?: string; visibility?: 'private' | 'shared' }
+  ) {
+    return request<{ project: ProjectDTO }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },

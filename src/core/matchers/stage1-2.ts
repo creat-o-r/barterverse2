@@ -7,6 +7,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type ItemStatus,
   type LogisticsPreferences,
   type MatchItemSummary,
@@ -36,6 +37,7 @@ export interface CandidateItemRecord {
   lat: number | null;
   lng: number | null;
   displayArea: string | null;
+  locations?: ItemLocationEntry[];
   deliveryMethods: DeliveryMethod[];
   availableFrom: string | null;
   availableUntil: string | null;
@@ -102,6 +104,53 @@ export function haversineKm(
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return Math.round(R * c * 100) / 100;
+}
+
+function collectCoordinatePairs(item: {
+  lat: number | null;
+  lng: number | null;
+  locations?: ItemLocationEntry[];
+}): Array<{ lat: number; lng: number }> {
+  const pairs: Array<{ lat: number; lng: number }> = [];
+  if (
+    item.lat != null &&
+    item.lng != null &&
+    Number.isFinite(item.lat) &&
+    Number.isFinite(item.lng)
+  ) {
+    pairs.push({ lat: item.lat, lng: item.lng });
+  }
+  for (const loc of item.locations ?? []) {
+    if (
+      loc.lat != null &&
+      loc.lng != null &&
+      Number.isFinite(loc.lat) &&
+      Number.isFinite(loc.lng)
+    ) {
+      pairs.push({ lat: loc.lat, lng: loc.lng });
+    }
+  }
+  return pairs;
+}
+
+export function minDistanceBetweenItemsKm(
+  a: { lat: number | null; lng: number | null; locations?: ItemLocationEntry[] },
+  b: { lat: number | null; lng: number | null; locations?: ItemLocationEntry[] }
+): number | null {
+  const aPairs = collectCoordinatePairs(a);
+  const bPairs = collectCoordinatePairs(b);
+  if (aPairs.length === 0 || bPairs.length === 0) return null;
+
+  let minDist: number | null = null;
+  for (const pa of aPairs) {
+    for (const pb of bPairs) {
+      const dist = haversineKm(pa.lat, pa.lng, pb.lat, pb.lng);
+      if (dist !== null && (minDist === null || dist < minDist)) {
+        minDist = dist;
+      }
+    }
+  }
+  return minDist;
 }
 
 export function isIntentCompatible(
@@ -197,7 +246,7 @@ export function checkStage1Eligibility(
     return { eligible: false, distanceKm: null, reason: 'temporal_mismatch' };
   }
 
-  const distanceKm = haversineKm(query.lat, query.lng, candidate.lat, candidate.lng);
+  const distanceKm = minDistanceBetweenItemsKm(query, candidate);
   const remoteBypass = isRemoteCompatible(query) || isRemoteCompatible(candidate);
 
   if (remoteBypass) {
@@ -271,6 +320,7 @@ export function toMatchItemSummary(
     specifications: item.specifications,
     estimatedValueTier: item.estimatedValueTier,
     displayArea: item.displayArea,
+    ...(item.locations && item.locations.length > 0 ? { locations: item.locations } : {}),
     deliveryMethods: item.deliveryMethods,
     distanceKm,
   };
@@ -317,6 +367,7 @@ function rowToCandidateRecord(row: Record<string, unknown>): CandidateItemRecord
     lat: row.lat == null ? null : Number(row.lat),
     lng: row.lng == null ? null : Number(row.lng),
     displayArea: row.display_area == null ? null : String(row.display_area),
+    locations: parseJsonSafe<ItemLocationEntry[]>(row.locations, []),
     deliveryMethods: parseJsonSafe<DeliveryMethod[]>(row.delivery_methods, ['public_meetup']),
     availableFrom: row.available_from ? new Date(String(row.available_from)).toISOString() : null,
     availableUntil: row.available_until ? new Date(String(row.available_until)).toISOString() : null,
@@ -482,7 +533,9 @@ export async function stage1And2Recall(
       ftsRank: Math.max(0, Math.min(1, Number(row.fts_rank ?? 0))),
       trgmSim: Math.max(0, Math.min(1, Number(row.trgm_sim ?? 0))),
       rrfScore: Number(row.rrf_score ?? 0),
-      distanceKm: row.dist_km == null ? check.distanceKm : Math.round(Number(row.dist_km) * 100) / 100,
+      distanceKm:
+        check.distanceKm ??
+        (row.dist_km == null ? null : Math.round(Number(row.dist_km) * 100) / 100),
     });
     if (candidates.length >= limit) break;
   }

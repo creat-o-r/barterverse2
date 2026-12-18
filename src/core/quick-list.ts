@@ -10,6 +10,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
 } from './domain/types';
 
 export interface QuickListReturnWant {
@@ -38,6 +39,7 @@ export interface QuickListDraft {
   name: string;
   description: string;
   imageUrls?: string[];
+  locations?: ItemLocationEntry[];
   estimatedValueTier: number;
   deliveryMethods: DeliveryMethod[];
   specifications: Record<string, string>;
@@ -653,6 +655,30 @@ export function normalizeQuickListDraft(
       ? [...fallbackDraft.imageUrls]
       : undefined;
 
+  const locations: ItemLocationEntry[] | undefined = Array.isArray(raw.locations)
+    ? raw.locations
+        .filter((loc): loc is Record<string, unknown> => Boolean(loc && typeof loc === 'object'))
+        .map((loc) => {
+          const displayArea = typeof loc.displayArea === 'string' ? loc.displayArea.trim().slice(0, 120) : '';
+          if (!displayArea) return null;
+          const locationId = typeof loc.locationId === 'string' && loc.locationId.trim() ? loc.locationId.trim() : null;
+          const label = typeof loc.label === 'string' && loc.label.trim() ? loc.label.trim().slice(0, 80) : null;
+          const lat = typeof loc.lat === 'number' && Number.isFinite(loc.lat) ? loc.lat : null;
+          const lng = typeof loc.lng === 'number' && Number.isFinite(loc.lng) ? loc.lng : null;
+          return {
+            locationId,
+            label,
+            displayArea,
+            lat: lat !== null && lng !== null ? lat : null,
+            lng: lat !== null && lng !== null ? lng : null,
+          };
+        })
+        .filter((loc): loc is NonNullable<typeof loc> => loc !== null)
+        .slice(0, 5)
+    : fallbackDraft?.locations
+      ? fallbackDraft.locations.map((loc) => ({ ...loc }))
+      : undefined;
+
   return {
     clientId:
       typeof raw.clientId === 'string' && raw.clientId.trim()
@@ -667,6 +693,7 @@ export function normalizeQuickListDraft(
     name,
     description,
     ...(imageUrls !== undefined ? { imageUrls } : {}),
+    ...(locations !== undefined ? { locations } : {}),
     estimatedValueTier,
     deliveryMethods,
     specifications,
@@ -1535,6 +1562,7 @@ export function parseOrRefineQuickListHeuristic(
   let working = normalizedCurrent.map((d) => ({
     ...d,
     ...(d.imageUrls ? { imageUrls: [...d.imageUrls] } : {}),
+    ...(d.locations ? { locations: d.locations.map((l) => ({ ...l })) } : {}),
     deliveryMethods: [...d.deliveryMethods],
     specifications: { ...d.specifications },
     desiredCategories: [...d.desiredCategories],

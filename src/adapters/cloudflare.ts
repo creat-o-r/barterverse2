@@ -97,12 +97,32 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       SELECT
         to_regclass('public.items') AS items_reg,
         to_regclass('public.collab_entries') AS collab_reg,
-        to_regclass('public.network_peers') AS peers_reg
+        to_regclass('public.network_peers') AS peers_reg,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'items' AND column_name = 'locations'
+        ) AS has_item_locations,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'user_locations' AND column_name = 'lat' AND is_nullable = 'YES'
+        ) AS loc_lat_nullable
     `);
     const row = check.rows?.[0] as
-      | { items_reg?: string | null; collab_reg?: string | null; peers_reg?: string | null }
+      | {
+          items_reg?: string | null;
+          collab_reg?: string | null;
+          peers_reg?: string | null;
+          has_item_locations?: boolean;
+          loc_lat_nullable?: boolean;
+        }
       | undefined;
-    if (!row?.items_reg || !row?.collab_reg || !row?.peers_reg) {
+    if (
+      !row?.items_reg ||
+      !row?.collab_reg ||
+      !row?.peers_reg ||
+      !row?.has_item_locations ||
+      !row?.loc_lat_nullable
+    ) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
       });

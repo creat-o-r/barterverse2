@@ -23,7 +23,7 @@ import {
 import { ProfileModal } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
 import { TradesView } from './features/TradesView';
-import { api, type ItemDTO } from './lib/api';
+import { api, type ItemDTO, type TraderFilterRef } from './lib/api';
 import { clearAiLastError } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
@@ -34,7 +34,17 @@ import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 
 export function App() {
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState<AppTab>('discover');
+  const [initialProjectId, setInitialProjectId] = useState<string | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('project')?.trim();
+    return id || null;
+  });
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('project')?.trim() && !params.get('trader')?.trim()) {
+      return 'projects';
+    }
+    return 'discover';
+  });
   const [listMode, setListMode] = useState<ListMode>('quick');
   const quickPromptSeqRef = useRef(0);
   const [quickPromptReq, setQuickPromptReq] = useState<QuickListPromptRequest | null>(null);
@@ -49,6 +59,11 @@ export function App() {
   const [connectAiOpen, setConnectAiOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
+  const [selectedItemEditMode, setSelectedItemEditMode] = useState(false);
+  const [selectedTrader, setSelectedTrader] = useState<TraderFilterRef | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('trader')?.trim();
+    return id ? { id } : null;
+  });
   const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
   const [collabOpen, setCollabOpen] = useState(false);
@@ -147,9 +162,60 @@ export function App() {
     clearAiLastError();
   }
 
+  function syncTraderUrl(traderId: string | null) {
+    const url = new URL(window.location.href);
+    if (traderId) {
+      url.searchParams.set('trader', traderId);
+      url.searchParams.delete('project');
+      if (url.pathname.startsWith('/items/')) {
+        url.pathname = '/';
+      }
+    } else {
+      url.searchParams.delete('trader');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  function syncProjectUrl(projectId: string | null) {
+    setInitialProjectId(projectId);
+    const url = new URL(window.location.href);
+    if (projectId) {
+      url.searchParams.set('project', projectId);
+      if (url.pathname.startsWith('/items/')) {
+        url.pathname = '/';
+      }
+    } else {
+      url.searchParams.delete('project');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  function handleSelectTab(tab: AppTab) {
+    setActiveTab(tab);
+    if (tab !== 'projects' && new URLSearchParams(window.location.search).has('project')) {
+      syncProjectUrl(null);
+    }
+  }
+
+  function handleSelectTrader(trader: TraderFilterRef) {
+    setSelectedTrader(trader);
+    setSelectedItem(null);
+    setSelectedItemEditMode(false);
+    setActiveTab('discover');
+    syncTraderUrl(trader.id);
+  }
+
+  function handleClearTrader() {
+    setSelectedTrader(null);
+    syncTraderUrl(null);
+  }
+
   async function handleSignOut() {
     try {
       await api.signOut();
+      if (selectedTrader && user && selectedTrader.id === user.id) {
+        handleClearTrader();
+      }
       setActiveTab('discover');
       qc.setQueryData(['me'], null);
       qc.removeQueries({ queryKey: ['trades'] });
@@ -225,7 +291,7 @@ export function App() {
       <NavShell
         activeTab={activeTab}
         listMode={listMode}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         user={user}
         byoConnection={byoConnection}
         platformAiProvider={healthQuery.data?.aiProvider ?? null}
@@ -250,7 +316,17 @@ export function App() {
           <DiscoverView
             user={user}
             experimentsMode={experimentsMode}
-            onSelectItem={setSelectedItem}
+            selectedTrader={selectedTrader}
+            onSelectTrader={handleSelectTrader}
+            onClearTrader={handleClearTrader}
+            onSelectItem={(item) => {
+              setSelectedItemEditMode(false);
+              setSelectedItem(item);
+            }}
+            onEditItem={(item) => {
+              setSelectedItemEditMode(true);
+              setSelectedItem(item);
+            }}
             onFindMatches={(item) => {
               setMatchesItemId(item.id);
               setActiveTab('matches');
@@ -262,6 +338,8 @@ export function App() {
               setListMode('quick');
               setActiveTab('list');
             }}
+            onUserUpdated={refreshUserAndData}
+            onNotify={notify}
           />
         ) : null}
 
@@ -279,6 +357,7 @@ export function App() {
             initialRefineItem={quickListRefineItem}
             onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
             onRequireAuth={() => setAuthOpen(true)}
+            onUserUpdated={refreshUserAndData}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
               void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
@@ -295,6 +374,7 @@ export function App() {
             initialItemId={matchesItemId}
             byoConnection={byoConnection}
             qaMode={qaMode}
+            onSelectTrader={handleSelectTrader}
             onSuggestTestCase={(draft) => {
               setPrefillTestCase(draft);
               setCollabTab('test');
@@ -302,6 +382,7 @@ export function App() {
             }}
             onOpenConnectAi={() => setConnectAiOpen(true)}
             onRequireAuth={() => setAuthOpen(true)}
+            onUserUpdated={refreshUserAndData}
             onOpenCreateItem={() => openList('single')}
             onOpenQuickList={() => openList('quick')}
             onTradeCreated={() => {
@@ -315,6 +396,19 @@ export function App() {
         {activeTab === 'projects' ? (
           <ProjectsView
             user={user}
+            initialProjectId={initialProjectId}
+            onSelectProject={syncProjectUrl}
+            onSelectTrader={handleSelectTrader}
+            onSelectItem={(item) => {
+              setSelectedItemEditMode(false);
+              setSelectedItem(item);
+            }}
+            onFindMatches={(item) => {
+              setMatchesItemId(item.id);
+              setActiveTab('matches');
+            }}
+            onOpenCreateItem={() => openList('single')}
+            onOpenQuickList={() => openList('quick')}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -323,6 +417,7 @@ export function App() {
         {activeTab === 'trades' ? (
           <TradesView
             user={user}
+            onSelectTrader={handleSelectTrader}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -356,9 +451,20 @@ export function App() {
 
       <ItemDetailModal
         item={selectedItem}
-        onClose={() => setSelectedItem(null)}
+        initialEdit={selectedItemEditMode}
+        onClose={() => {
+          setSelectedItem(null);
+          setSelectedItemEditMode(false);
+        }}
         user={user}
         experimentsMode={experimentsMode}
+        onUserUpdated={refreshUserAndData}
+        onFilterByTrader={handleSelectTrader}
+        onOwnerBlocked={(ownerId) => {
+          if (selectedTrader?.id === ownerId) {
+            handleClearTrader();
+          }
+        }}
         onFindMatches={(item) => {
           setMatchesItemId(item.id);
           setActiveTab('matches');
@@ -377,9 +483,13 @@ export function App() {
           void qc.invalidateQueries({ queryKey: ['items'] });
           void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
           void qc.invalidateQueries({ queryKey: ['trades'] });
+          void qc.invalidateQueries({ queryKey: ['projects'] });
+          void qc.invalidateQueries({ queryKey: ['project'] });
         }}
         onItemDeleted={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
+          void qc.invalidateQueries({ queryKey: ['projects'] });
+          void qc.invalidateQueries({ queryKey: ['project'] });
         }}
         onNotify={notify}
       />

@@ -72,12 +72,14 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "id" text PRIMARY KEY NOT NULL,
     "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
     "label" text NOT NULL,
-    "lat" double precision NOT NULL,
-    "lng" double precision NOT NULL,
+    "lat" double precision,
+    "lng" double precision,
     "display_area" text NOT NULL,
     "is_default" boolean NOT NULL DEFAULT false,
     "created_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "user_locations" ALTER COLUMN "lat" DROP NOT NULL;`,
+  `ALTER TABLE "user_locations" ALTER COLUMN "lng" DROP NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS "user_locations_user_idx" ON "user_locations" ("user_id");`,
 
   `CREATE TABLE IF NOT EXISTS "items" (
@@ -98,6 +100,7 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "lat" double precision,
     "lng" double precision,
     "display_area" text,
+    "locations" jsonb NOT NULL DEFAULT '[]'::jsonb,
     "delivery_methods" jsonb NOT NULL DEFAULT '["public_meetup"]'::jsonb,
     "available_from" timestamptz,
     "available_until" timestamptz,
@@ -114,6 +117,7 @@ const BOOTSTRAP_STATEMENTS: string[] = [
     "created_at" timestamptz NOT NULL DEFAULT now(),
     "updated_at" timestamptz NOT NULL DEFAULT now()
   );`,
+  `ALTER TABLE "items" ADD COLUMN IF NOT EXISTS "locations" jsonb NOT NULL DEFAULT '[]'::jsonb;`,
   `CREATE INDEX IF NOT EXISTS "items_owner_status_idx" ON "items" ("owner_id", "status");`,
   `CREATE INDEX IF NOT EXISTS "items_intent_status_idx" ON "items" ("intent", "status");`,
   `CREATE INDEX IF NOT EXISTS "items_linked_offer_idx" ON "items" ("linked_offer_id");`,

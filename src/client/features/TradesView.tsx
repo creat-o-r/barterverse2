@@ -16,10 +16,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ChatMessageDTO, RealtimeEvent } from '../../core/domain/types';
-import { api, type TradeOfferDTO, type UserProfileDTO } from '../lib/api';
+import { api, type TradeOfferDTO, type TraderFilterRef, type UserProfileDTO } from '../lib/api';
 
 interface TradesViewProps {
   user: UserProfileDTO | null;
+  onSelectTrader?: (trader: TraderFilterRef) => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -99,7 +100,7 @@ function getTradeBadge(
   };
 }
 
-export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
+export function TradesView({ user, onSelectTrader, onRequireAuth, onNotify }: TradesViewProps) {
   const qc = useQueryClient();
   const [selectedTradeId, setSelectedTradeId] = useState<string>('');
   const [filterChoice, setFilterChoice] = useState<TradeFilter | null>(null);
@@ -774,10 +775,25 @@ export function TradesView({ user, onRequireAuth, onNotify }: TradesViewProps) {
                           aria-hidden="true"
                         />
                       )}
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {p.userName || p.userId}
-                        {isMe ? ' (You)' : ''}
-                      </span>
+                      {onSelectTrader && !isMe ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectTrader({
+                              id: p.userId,
+                              name: p.userName,
+                            })
+                          }
+                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          {p.userName || p.userId}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {p.userName || p.userId}
+                          {isMe ? ' (You)' : ''}
+                        </span>
+                      )}
                       <span className="text-[var(--text-muted)]">· {state}</span>
                     </span>
                   );
