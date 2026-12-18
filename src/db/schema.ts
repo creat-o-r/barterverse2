@@ -21,6 +21,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type ItemStatus,
   type ListingScope,
   type LogisticsPreferences,
@@ -121,8 +122,8 @@ export const userLocations = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     label: text('label').notNull(),
-    lat: doublePrecision('lat').notNull(),
-    lng: doublePrecision('lng').notNull(),
+    lat: doublePrecision('lat'),
+    lng: doublePrecision('lng'),
     displayArea: text('display_area').notNull(),
     isDefault: boolean('is_default').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -154,6 +155,7 @@ export const items = pgTable(
     lat: doublePrecision('lat'),
     lng: doublePrecision('lng'),
     displayArea: text('display_area'),
+    locations: jsonb('locations').$type<ItemLocationEntry[]>().notNull().default([]),
     deliveryMethods: jsonb('delivery_methods')
       .$type<DeliveryMethod[]>()
       .notNull()

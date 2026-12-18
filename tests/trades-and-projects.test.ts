@@ -231,4 +231,98 @@ describe('Linked Return-Wants, Collaborative Projects, & Atomic N-Party Trades',
     });
     expect(rateRes.ok).toBe(true);
   });
+
+  it('serves project summary stats, enforces PATCH visibility protection on multi-owner pools, and supports project lifecycle via HTTP', async () => {
+    const signInRes = await env.app.fetch(
+      new Request('http://localhost/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@barter.local', password: 'barter1234' }),
+      })
+    );
+    expect(signInRes.status).toBe(200);
+    const cookie = (signInRes.headers.get('set-cookie') ?? '').split(';')[0];
+
+    const listRes = await env.app.fetch(
+      new Request('http://localhost/api/projects', { headers: { cookie } })
+    );
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      projects: Array<{
+        id: string;
+        offerCount?: number;
+        wantCount?: number;
+        giftCount?: number;
+        previewImageUrls?: string[];
+        contributedByMe?: boolean;
+      }>;
+    };
+    const studio = listJson.projects.find((p) => p.id === 'proj_studio_build');
+    expect(studio).toBeDefined();
+    expect(typeof studio?.offerCount).toBe('number');
+    expect(typeof studio?.wantCount).toBe('number');
+    expect(typeof studio?.giftCount).toBe('number');
+    expect(Array.isArray(studio?.previewImageUrls)).toBe(true);
+    expect(studio?.contributedByMe).toBe(true);
+
+    // Multi-owner shared project cannot be switched to private (409)
+    const blockPrivateRes = await env.app.fetch(
+      new Request('http://localhost/api/projects/proj_studio_build', {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ visibility: 'private' }),
+      })
+    );
+    expect(blockPrivateRes.status).toBe(409);
+
+    // Name/description edits on multi-owner shared project still succeed (200)
+    const okPatchRes = await env.app.fetch(
+      new Request('http://localhost/api/projects/proj_studio_build', {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          description: 'Updated shared swap board description.',
+        }),
+      })
+    );
+    expect(okPatchRes.status).toBe(200);
+
+    // Create -> Edit -> Delete single-owner project lifecycle
+    const createRes = await env.app.fetch(
+      new Request('http://localhost/api/projects', {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HTTP Lifecycle Pool',
+          description: 'Initial notes',
+          visibility: 'shared',
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const created = ((await createRes.json()) as { project: { id: string } }).project;
+
+    const editRes = await env.app.fetch(
+      new Request(`http://localhost/api/projects/${created.id}`, {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HTTP Lifecycle Pool Renamed',
+          visibility: 'private',
+        }),
+      })
+    );
+    expect(editRes.status).toBe(200);
+    const edited = ((await editRes.json()) as { project: { name: string; visibility: string } }).project;
+    expect(edited.name).toBe('HTTP Lifecycle Pool Renamed');
+    expect(edited.visibility).toBe('private');
+
+    const delRes = await env.app.fetch(
+      new Request(`http://localhost/api/projects/${created.id}`, {
+        method: 'DELETE',
+        headers: { cookie },
+      })
+    );
+    expect(delRes.status).toBe(200);
+  });
 });

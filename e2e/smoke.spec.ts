@@ -716,7 +716,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: /Publish \d+ Item/i }).click();
     await expect(page.getByTestId('discover-my-listings-tab')).toBeVisible();
 
-    // Dedicated My Listings hub + inline Edit Details
+    // Dedicated My Listings hub + inline Edit Details (both direct Edit button and Details -> Edit Details)
     await page.getByTestId('discover-my-listings-tab').click();
     await expect(page.getByTestId('my-listings-summary')).toBeVisible();
     await expect(page.getByTestId('my-listings-summary').getByText(/My Offers \(/i)).toBeVisible();
@@ -724,13 +724,14 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await page.locator('article').first().getByRole('button', { name: 'Edit' }).click();
     const detailDialog = page.getByRole('dialog');
-    await detailDialog.getByTestId('item-detail-edit-button').click();
+    await expect(detailDialog.getByTestId('item-detail-edit-form')).toBeVisible();
 
     const updatedTitle = `Experiments Edited Listing ${Date.now()}`;
     await detailDialog.locator('#detail-edit-name').fill(updatedTitle);
     await detailDialog.getByTestId('item-detail-save-edit').click();
 
     await expect(detailDialog.getByRole('heading', { name: updatedTitle })).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-edit-button')).toBeVisible();
     await detailDialog.getByRole('button', { name: /Close/i }).first().click();
     await expect(
       page.locator('main').getByRole('heading', { name: updatedTitle }).first()
@@ -792,6 +793,73 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await expect(page.locator('#item-name')).toHaveValue(/Trek Gravel Bike/i);
     await expect(page.locator('#item-category')).toHaveValue('Cycling & Outdoors');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('edits existing listings, adds multiple locations and saved places, and bulk-updates locations in Regular UI', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // Create a fresh listing via Single Item form
+    const originalTitle = `E2E Editable Gear ${Date.now()}`;
+    await openSingleItemForm(page);
+    await page.locator('#item-name').fill(originalTitle);
+    await page.locator('#item-desc').fill('Initial description before edit.');
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
+
+    const card = page.locator('article', { hasText: originalTitle }).first();
+    await expect(card).toBeVisible();
+
+    // Open Edit directly from the card in Regular UI
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByTestId('item-detail-edit-form')).toBeVisible();
+
+    const editedTitle = `E2E Edited Gear ${Date.now()}`;
+    await dialog.locator('#detail-edit-name').fill(editedTitle);
+    await dialog.locator('#detail-edit-desc').fill('Updated description with two meetup spots.');
+
+    // Add a custom meetup location
+    await dialog.getByTestId('item-detail-locations-custom-input').fill('Ferry Building, SF');
+    await dialog.getByTestId('item-detail-locations-add-custom').click();
+    await expect(dialog.getByTestId('item-detail-locations-list')).toContainText('Ferry Building, SF');
+
+    // Save a new reusable place inline and attach it
+    await dialog.getByTestId('item-detail-locations-toggle-new-place').click();
+    await dialog.getByTestId('item-detail-locations-new-label').fill('Potrero Studio');
+    await dialog.getByTestId('item-detail-locations-new-area').fill('Potrero Hill, SF');
+    await dialog.getByTestId('item-detail-locations-save-new-place').click();
+    await expect(dialog.getByTestId('item-detail-locations-list')).toContainText('Potrero Hill, SF');
+
+    await dialog.getByTestId('item-detail-save-edit').click();
+    await expect(dialog.getByRole('heading', { name: editedTitle })).toBeVisible();
+    await expect(dialog.getByTestId('item-detail-locations-display')).toContainText('Ferry Building, SF');
+    await expect(dialog.getByTestId('item-detail-locations-display')).toContainText('Potrero Hill, SF');
+    await dialog.getByRole('button', { name: /Close/i }).first().click();
+
+    // Persist across reload and check multi-location card summary
+    await page.reload();
+    const editedCard = page.locator('article', { hasText: editedTitle }).first();
+    await expect(editedCard).toBeVisible();
+    await expect(editedCard).toContainText(/\+\d+ more/);
+
+    // Filter to My Items and bulk-add a location
+    await page.getByTestId('discover-my-items-pill').click();
+    await page.getByTestId('bulk-locations-toggle').click();
+    await expect(page.getByTestId('bulk-locations-panel')).toBeVisible();
+    await page.getByTestId('bulk-locations-custom-input').fill('Castro Station, SF');
+    await page.getByTestId('bulk-locations-add-custom').click();
+    await page.getByTestId('bulk-locations-apply').click();
+
+    await expect(page.getByTestId('bulk-locations-panel')).toBeHidden();
+    await editedCard.getByRole('button', { name: 'Details' }).click();
+    await expect(page.getByRole('dialog').getByTestId('item-detail-locations-display')).toContainText(
+      'Castro Station, SF'
+    );
     expect(pageErrors).toEqual([]);
   });
 
@@ -867,6 +935,292 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(profileDialog.getByTestId('profile-locations-section')).toBeVisible();
     await profileDialog.getByRole('button', { name: /Close Trader Profile/i }).click();
 
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('dynamically filters listings by trader only when a trader profile is clicked', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.goto('/');
+    await expect(page.locator('main article').first()).toBeVisible();
+
+    // Trader filter UI is hidden initially
+    await expect(page.getByTestId('active-trader-banner')).toHaveCount(0);
+    await expect(page.getByTestId('active-trader-filter-chip')).toHaveCount(0);
+
+    // Click trader name on a Discover card (Diego Morales)
+    await page.getByRole('searchbox').fill('Velvet Sofa');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const diegoCard = page.locator('main article', { hasText: 'Diego Morales' }).first();
+    await expect(diegoCard).toBeVisible();
+    await diegoCard.getByTestId('card-trader-button').click();
+
+    const banner = page.getByTestId('active-trader-banner');
+    const chip = page.getByTestId('active-trader-filter-chip');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Diego Morales');
+    await expect(banner).toContainText(/Product designer trading furniture/i);
+    await expect(chip).toBeVisible();
+    await expect(chip).toContainText('Trader: Diego Morales');
+    await expect(page).toHaveURL(/trader=user_diego/);
+
+    // Every visible card belongs to Diego Morales
+    const traderButtons = page.getByTestId('card-trader-button');
+    const diegoCount = await traderButtons.count();
+    expect(diegoCount).toBeGreaterThan(0);
+    for (let i = 0; i < diegoCount; i++) {
+      await expect(traderButtons.nth(i)).toContainText('Diego Morales');
+    }
+
+    // Filter persists across reload via ?trader= URL param
+    await page.reload();
+    await expect(page.getByTestId('active-trader-banner')).toContainText('Diego Morales');
+    await expect(page.getByTestId('active-trader-filter-chip')).toContainText(
+      'Trader: Diego Morales'
+    );
+
+    // Clear trader filter via banner button
+    await page.getByTestId('clear-trader-filter').click();
+    await expect(page.getByTestId('active-trader-banner')).toHaveCount(0);
+    await expect(page.getByTestId('active-trader-filter-chip')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/trader=/);
+    await expect(page.locator('main article', { hasText: 'Alice Chen' }).first()).toBeVisible();
+
+    // Filter from inside Item Detail modal -> View trader listings
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
+    await expect(benCard).toBeVisible();
+    await benCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.getByRole('dialog');
+    await expect(detailDialog.getByTestId('item-detail-filter-trader')).toBeVisible();
+    await detailDialog.getByTestId('item-detail-filter-trader').click();
+
+    await expect(detailDialog).toBeHidden();
+    await expect(page.getByTestId('active-trader-banner')).toContainText('Ben Alvarez');
+    await expect(page).toHaveURL(/trader=user_ben/);
+
+    const benTraderButtons = page.getByTestId('card-trader-button');
+    await expect(benTraderButtons.first()).toContainText('Ben Alvarez');
+    const benCount = await benTraderButtons.count();
+    expect(benCount).toBeGreaterThan(0);
+    for (let i = 0; i < benCount; i++) {
+      await expect(benTraderButtons.nth(i)).toContainText('Ben Alvarez');
+    }
+
+    // Clear via removable filter chip
+    await page.getByTestId('active-trader-filter-chip').click();
+    await expect(page.getByTestId('active-trader-banner')).toHaveCount(0);
+    await expect(page.getByTestId('active-trader-filter-chip')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('manages projects end-to-end: directory filtering, create, add listings without duplicates, item details, edit, and delete', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    await page.getByTestId('account-menu-button').click();
+    await page.getByTestId('account-menu-popover').getByRole('button', { name: /My Projects/i }).click();
+
+    await expect(
+      page.getByRole('heading', { name: /Projects & Community Pools/i })
+    ).toBeVisible();
+    await expect(page.getByText('Bay Area Studio Build Collective').first()).toBeVisible();
+
+    // Create a new private project via the modal
+    const projectName = `E2E Swap Bundle ${Date.now()}`;
+    await page.getByTestId('new-project-button').click();
+    const formDialog = page.getByRole('dialog');
+    await expect(formDialog.getByTestId('project-form-modal')).toBeVisible();
+    await formDialog.getByLabel(/Project name/i).fill(projectName);
+    await formDialog.getByLabel(/Goal or description/i).fill('Curated gear bundle for weekend trade.');
+    await formDialog.getByRole('radio', { name: /Private/i }).check();
+    await formDialog.getByTestId('project-form-submit').click();
+
+    await expect(formDialog).toBeHidden();
+    await expect(page.getByRole('heading', { name: projectName })).toBeVisible();
+    await expect(page.getByTestId('project-active-description')).toHaveText(
+      'Curated gear bundle for weekend trade.'
+    );
+
+    // Add a listing via the multi-select picker and confirm it is excluded on reopen
+    await page.getByTestId('project-add-listings-button').click();
+    const addDialog = page.getByRole('dialog');
+    await expect(addDialog.getByTestId('project-add-items-modal')).toBeVisible();
+    const firstCheckbox = addDialog.locator('input[type="checkbox"]').first();
+    const addedItemName = await addDialog.locator('label p.font-bold').first().innerText();
+    await firstCheckbox.check();
+    await addDialog.getByTestId('project-add-items-submit').click();
+
+    await expect(addDialog).toBeHidden();
+    const itemCard = page.getByTestId('project-item-card').filter({ hasText: addedItemName }).first();
+    await expect(itemCard).toBeVisible();
+
+    await page.getByTestId('project-add-listings-button').click();
+    const reopenDialog = page.getByRole('dialog');
+    await expect(reopenDialog.getByText(addedItemName, { exact: true })).toHaveCount(0);
+    await reopenDialog.getByRole('button', { name: /Close/i }).first().click();
+
+    // Open item details from project card
+    await itemCard.getByRole('button', { name: /View details for/i }).click();
+    const detailDialog = page.getByRole('dialog');
+    await expect(detailDialog.getByRole('heading', { name: addedItemName })).toBeVisible();
+    await detailDialog.getByRole('button', { name: /Close/i }).first().click();
+
+    // Edit project name and description
+    const renamedProject = `${projectName} Updated`;
+    await page.getByTestId('project-edit-button').click();
+    const editDialog = page.getByRole('dialog');
+    await editDialog.getByLabel(/Project name/i).fill(renamedProject);
+    await editDialog.getByLabel(/Goal or description/i).fill('Updated swap goals.');
+    await editDialog.getByTestId('project-form-submit').click();
+
+    await expect(editDialog).toBeHidden();
+    await expect(page.getByRole('heading', { name: renamedProject })).toBeVisible();
+    await expect(page.getByTestId('project-active-description')).toHaveText('Updated swap goals.');
+
+    // Zero currency symbols on Projects page
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+
+    // Delete project via confirmation modal
+    await page.getByTestId('project-delete-button').click();
+    const deleteDialog = page.getByRole('dialog');
+    await expect(deleteDialog.getByTestId('project-delete-modal')).toBeVisible();
+    await deleteDialog.getByTestId('project-delete-confirm').click();
+
+    await expect(deleteDialog).toBeHidden();
+    await expect(page.getByRole('heading', { name: renamedProject })).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('makes Max Distance easy to adjust in Discover, Matches, and Profile with zero mobile overflow', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+
+    // 1. Discover: 1-click Distance trigger, preset chips, slider, and Save as default
+    const discoverTrigger = page.getByTestId('discover-distance-trigger');
+    await expect(discoverTrigger).toContainText('Distance: Any');
+    await discoverTrigger.click();
+
+    const discoverPanel = page.getByTestId('discover-distance-panel');
+    await expect(discoverPanel).toBeVisible();
+    await page.getByTestId('discover-distance-preset-50').click();
+    await expect(discoverTrigger).toContainText('Within 50 km');
+    await expect(page.getByTestId('discover-distance-badge')).toContainText('Within 50 km');
+
+    // Adjust slider to 100 km (stop index 5) and save as default
+    await page.getByTestId('discover-distance-slider').fill('5');
+    await expect(discoverTrigger).toContainText('Within 100 km');
+
+    await page.getByTestId('discover-distance-save-default').click();
+
+    // 2. Matches: opens with persisted 100 km radius and updates live on preset click
+    await page.getByRole('button', { name: /Matches & Cycles/i }).first().click();
+    const matchesTrigger = page.getByTestId('matches-distance-trigger');
+    await expect(matchesTrigger).toContainText('Radius: 100 km');
+
+    await matchesTrigger.click();
+    await expect(page.getByTestId('matches-distance-panel')).toBeVisible();
+
+    await page.getByTestId('matches-distance-preset-any').click();
+    await expect(matchesTrigger).toContainText('Radius: Any');
+
+    // Persists across reload
+    await page.reload();
+    await page.getByRole('button', { name: /Matches & Cycles/i }).first().click();
+    await expect(page.getByTestId('matches-distance-trigger')).toContainText('Radius: Any');
+
+    // Restore 25 km via Matches preset for clean state
+    await page.getByTestId('matches-distance-trigger').click();
+    await page.getByTestId('matches-distance-preset-25').click();
+    await expect(page.getByTestId('matches-distance-trigger')).toContainText('Radius: 25 km');
+
+    // 3. Mobile 375px layout check with Distance trigger (revealed via Filters on mobile)
+    await page.getByRole('button', { name: 'Discover' }).first().click();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.getByTestId('discover-distance-trigger')).toBeHidden();
+    await page.getByTestId('discover-filters-toggle').click();
+    await page.getByTestId('discover-distance-trigger').click();
+    await expect(page.getByTestId('discover-distance-panel')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(overflow).toBeLessThanOrEqual(375);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('collapses secondary filters on mobile while keeping search and active chips visible', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/');
+    await expect(page.locator('main article').first()).toBeVisible();
+
+    const initialOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(initialOverflow).toBeLessThanOrEqual(375);
+
+    // Secondary filters, distance trigger, and active chips start collapsed/hidden on mobile
+    await expect(page.getByTestId('discover-quick-pills')).toBeHidden();
+    await expect(page.getByTestId('discover-distance-trigger')).toBeHidden();
+    await expect(page.getByTestId('discover-filters-panel')).toHaveCount(0);
+    await expect(page.getByTestId('mobile-active-filters')).toHaveCount(0);
+
+    // Expand Filters panel
+    const filtersToggle = page.getByTestId('discover-filters-toggle');
+    await filtersToggle.click();
+    await expect(page.getByTestId('discover-quick-pills')).toBeVisible();
+    await expect(page.getByTestId('discover-distance-trigger')).toBeVisible();
+    await expect(page.getByTestId('discover-filters-panel')).toBeVisible();
+
+    await page.getByTestId('discover-quick-pills').getByRole('button', { name: 'Wants' }).click();
+    await page.locator('#discover-mobile-sort').selectOption('highest_rated');
+
+    // Collapse Filters panel -> active count & chips appear
+    await filtersToggle.click();
+    await expect(page.getByTestId('discover-quick-pills')).toBeHidden();
+    await expect(page.getByTestId('discover-distance-trigger')).toBeHidden();
+    await expect(filtersToggle).toContainText('Filters (2)');
+
+    const mobileChips = page.getByTestId('mobile-active-filters');
+    await expect(mobileChips).toBeVisible();
+    await expect(mobileChips.getByRole('button', { name: /Remove Wants filter/i })).toBeVisible();
+    await expect(mobileChips.getByRole('button', { name: /Reset sort Highest Rated/i })).toBeVisible();
+
+    // Remove Wants chip directly from mobile active strip
+    await mobileChips.getByRole('button', { name: /Remove Wants filter/i }).click();
+    await expect(filtersToggle).toContainText('Filters (1)');
+    await expect(mobileChips.getByRole('button', { name: /Remove Wants filter/i })).toHaveCount(0);
+
+    // Click a trader on a card -> compact banner and removable mobile trader chip appear
+    const firstTraderBtn = page.getByTestId('card-trader-button').first();
+    await expect(firstTraderBtn).toBeVisible();
+    const traderName = (await firstTraderBtn.locator('span').first().innerText()).trim();
+    await firstTraderBtn.click();
+
+    await expect(page.getByTestId('active-trader-banner')).toContainText(traderName);
+    await expect(page.getByTestId('mobile-active-trader-chip')).toContainText(`Trader: ${traderName}`);
+
+    const activeOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(activeOverflow).toBeLessThanOrEqual(375);
+
+    await page.getByTestId('mobile-active-trader-chip').click();
+    await expect(page.getByTestId('active-trader-banner')).toHaveCount(0);
+    await expect(page.getByTestId('mobile-active-trader-chip')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 

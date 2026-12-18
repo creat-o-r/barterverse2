@@ -28,7 +28,7 @@ import {
 import { ProfileModal, type ProfileSection } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
 import { TradesView } from './features/TradesView';
-import { api, type ItemDTO } from './lib/api';
+import { api, type ItemDTO, type TraderFilterRef } from './lib/api';
 import { clearAiLastError } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
@@ -41,7 +41,17 @@ import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 
 export function App() {
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState<AppTab>('discover');
+  const [initialProjectId, setInitialProjectId] = useState<string | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('project')?.trim();
+    return id || null;
+  });
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('project')?.trim() && !params.get('trader')?.trim()) {
+      return 'projects';
+    }
+    return 'discover';
+  });
   const [listMode, setListMode] = useState<ListMode>('quick');
   const quickPromptSeqRef = useRef(0);
   const [quickPromptReq, setQuickPromptReq] = useState<QuickListPromptRequest | null>(null);
@@ -57,6 +67,11 @@ export function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileSection, setProfileSection] = useState<ProfileSection>('profile');
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
+  const [selectedItemEditMode, setSelectedItemEditMode] = useState(false);
+  const [selectedTrader, setSelectedTrader] = useState<TraderFilterRef | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('trader')?.trim();
+    return id ? { id } : null;
+  });
   const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
   const [targetTradeId, setTargetTradeId] = useState<string | null>(null);
@@ -152,7 +167,8 @@ export function App() {
     navigateToAppUrl(window.location.href);
   }, [navigateToAppUrl]);
 
-  const openItemDetail = useCallback((item: ItemDTO) => {
+  const openItemDetail = useCallback((item: ItemDTO, opts?: { edit?: boolean }) => {
+    setSelectedItemEditMode(Boolean(opts?.edit));
     setSelectedItem(item);
     const targetPath = `/items/${encodeURIComponent(item.id)}`;
     if (window.location.pathname !== targetPath) {
@@ -162,10 +178,12 @@ export function App() {
 
   const closeItemDetail = useCallback(() => {
     setSelectedItem(null);
+    setSelectedItemEditMode(false);
     if (window.location.pathname.startsWith('/items/')) {
-      window.history.replaceState({}, '', '/');
+      const target = selectedTrader ? `/?trader=${encodeURIComponent(selectedTrader.id)}` : '/';
+      window.history.replaceState({}, '', target);
     }
-  }, []);
+  }, [selectedTrader]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -408,9 +426,60 @@ export function App() {
     clearAiLastError();
   }
 
+  function syncTraderUrl(traderId: string | null) {
+    const url = new URL(window.location.href);
+    if (traderId) {
+      url.searchParams.set('trader', traderId);
+      url.searchParams.delete('project');
+      if (url.pathname.startsWith('/items/')) {
+        url.pathname = '/';
+      }
+    } else {
+      url.searchParams.delete('trader');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  function syncProjectUrl(projectId: string | null) {
+    setInitialProjectId(projectId);
+    const url = new URL(window.location.href);
+    if (projectId) {
+      url.searchParams.set('project', projectId);
+      if (url.pathname.startsWith('/items/')) {
+        url.pathname = '/';
+      }
+    } else {
+      url.searchParams.delete('project');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  function handleSelectTab(tab: AppTab) {
+    setActiveTab(tab);
+    if (tab !== 'projects' && new URLSearchParams(window.location.search).has('project')) {
+      syncProjectUrl(null);
+    }
+  }
+
+  function handleSelectTrader(trader: TraderFilterRef) {
+    setSelectedTrader(trader);
+    setSelectedItem(null);
+    setSelectedItemEditMode(false);
+    setActiveTab('discover');
+    syncTraderUrl(trader.id);
+  }
+
+  function handleClearTrader() {
+    setSelectedTrader(null);
+    syncTraderUrl(null);
+  }
+
   async function handleSignOut() {
     try {
       await api.signOut();
+      if (selectedTrader && user && selectedTrader.id === user.id) {
+        handleClearTrader();
+      }
       setActiveTab('discover');
       qc.setQueryData(['me'], null);
       qc.removeQueries({ queryKey: ['trades'] });
@@ -521,13 +590,12 @@ export function App() {
       // Ignore transient read mark failure
     }
   }
-
   return (
     <div className="min-h-dvh flex flex-col">
       <NavShell
         activeTab={activeTab}
         listMode={listMode}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         user={user}
         byoConnection={byoConnection}
         platformAiProvider={healthQuery.data?.aiProvider ?? null}
@@ -573,7 +641,11 @@ export function App() {
           <DiscoverView
             user={user}
             experimentsMode={experimentsMode}
-            onSelectItem={openItemDetail}
+            selectedTrader={selectedTrader}
+            onSelectTrader={handleSelectTrader}
+            onClearTrader={handleClearTrader}
+            onSelectItem={(item) => openItemDetail(item)}
+            onEditItem={(item) => openItemDetail(item, { edit: true })}
             onAskItem={(item) => openCommsRoom('item', item.id, `Q&A: ${item.name}`)}
             onMessageRemoteItem={(remote) => void startFederatedChat(remote.id, remote.name)}
             onFindMatches={(item) => {
@@ -588,6 +660,8 @@ export function App() {
               setListMode('quick');
               setActiveTab('list');
             }}
+            onUserUpdated={refreshUserAndData}
+            onNotify={notify}
           />
         ) : null}
 
@@ -605,6 +679,7 @@ export function App() {
             initialRefineItem={quickListRefineItem}
             onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
             onRequireAuth={() => setAuthOpen(true)}
+            onUserUpdated={refreshUserAndData}
             onOpenLocations={() => openProfile('locations')}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
@@ -623,6 +698,7 @@ export function App() {
             initialItemId={matchesItemId}
             byoConnection={byoConnection}
             qaMode={effectiveQaMode}
+            onSelectTrader={handleSelectTrader}
             onSuggestTestCase={(draft) => {
               if (!experimentsMode) return;
               setPrefillTestCase(draft);
@@ -632,6 +708,7 @@ export function App() {
             onOpenConnectAi={openAiSettings}
             onOpenProfile={openProfile}
             onRequireAuth={() => setAuthOpen(true)}
+            onUserUpdated={refreshUserAndData}
             onOpenCreateItem={() => openList('single')}
             onOpenQuickList={() => openList('quick')}
             onTradeCreated={() => {
@@ -649,8 +726,11 @@ export function App() {
           <ProjectsView
             user={user}
             experimentsMode={experimentsMode}
-            initialProjectId={selectedProjectId}
+            initialProjectId={selectedProjectId ?? initialProjectId}
             onConsumeInitialProjectId={() => setSelectedProjectId(null)}
+            onSelectProject={syncProjectUrl}
+            onSelectTrader={handleSelectTrader}
+            onSelectItem={(item) => openItemDetail(item)}
             onOpenItem={(itemId) => {
               void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
             }}
@@ -658,6 +738,12 @@ export function App() {
               setSelectedTradeId(tradeOfferId);
               setActiveTab('trades');
             }}
+            onFindMatches={(item) => {
+              setMatchesItemId(item.id);
+              setActiveTab('matches');
+            }}
+            onOpenCreateItem={() => openList('single')}
+            onOpenQuickList={() => openList('quick')}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -676,6 +762,7 @@ export function App() {
               void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
             }}
             onOpenTrade={(tradeOfferId) => setSelectedTradeId(tradeOfferId)}
+            onSelectTrader={handleSelectTrader}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -716,10 +803,18 @@ export function App() {
 
       <ItemDetailModal
         item={selectedItem}
+        initialEdit={selectedItemEditMode}
         onClose={closeItemDetail}
         user={user}
         experimentsMode={experimentsMode}
-        onSelectItem={openItemDetail}
+        onSelectItem={(next) => openItemDetail(next)}
+        onUserUpdated={refreshUserAndData}
+        onFilterByTrader={handleSelectTrader}
+        onOwnerBlocked={(ownerId) => {
+          if (selectedTrader?.id === ownerId) {
+            handleClearTrader();
+          }
+        }}
         onFindMatches={(item) => {
           setMatchesItemId(item.id);
           setActiveTab('matches');
@@ -738,9 +833,13 @@ export function App() {
           void qc.invalidateQueries({ queryKey: ['items'] });
           void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
           void qc.invalidateQueries({ queryKey: ['trades'] });
+          void qc.invalidateQueries({ queryKey: ['projects'] });
+          void qc.invalidateQueries({ queryKey: ['project'] });
         }}
         onItemDeleted={() => {
           void qc.invalidateQueries({ queryKey: ['items'] });
+          void qc.invalidateQueries({ queryKey: ['projects'] });
+          void qc.invalidateQueries({ queryKey: ['project'] });
         }}
         onRequireAuth={() => {
           closeItemDetail();

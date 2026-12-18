@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Layers, Loader2, LocateFixed, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Layers, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -13,20 +13,22 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type ListingScope,
   type ReturnWantDraft,
   type SubListingDraft,
 } from '../../core/domain/types';
 import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
+import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
 import { api, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
-import { findNearestCuratedPlace, roundPrivacyCoords } from '../lib/locations';
 
 export interface CreateItemFormProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
   byoConnection?: ByoAiConnection | null;
+  onUserUpdated?: () => Promise<void> | void;
   onCreated: () => void;
   onCancel?: () => void;
   onOpenLocations?: () => void;
@@ -37,6 +39,7 @@ interface CreateItemModalProps {
   open: boolean;
   onClose: () => void;
   user: UserProfileDTO | null;
+  onUserUpdated?: () => Promise<void> | void;
   onCreated: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -77,13 +80,12 @@ export function CreateItemForm({
   user,
   experimentsMode = false,
   byoConnection: _byoConnection,
+  onUserUpdated,
   onCreated,
   onCancel,
-  onOpenLocations,
+  onOpenLocations: _onOpenLocations,
   onNotify,
 }: CreateItemFormProps) {
-  const defaultSavedLocation =
-    user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
   const [intent, setIntent] = useState<ItemIntent>('offer_trade');
   const [listingScope, setListingScope] = useState<ListingScope>('specific');
   const [parentItemId, setParentItemId] = useState('');
@@ -95,10 +97,36 @@ export function CreateItemForm({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
-  const [locationId, setLocationId] = useState(defaultSavedLocation?.id ?? '');
-  const [displayArea, setDisplayArea] = useState(defaultSavedLocation?.displayArea ?? 'Downtown');
-  const [customCoords, setCustomCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [locatingItemGps, setLocatingItemGps] = useState(false);
+  const [locations, setLocations] = useState<ItemLocationEntry[]>(() => {
+    const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    return def
+      ? [
+          {
+            locationId: def.id,
+            label: def.label,
+            displayArea: def.displayArea,
+            lat: def.lat ?? null,
+            lng: def.lng ?? null,
+          },
+        ]
+      : [];
+  });
+  const locationsTouchedRef = useRef(false);
+  useEffect(() => {
+    if (locationsTouchedRef.current || locations.length > 0) return;
+    const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    if (def) {
+      setLocations([
+        {
+          locationId: def.id,
+          label: def.label,
+          displayArea: def.displayArea,
+          lat: def.lat ?? null,
+          lng: def.lng ?? null,
+        },
+      ]);
+    }
+  }, [user?.locations, locations.length]);
   const [logisticsNotes, setLogisticsNotes] = useState('');
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
@@ -204,7 +232,8 @@ export function CreateItemForm({
     setSubmitting(true);
 
     try {
-      const loc = user.locations?.find((l) => l.id === locationId);
+      const nextLocations = itemKind === 'digital' ? [] : locations;
+      const primaryLoc = nextLocations[0] ?? null;
       const specMap: Record<string, string> = {};
       for (const s of specs) {
         if (s.key.trim() && s.val.trim()) {
@@ -241,10 +270,11 @@ export function CreateItemForm({
         description: description.trim(),
         imageUrls,
         specifications: specMap,
-        locationId: loc ? loc.id : null,
-        lat: loc ? loc.lat : (customCoords?.lat ?? null),
-        lng: loc ? loc.lng : (customCoords?.lng ?? null),
-        displayArea: loc ? loc.displayArea : displayArea.trim() || null,
+        locationId: primaryLoc?.locationId ?? null,
+        lat: primaryLoc?.lat ?? null,
+        lng: primaryLoc?.lng ?? null,
+        displayArea: primaryLoc?.displayArea ?? null,
+        locations: nextLocations,
         deliveryMethods,
         availableFrom: availableFrom ? new Date(availableFrom).toISOString() : null,
         availableUntil: availableUntil ? new Date(availableUntil).toISOString() : null,
@@ -281,42 +311,6 @@ export function CreateItemForm({
     } finally {
       setSubmitting(false);
     }
-  }
-
-  function handleUseMyLocationForItem() {
-    if (locatingItemGps) return;
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      onNotify('info', 'Browser geolocation unavailable', 'Use Profile → Locations to pick a city.');
-      return;
-    }
-    setLocatingItemGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const rounded = roundPrivacyCoords(pos.coords.latitude, pos.coords.longitude, 2);
-        setLocationId('');
-        setCustomCoords(rounded);
-        void api
-          .reverseGeocode(rounded.lat, rounded.lng)
-          .then((res) => {
-            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
-            const resolvedArea =
-              res.displayArea && res.displayArea !== 'My Neighborhood'
-                ? res.displayArea
-                : nearest?.displayArea ?? res.displayArea ?? 'My Neighborhood';
-            setDisplayArea(resolvedArea);
-          })
-          .catch(() => {
-            const nearest = findNearestCuratedPlace(rounded.lat, rounded.lng);
-            if (nearest) setDisplayArea(nearest.displayArea);
-          })
-          .finally(() => setLocatingItemGps(false));
-      },
-      () => {
-        setLocatingItemGps(false);
-        onNotify('info', 'Could not read current location');
-      },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 120_000 }
-    );
   }
 
   const returnWantsSection =
@@ -438,101 +432,38 @@ export function CreateItemForm({
 
   const secondaryDetailsFields = (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="item-flexibility" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-            Match Flexibility
-          </label>
-          <select
-            id="item-flexibility"
-            value={flexibility}
-            onChange={(e) => setFlexibility(e.target.value as Flexibility)}
-            className="bv-select"
-          >
-            {FLEXIBILITIES.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <label htmlFor="item-area" className="block text-xs font-semibold text-[var(--text-secondary)]">
-              Location / Saved Place
-            </label>
-            {onOpenLocations ? (
-              <button
-                type="button"
-                data-testid="create-item-manage-locations"
-                onClick={onOpenLocations}
-                className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline cursor-pointer border-0 bg-transparent p-0"
-              >
-                Manage locations
-              </button>
-            ) : null}
-          </div>
-          {user?.locations && user.locations.length > 0 ? (
-            <div className="space-y-1.5">
-              <select
-                id="item-area"
-                value={locationId}
-                onChange={(e) => setLocationId(e.target.value)}
-                className="bv-select"
-              >
-                <option value="">Custom ({displayArea})</option>
-                {user.locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.label} — {loc.displayArea}
-                  </option>
-                ))}
-              </select>
-              {!locationId ? (
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    aria-label="Custom neighborhood or city"
-                    value={displayArea}
-                    onChange={(e) => setDisplayArea(e.target.value)}
-                    placeholder="Neighborhood or city"
-                    className="bv-input text-xs flex-1"
-                  />
-                  <button
-                    type="button"
-                    disabled={locatingItemGps}
-                    onClick={handleUseMyLocationForItem}
-                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5 shrink-0"
-                  >
-                    <LocateFixed className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                    <span>{locatingItemGps ? 'Locating…' : 'Use GPS'}</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5">
-              <input
-                id="item-area"
-                type="text"
-                value={displayArea}
-                onChange={(e) => setDisplayArea(e.target.value)}
-                placeholder="Neighborhood or city"
-                className="bv-input flex-1"
-              />
-              <button
-                type="button"
-                disabled={locatingItemGps}
-                onClick={handleUseMyLocationForItem}
-                className="bv-btn bv-btn-secondary text-xs py-2 px-2.5 shrink-0"
-              >
-                <LocateFixed className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                <span>{locatingItemGps ? 'Locating…' : 'Use my location'}</span>
-              </button>
-            </div>
-          )}
-        </div>
+      <div>
+        <label htmlFor="item-flexibility" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+          Match Flexibility
+        </label>
+        <select
+          id="item-flexibility"
+          value={flexibility}
+          onChange={(e) => setFlexibility(e.target.value as Flexibility)}
+          className="bv-select"
+        >
+          {FLEXIBILITIES.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
       </div>
+
+      {itemKind !== 'digital' ? (
+        <ListingLocationsEditor
+          locations={locations}
+          onChange={(next) => {
+            locationsTouchedRef.current = true;
+            setLocations(next);
+          }}
+          savedLocations={user?.locations ?? []}
+          onLocationCreated={onUserUpdated}
+          onNotify={onNotify}
+          disabled={submitting}
+          testIdPrefix="create-item-locations"
+        />
+      ) : null}
 
       {/* Delivery methods */}
       <div>
@@ -1003,6 +934,7 @@ export function CreateItemModal({
   open,
   onClose,
   user,
+  onUserUpdated,
   onCreated,
   onNotify,
 }: CreateItemModalProps) {
@@ -1016,6 +948,7 @@ export function CreateItemModal({
     >
       <CreateItemForm
         user={user}
+        onUserUpdated={onUserUpdated}
         onCreated={() => {
           onCreated();
           onClose();

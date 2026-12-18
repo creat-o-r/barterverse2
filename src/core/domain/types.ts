@@ -196,6 +196,15 @@ export const DEFAULT_LOGISTICS_PREFERENCES: LogisticsPreferences = {
   defaultDeliveryMethods: ['public_meetup', 'pickup'],
 };
 
+export const itemLocationSchema = z.object({
+  locationId: z.string().optional().nullable(),
+  label: z.string().max(80).optional().nullable(),
+  displayArea: z.string().min(1).max(120),
+  lat: z.number().min(-90).max(90).optional().nullable(),
+  lng: z.number().min(-180).max(180).optional().nullable(),
+});
+export type ItemLocationEntry = z.infer<typeof itemLocationSchema>;
+
 export const returnWantDraftSchema = z.object({
   name: z.string().min(2).max(160),
   category: z.string().min(1).max(80).default('General'),
@@ -234,6 +243,7 @@ export const createItemSchema = z.object({
   lat: z.number().min(-90).max(90).optional().nullable(),
   lng: z.number().min(-180).max(180).optional().nullable(),
   displayArea: z.string().max(120).optional().nullable(),
+  locations: z.array(itemLocationSchema).max(5).optional(),
   deliveryMethods: z.array(z.enum(DELIVERY_METHODS)).min(1).default(['public_meetup']),
   availableFrom: z.string().datetime().optional().nullable(),
   availableUntil: z.string().datetime().optional().nullable(),
@@ -319,6 +329,7 @@ export interface MatchItemSummary {
   specifications: Record<string, string>;
   estimatedValueTier: number;
   displayArea: string | null;
+  locations?: ItemLocationEntry[];
   deliveryMethods: DeliveryMethod[];
   distanceKm: number | null;
 }

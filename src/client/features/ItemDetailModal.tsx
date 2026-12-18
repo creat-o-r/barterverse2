@@ -28,28 +28,86 @@ import {
   Tag,
   Trash2,
   Truck,
+  User,
   X,
   Zap,
 } from 'lucide-react';
 import {
+  DELIVERY_METHODS,
+  FLEXIBILITIES,
   ITEM_CONDITIONS,
+  ITEM_INTENTS,
+  ITEM_KINDS,
+  type DeliveryMethod,
   type Flexibility,
   type ItemCondition,
+  type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
+  type ItemStatus,
   type ListingScope,
 } from '../../core/domain/types';
 import { CommsThread } from '../components/CommsThread';
 import { ListingImagePicker } from '../components/ListingImagePicker';
+import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
-import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
+import { api, type ItemDTO, type TraderFilterRef, type UserProfileDTO } from '../lib/api';
 import { intentBadge } from './DiscoverView';
+
+const EDIT_CATEGORIES = [
+  'Electronics',
+  'Cameras & Photo',
+  'Audio & Music',
+  'Cycling & Outdoors',
+  'Tools & Maker',
+  'Design & Creative',
+  'Home & Studio',
+  'Books & Media',
+  'Photography',
+  'Music & Audio',
+  'Sports & Outdoors',
+  'Home & Furniture',
+  'Tools & DIY',
+  'Services',
+  'Digital',
+  'General',
+];
+
+function itemToEditLocations(it: ItemDTO): ItemLocationEntry[] {
+  if (it.locations && it.locations.length > 0) {
+    return it.locations.map((l) => ({ ...l }));
+  }
+  if (it.displayArea && it.displayArea.trim()) {
+    return [
+      {
+        locationId: it.locationId,
+        label: null,
+        displayArea: it.displayArea.trim(),
+        lat: it.lat,
+        lng: it.lng,
+      },
+    ];
+  }
+  return [];
+}
+
+function toDateInputValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
 
 interface ItemDetailModalProps {
   item: ItemDTO | null;
+  initialEdit?: boolean;
   onClose: () => void;
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
+  onUserUpdated?: () => Promise<void> | void;
+  onFilterByTrader?: (trader: TraderFilterRef) => void;
+  onOwnerBlocked?: (ownerId: string) => void;
   onSelectItem?: (item: ItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
@@ -161,9 +219,13 @@ function RelatedListingRow({
 
 export function ItemDetailModal({
   item,
+  initialEdit = false,
   onClose,
   user,
   experimentsMode = false,
+  onUserUpdated,
+  onFilterByTrader,
+  onOwnerBlocked,
   onSelectItem,
   onFindMatches,
   onRefineInQuickList,
@@ -199,11 +261,21 @@ export function ItemDetailModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
+  const [editIntent, setEditIntent] = useState<ItemIntent>('offer_trade');
   const [editCategory, setEditCategory] = useState('');
+  const [editItemKind, setEditItemKind] = useState<ItemKind>('physical');
   const [editCondition, setEditCondition] = useState<ItemCondition>('good');
+  const [editFlexibility, setEditFlexibility] = useState<Flexibility>('category');
+  const [editStatus, setEditStatus] = useState<ItemStatus>('available');
   const [editListingScope, setEditListingScope] = useState<ListingScope>('specific');
   const [editDescription, setEditDescription] = useState('');
+  const [editLocations, setEditLocations] = useState<ItemLocationEntry[]>([]);
+  const [editDeliveryMethods, setEditDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
+  const [editAvailableFrom, setEditAvailableFrom] = useState('');
+  const [editAvailableUntil, setEditAvailableUntil] = useState('');
+  const [editLogisticsNotes, setEditLogisticsNotes] = useState('');
   const [editDesiredSummary, setEditDesiredSummary] = useState('');
+  const [editSpecs, setEditSpecs] = useState<Array<{ key: string; val: string }>>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [autoFilling, setAutoFilling] = useState(false);
 
@@ -215,10 +287,34 @@ export function ItemDetailModal({
 
   const detailItem = detailQuery.data?.item ?? item;
 
+  const isOwn = Boolean(user && detailItem && user.id === detailItem.ownerId);
+
+  function populateEditFields(it: ItemDTO) {
+    setEditName(it.name);
+    setEditIntent(it.intent);
+    setEditCategory(it.category);
+    setEditItemKind(it.itemKind);
+    setEditCondition(it.condition);
+    setEditFlexibility(it.flexibility);
+    setEditStatus(it.status);
+    setEditListingScope(it.listingScope ?? 'specific');
+    setEditDescription(it.description);
+    setEditLocations(itemToEditLocations(it));
+    setEditDeliveryMethods(
+      it.deliveryMethods?.length ? [...it.deliveryMethods] : ['public_meetup']
+    );
+    setEditAvailableFrom(toDateInputValue(it.availableFrom));
+    setEditAvailableUntil(toDateInputValue(it.availableUntil));
+    setEditLogisticsNotes(it.logisticsNotes ?? '');
+    setEditDesiredSummary(it.desiredSummary ?? '');
+    setEditSpecs(
+      Object.entries(it.specifications ?? {}).map(([key, val]) => ({ key, val }))
+    );
+  }
+
   useEffect(() => {
     setActivePhotoIdx(0);
     setLightboxOpen(false);
-    setEditing(false);
     setConfirmDelete(false);
     setShowShareFallback(false);
     setShowReportForm(false);
@@ -229,7 +325,14 @@ export function ItemDetailModal({
     setSpecifiedScope('');
     setTargetSubListingId('');
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, [item?.id, item?.listingScope]);
+    const target = detailItem ?? item;
+    if (target && initialEdit && user && user.id === target.ownerId) {
+      populateEditFields(target);
+      setEditing(true);
+    } else {
+      setEditing(false);
+    }
+  }, [item?.id, item?.listingScope, initialEdit, user?.id]);
 
   // Arrow-key gallery navigation + Escape to close zoomed photo cleanly
   const photoCount = detailItem?.imageUrls.length ?? 0;
@@ -258,8 +361,6 @@ export function ItemDetailModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [detailItem, lightboxOpen, photoCount]);
-
-  const isOwn = Boolean(user && detailItem && user.id === detailItem.ownerId);
 
   const myItemsQuery = useQuery({
     queryKey: ['my-available-items', user?.id],
@@ -479,6 +580,7 @@ export function ItemDetailModal({
     try {
       await api.blockUser(currentItem.ownerId, 'Blocked from item detail');
       onNotify('info', `Blocked ${currentItem.ownerName}`, 'Their items are now hidden from your matches.');
+      onOwnerBlocked?.(currentItem.ownerId);
       onItemDeleted();
       onClose();
     } catch (err) {
@@ -527,28 +629,66 @@ export function ItemDetailModal({
   }
 
   function startEditing() {
-    setEditName(currentItem.name);
-    setEditCategory(currentItem.category);
-    setEditCondition(currentItem.condition);
-    setEditListingScope(currentItem.listingScope ?? 'specific');
-    setEditDescription(currentItem.description);
-    setEditDesiredSummary(currentItem.desiredSummary ?? '');
+    populateEditFields(currentItem);
     setEditing(true);
+  }
+
+  function toggleEditDelivery(method: DeliveryMethod) {
+    setEditDeliveryMethods((prev) =>
+      prev.includes(method)
+        ? prev.length > 1
+          ? prev.filter((m) => m !== method)
+          : prev
+        : [...prev, method]
+    );
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
+    if (
+      editAvailableFrom &&
+      editAvailableUntil &&
+      new Date(editAvailableFrom).getTime() > new Date(editAvailableUntil).getTime()
+    ) {
+      onNotify('error', 'Available From must be before or equal to Available Until');
+      return;
+    }
+
     setSavingEdit(true);
     try {
+      const nextSpecs: Record<string, string> = {};
+      for (const row of editSpecs) {
+        if (row.key.trim() && row.val.trim()) {
+          nextSpecs[row.key.trim()] = row.val.trim();
+        }
+      }
+      const nextLocations = editItemKind === 'digital' ? [] : editLocations;
+      const primaryLoc = nextLocations[0] ?? null;
+
       const res = await api.updateItem(currentItem.id, {
+        intent: editIntent,
+        itemKind: editItemKind,
+        listingScope: editListingScope,
+        flexibility: editIntent === 'offer_gift' ? 'any' : editFlexibility,
+        condition: editItemKind === 'physical' ? editCondition : 'not_applicable',
+        ...(currentItem.status !== 'pending' && currentItem.status !== 'traded'
+          ? { status: editStatus }
+          : {}),
         name: editName.trim(),
         category: editCategory.trim(),
-        ...(currentItem.itemKind === 'physical' ? { condition: editCondition } : {}),
-        listingScope: editListingScope,
         description: editDescription.trim(),
-        ...(currentItem.intent === 'offer_trade'
-          ? { desiredSummary: editDesiredSummary.trim() || null }
-          : {}),
+        specifications: nextSpecs,
+        deliveryMethods: editDeliveryMethods,
+        locations: nextLocations,
+        locationId: primaryLoc?.locationId ?? null,
+        lat: primaryLoc?.lat ?? null,
+        lng: primaryLoc?.lng ?? null,
+        displayArea: primaryLoc?.displayArea ?? null,
+        availableFrom: editAvailableFrom ? new Date(editAvailableFrom).toISOString() : null,
+        availableUntil: editAvailableUntil ? new Date(editAvailableUntil).toISOString() : null,
+        logisticsNotes: editLogisticsNotes.trim() || null,
+        desiredSummary: editIntent === 'offer_trade' ? editDesiredSummary.trim() || null : null,
+        ...(editIntent === 'offer_gift' ? { desiredCategories: [] } : {}),
       });
       onItemUpdated?.(res.item);
       await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
@@ -947,11 +1087,11 @@ export function ItemDetailModal({
                 <form
                   onSubmit={handleSaveEdit}
                   data-testid="item-detail-edit-form"
-                  className="bv-card p-4 bg-[var(--bg-subtle)]/35 space-y-3"
+                  className="bv-card p-4 bg-[var(--bg-subtle)]/35 space-y-3.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
-                      Edit Listing Details
+                      Edit Listing &amp; Locations
                     </h2>
                     {currentItem.imageUrls.length > 0 ? (
                       <button
@@ -995,6 +1135,37 @@ export function ItemDetailModal({
                     </div>
                     <div>
                       <label
+                        htmlFor="detail-edit-intent"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Listing Intent
+                      </label>
+                      <select
+                        id="detail-edit-intent"
+                        value={editIntent}
+                        onChange={(e) => {
+                          const next = e.target.value as ItemIntent;
+                          setEditIntent(next);
+                          if (next === 'offer_gift') {
+                            setEditFlexibility('any');
+                            setEditDesiredSummary('');
+                          }
+                        }}
+                        className="bv-select text-xs"
+                      >
+                        {ITEM_INTENTS.map((it) => (
+                          <option key={it} value={it}>
+                            {it === 'offer_trade'
+                              ? 'Offer Trade'
+                              : it === 'offer_gift'
+                                ? 'Gift It Forward'
+                                : 'Want / Seeking'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
                         htmlFor="detail-edit-category"
                         className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
                       >
@@ -1002,11 +1173,109 @@ export function ItemDetailModal({
                       </label>
                       <input
                         id="detail-edit-category"
+                        list="detail-edit-category-list"
                         required
                         value={editCategory}
                         onChange={(e) => setEditCategory(e.target.value)}
                         className="bv-input text-xs"
                       />
+                      <datalist id="detail-edit-category-list">
+                        {EDIT_CATEGORIES.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-kind"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Item Kind
+                      </label>
+                      <select
+                        id="detail-edit-kind"
+                        value={editItemKind}
+                        onChange={(e) => {
+                          const next = e.target.value as ItemKind;
+                          setEditItemKind(next);
+                          if (next === 'digital' && !editDeliveryMethods.includes('digital')) {
+                            setEditDeliveryMethods(['digital']);
+                          }
+                        }}
+                        className="bv-select text-xs"
+                      >
+                        {ITEM_KINDS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-condition"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Condition
+                      </label>
+                      <select
+                        id="detail-edit-condition"
+                        value={editItemKind === 'physical' ? editCondition : 'not_applicable'}
+                        disabled={editItemKind !== 'physical'}
+                        onChange={(e) => setEditCondition(e.target.value as ItemCondition)}
+                        className="bv-select text-xs"
+                      >
+                        {ITEM_CONDITIONS.map((c) => (
+                          <option key={c} value={c}>
+                            {c.replace('_', ' ')}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-flexibility"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Match Flexibility
+                      </label>
+                      <select
+                        id="detail-edit-flexibility"
+                        value={editIntent === 'offer_gift' ? 'any' : editFlexibility}
+                        disabled={editIntent === 'offer_gift'}
+                        onChange={(e) => setEditFlexibility(e.target.value as Flexibility)}
+                        className="bv-select text-xs"
+                      >
+                        {FLEXIBILITIES.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-status"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Listing Status
+                      </label>
+                      <select
+                        id="detail-edit-status"
+                        value={editStatus}
+                        disabled={currentItem.status === 'pending' || currentItem.status === 'traded'}
+                        onChange={(e) => setEditStatus(e.target.value as ItemStatus)}
+                        className="bv-select text-xs"
+                      >
+                        <option value="available">available</option>
+                        <option value="archived">archived</option>
+                        {currentItem.status === 'pending' ? (
+                          <option value="pending">pending (in trade)</option>
+                        ) : null}
+                        {currentItem.status === 'traded' ? (
+                          <option value="traded">traded</option>
+                        ) : null}
+                      </select>
                     </div>
                     <div>
                       <label
@@ -1025,28 +1294,6 @@ export function ItemDetailModal({
                         <option value="general">General Pool (open to partial offers)</option>
                       </select>
                     </div>
-                    {currentItem.itemKind === 'physical' ? (
-                      <div>
-                        <label
-                          htmlFor="detail-edit-condition"
-                          className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
-                        >
-                          Condition
-                        </label>
-                        <select
-                          id="detail-edit-condition"
-                          value={editCondition}
-                          onChange={(e) => setEditCondition(e.target.value as ItemCondition)}
-                          className="bv-select text-xs"
-                        >
-                          {ITEM_CONDITIONS.map((c) => (
-                            <option key={c} value={c}>
-                              {c.replace('_', ' ')}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : null}
                     <div className="sm:col-span-2">
                       <label
                         htmlFor="detail-edit-desc"
@@ -1064,7 +1311,91 @@ export function ItemDetailModal({
                         className="bv-textarea text-xs"
                       />
                     </div>
-                    {currentItem.intent === 'offer_trade' ? (
+                    {editItemKind !== 'digital' ? (
+                      <div className="sm:col-span-2">
+                        <ListingLocationsEditor
+                          locations={editLocations}
+                          onChange={setEditLocations}
+                          savedLocations={user?.locations ?? []}
+                          onLocationCreated={onUserUpdated}
+                          onNotify={onNotify}
+                          disabled={savingEdit}
+                          testIdPrefix="item-detail-locations"
+                        />
+                      </div>
+                    ) : null}
+                    <div className="sm:col-span-2">
+                      <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Delivery Methods
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DELIVERY_METHODS.map((m) => {
+                          const active = editDeliveryMethods.includes(m);
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleEditDelivery(m)}
+                              className={`bv-btn text-xs py-1 px-2.5 ${
+                                active
+                                  ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]'
+                                  : 'bv-btn-secondary'
+                              }`}
+                            >
+                              {m.replace('_', ' ')}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-avail-from"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Available From
+                      </label>
+                      <input
+                        id="detail-edit-avail-from"
+                        type="date"
+                        value={editAvailableFrom}
+                        onChange={(e) => setEditAvailableFrom(e.target.value)}
+                        className="bv-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="detail-edit-avail-until"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Available Until
+                      </label>
+                      <input
+                        id="detail-edit-avail-until"
+                        type="date"
+                        value={editAvailableUntil}
+                        onChange={(e) => setEditAvailableUntil(e.target.value)}
+                        className="bv-input text-xs"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="detail-edit-logistics-notes"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Logistics Notes
+                      </label>
+                      <input
+                        id="detail-edit-logistics-notes"
+                        type="text"
+                        value={editLogisticsNotes}
+                        onChange={(e) => setEditLogisticsNotes(e.target.value)}
+                        placeholder="Weekends preferred, meet outside cafe"
+                        className="bv-input text-xs"
+                      />
+                    </div>
+                    {editIntent === 'offer_trade' ? (
                       <div className="sm:col-span-2">
                         <label
                           htmlFor="detail-edit-desired"
@@ -1082,6 +1413,57 @@ export function ItemDetailModal({
                         />
                       </div>
                     ) : null}
+                    <div className="sm:col-span-2 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Structured Specifications
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditSpecs((p) => [...p, { key: '', val: '' }])}
+                          className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Spec
+                        </button>
+                      </div>
+                      {editSpecs.map((row, idx) => (
+                        <div key={idx} className="grid grid-cols-12 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Spec name"
+                            aria-label={`Specification #${idx + 1} name`}
+                            value={row.key}
+                            onChange={(e) =>
+                              setEditSpecs((p) =>
+                                p.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r))
+                              )
+                            }
+                            className="bv-input col-span-5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Value"
+                            aria-label={`Specification #${idx + 1} value`}
+                            value={row.val}
+                            onChange={(e) =>
+                              setEditSpecs((p) =>
+                                p.map((r, i) => (i === idx ? { ...r, val: e.target.value } : r))
+                              )
+                            }
+                            className="bv-input col-span-6 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditSpecs((p) => p.filter((_, i) => i !== idx))}
+                            aria-label="Remove spec"
+                            className="bv-btn bv-btn-ghost col-span-1 p-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                   <div className="flex justify-end gap-2">
                     <button
@@ -1305,9 +1687,62 @@ export function ItemDetailModal({
 
               {/* Exchange & Availability Details */}
               <section className="bv-card p-5 space-y-3">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
-                  Pickup &amp; Exchange Logistics
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
+                    Pickup &amp; Exchange Logistics
+                  </h2>
+                  {isOwn && !editing && currentItem.itemKind !== 'digital' ? (
+                    <button
+                      type="button"
+                      data-testid="item-detail-change-locations"
+                      onClick={startEditing}
+                      className="bv-btn bv-btn-ghost text-[11px] py-0.5 px-1.5 text-[var(--brand-primary)]"
+                    >
+                      Change / add locations
+                    </button>
+                  ) : null}
+                </div>
+                {currentItem.itemKind === 'digital' ? (
+                  <p className="text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+                    <Globe className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Remote / Digital delivery</span>
+                  </p>
+                ) : (
+                  (() => {
+                    const displayLocs = itemToEditLocations(currentItem);
+                    if (displayLocs.length === 0) {
+                      return (
+                        <p className="text-xs text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+                          <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                          <span>Flexible location</span>
+                        </p>
+                      );
+                    }
+                    return (
+                      <ul className="space-y-1 m-0 p-0 list-none text-xs" data-testid="item-detail-locations-display">
+                        {displayLocs.map((loc, idx) => (
+                          <li key={`${loc.displayArea}-${idx}`} className="text-[var(--text-primary)] flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true" />
+                            <span>
+                              {loc.label ? (
+                                <>
+                                  <strong>{loc.label}</strong> — {loc.displayArea}
+                                </>
+                              ) : (
+                                loc.displayArea
+                              )}
+                            </span>
+                            {displayLocs.length > 1 && idx === 0 ? (
+                              <span className="rounded-full bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] px-1.5 py-0.5 text-[10px] font-semibold">
+                                Primary
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()
+                )}
                 <div className="flex flex-wrap gap-2">
                   {currentItem.deliveryMethods.map((m) => (
                     <span
@@ -1691,9 +2126,27 @@ export function ItemDetailModal({
                     {getInitials(currentItem.ownerName)}
                   </span>
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                      {currentItem.ownerName}
-                    </div>
+                    {onFilterByTrader ? (
+                      <button
+                        type="button"
+                        data-testid="item-detail-trader-name"
+                        onClick={() =>
+                          onFilterByTrader({
+                            id: currentItem.ownerId,
+                            name: currentItem.ownerName,
+                            ratingAvg: currentItem.ownerRatingAvg,
+                            tradesCompleted: currentItem.ownerTradesCompleted,
+                          })
+                        }
+                        className="text-sm font-bold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 text-left cursor-pointer truncate block max-w-full"
+                      >
+                        {currentItem.ownerName}
+                      </button>
+                    ) : (
+                      <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                        {currentItem.ownerName}
+                      </div>
+                    )}
                     <TrustBadge
                       tradesCompleted={currentItem.ownerTradesCompleted}
                       ratingAvg={currentItem.ownerRatingAvg}
@@ -1701,9 +2154,27 @@ export function ItemDetailModal({
                   </div>
                 </div>
 
-                {user && !isOwn ? (
+                {onFilterByTrader || (user && !isOwn) ? (
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-default)]">
-                    {experimentsMode && onMessageTrader ? (
+                    {onFilterByTrader ? (
+                      <button
+                        type="button"
+                        data-testid="item-detail-filter-trader"
+                        onClick={() =>
+                          onFilterByTrader({
+                            id: currentItem.ownerId,
+                            name: currentItem.ownerName,
+                            ratingAvg: currentItem.ownerRatingAvg,
+                            tradesCompleted: currentItem.ownerTradesCompleted,
+                          })
+                        }
+                        className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
+                      >
+                        <User className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                        <span>{isOwn ? 'View my listings' : 'View trader listings'}</span>
+                      </button>
+                    ) : null}
+                    {user && !isOwn && experimentsMode && onMessageTrader ? (
                       <button
                         type="button"
                         data-testid="item-detail-message-trader"
@@ -1714,23 +2185,27 @@ export function ItemDetailModal({
                         <span>Message Trader</span>
                       </button>
                     ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setShowReportForm((s) => !s)}
-                      className="bv-btn bv-btn-ghost text-xs py-1 px-2"
-                    >
-                      <Flag className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Report</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleBlockOwner}
-                      className="bv-btn bv-btn-ghost text-xs py-1 px-2 text-[var(--accent-rose)]"
-                    >
-                      <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Block</span>
-                    </button>
+                    {user && !isOwn ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowReportForm((s) => !s)}
+                          className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                        >
+                          <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Report</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleBlockOwner}
+                          className="bv-btn bv-btn-ghost text-xs py-1 px-2 text-[var(--accent-rose)]"
+                        >
+                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Block</span>
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 ) : null}
 

@@ -14,6 +14,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  Pencil,
   Plus,
   Search,
   Send,
@@ -37,6 +38,7 @@ import {
   type TradeTiming,
   type UserPrivacy,
 } from '../../core/domain/types';
+import { MaxDistanceControl } from '../components/MaxDistanceControl';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
 import { ByoAiSettingsPanel } from './ConnectAIModal';
@@ -96,6 +98,23 @@ interface ProfileModalProps {
   };
 }
 
+const TRADE_TIMING_COPY: Record<TradeTiming, { label: string; description: string }> = {
+  simultaneous: {
+    label: 'Simultaneous — swap at the same time',
+    description:
+      'Prefer exchanging together (e.g., in-person meetup). Slightly lowers ranking with Staged-only traders.',
+  },
+  staged: {
+    label: 'Staged — sequential / staggered handoff',
+    description:
+      'Prefer one side delivering first (e.g., staggered shipping or services over time). Slightly lowers ranking with Simultaneous-only traders.',
+  },
+  flexible: {
+    label: 'Flexible — same time or staggered',
+    description: 'Open to either simultaneous swaps or staggered handoffs. Never lowers match ranking.',
+  },
+};
+
 export function ProfileModal({
   open,
   onClose,
@@ -149,6 +168,13 @@ export function ProfileModal({
   const [locStatusMsg, setLocStatusMsg] = useState('');
   const [locError, setLocError] = useState('');
   const [savingLocation, setSavingLocation] = useState(false);
+
+  // Edit existing saved location
+  const [editingLocId, setEditingLocId] = useState<string | null>(null);
+  const [editLocLabel, setEditLocLabel] = useState('');
+  const [editLocArea, setEditLocArea] = useState('');
+  const [editLocLat, setEditLocLat] = useState('');
+  const [editLocLng, setEditLocLng] = useState('');
 
   useEffect(() => {
     if (!user || !open) return;
@@ -326,6 +352,40 @@ export function ProfileModal({
     }
   }
 
+  function handleUseEditGps() {
+    if (locatingGps) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      onNotify('info', 'Geolocation unavailable in this browser');
+      return;
+    }
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setEditLocLat(pos.coords.latitude.toFixed(5));
+        setEditLocLng(pos.coords.longitude.toFixed(5));
+        setLocatingGps(false);
+      },
+      (err) => {
+        setLocatingGps(false);
+        onNotify('error', 'Could not get current location', err.message);
+      },
+      { enableHighAccuracy: false, timeout: 8000 }
+    );
+  }
+
+  function parseOptionalCoords(latStr: string, lngStr: string): { ok: true; lat: number | null; lng: number | null } | { ok: false; error: string } {
+    const la = latStr.trim();
+    const ln = lngStr.trim();
+    if (!la && !ln) return { ok: true, lat: null, lng: null };
+    if (!la || !ln) return { ok: false, error: 'Enter both latitude and longitude, or leave both blank.' };
+    const latNum = Number(la);
+    const lngNum = Number(ln);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+      return { ok: false, error: 'Coordinates must be valid lat (-90..90) and lng (-180..180).' };
+    }
+    return { ok: true, lat: latNum, lng: lngNum };
+  }
+
   async function handleUseMyLocation() {
     if (locatingGps) return;
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -472,6 +532,30 @@ export function ProfileModal({
       onNotify('error', 'Could not add location', err instanceof Error ? err.message : undefined);
     } finally {
       setSavingLocation(false);
+    }
+  }
+
+  async function handleSaveEditLocation(e: React.FormEvent, id: string) {
+    e.preventDefault();
+    if (!editLocLabel.trim() || !editLocArea.trim()) return;
+    const coords = parseOptionalCoords(editLocLat, editLocLng);
+    if (!coords.ok) {
+      onNotify('error', coords.error);
+      return;
+    }
+    try {
+      await api.updateLocation(id, {
+        label: editLocLabel.trim(),
+        displayArea: editLocArea.trim(),
+        lat: coords.lat,
+        lng: coords.lng,
+      });
+      setEditingLocId(null);
+      await qc.invalidateQueries({ queryKey: ['my-locations'] });
+      await onUserUpdated();
+      onNotify('success', 'Saved location updated');
+    } catch (err) {
+      onNotify('error', 'Could not update location', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -638,7 +722,7 @@ export function ProfileModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="prof-minscore" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                 Min Match Score Preset
@@ -660,31 +744,41 @@ export function ProfileModal({
               </label>
               <select
                 id="prof-timing"
+                aria-describedby="prof-timing-help"
                 value={tradeTiming}
                 onChange={(e) => setTradeTiming(e.target.value as TradeTiming)}
                 className="bv-select text-xs"
               >
                 {TRADE_TIMINGS.map((t) => (
                   <option key={t} value={t}>
-                    {t}
+                    {TRADE_TIMING_COPY[t].label}
                   </option>
                 ))}
               </select>
+              <p id="prof-timing-help" className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">
+                {TRADE_TIMING_COPY[tradeTiming].description}
+              </p>
             </div>
-            <div>
-              <label htmlFor="prof-dist" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                Max Distance (km)
-              </label>
-              <input
-                id="prof-dist"
-                type="number"
-                min={1}
-                max={5000}
-                value={maxDistanceKm}
-                onChange={(e) => setMaxDistanceKm(Number(e.target.value))}
-                className="bv-input text-xs"
-              />
-            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 p-3">
+            <MaxDistanceControl
+              compact
+              value={locationSensitive ? maxDistanceKm : null}
+              onChange={(next) => {
+                if (next === null) {
+                  setLocationSensitive(false);
+                } else {
+                  setLocationSensitive(true);
+                  setMaxDistanceKm(next);
+                }
+              }}
+              maxKm={5000}
+              inputId="prof-dist"
+              label="Default Match Radius"
+              testIdPrefix="profile-distance"
+              helperText="Applies to your direct swaps & 3-way match discovery. Select Any to match regardless of distance."
+            />
           </div>
 
           <div className="flex flex-wrap gap-4 text-xs">
@@ -703,14 +797,6 @@ export function ProfileModal({
                 onChange={(e) => setOpenToChainDelivery(e.target.checked)}
               />
               <span>Open to Chain Delivery</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={locationSensitive}
-                onChange={(e) => setLocationSensitive(e.target.checked)}
-              />
-              <span>Location Sensitive</span>
             </label>
           </div>
 
@@ -788,51 +874,139 @@ export function ProfileModal({
           </div>
 
           <div className="space-y-1.5">
-            {locations.map((loc) => (
-              <div
-                key={loc.id}
-                data-testid={`saved-location-row-${loc.id}`}
-                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-              >
-                <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                  <strong>{loc.label}</strong>
-                  {loc.isDefault ? (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-soft-fg)]">
-                      <Star className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
-                      Default
-                    </span>
-                  ) : null}
-                  <span className="text-[var(--text-secondary)]">
-                    — {loc.displayArea} ({formatApproxCoords(loc.lat, loc.lng)})
-                  </span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {!loc.isDefault ? (
+            {locations.map((loc) =>
+              editingLocId === loc.id ? (
+                <form
+                  key={loc.id}
+                  onSubmit={(e) => void handleSaveEditLocation(e, loc.id)}
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)]/35 p-2.5 space-y-2"
+                >
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      value={editLocLabel}
+                      onChange={(e) => setEditLocLabel(e.target.value)}
+                      placeholder="Label"
+                      required
+                      aria-label="Edit location label"
+                      className="bv-input text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={editLocArea}
+                      onChange={(e) => setEditLocArea(e.target.value)}
+                      placeholder="Area / Neighborhood"
+                      required
+                      aria-label="Edit location area"
+                      className="bv-input text-xs"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      value={editLocLat}
+                      onChange={(e) => setEditLocLat(e.target.value)}
+                      placeholder="Lat (optional)"
+                      aria-label="Edit latitude"
+                      className="bv-input text-xs"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      value={editLocLng}
+                      onChange={(e) => setEditLocLng(e.target.value)}
+                      placeholder="Lng (optional)"
+                      aria-label="Edit longitude"
+                      className="bv-input text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
-                      data-testid={`location-set-default-${loc.id}`}
-                      onClick={() => void handleSetDefaultLocation(loc.id)}
-                      className="bv-btn bv-btn-secondary text-[11px] py-0.5 px-2"
+                      disabled={locatingGps}
+                      onClick={() => handleUseEditGps()}
+                      className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
                     >
-                      Set default
+                      <LocateFixed className="w-3 h-3 text-[var(--brand-primary)]" />
+                      <span>{locatingGps ? 'Locating…' : 'Use Current GPS'}</span>
                     </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void api.deleteLocation(loc.id).then(async () => {
-                        await qc.invalidateQueries({ queryKey: ['my-locations'] });
-                        await onUserUpdated();
-                      })
-                    }
-                    className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
-                    aria-label={`Delete ${loc.label}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingLocId(null)}
+                        className="bv-btn bv-btn-secondary text-xs py-1"
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className="bv-btn bv-btn-primary text-xs py-1">
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              ) : (
+                <div
+                  key={loc.id}
+                  data-testid={`saved-location-row-${loc.id}`}
+                  className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                    <strong>{loc.label}</strong>
+                    {loc.isDefault ? (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-soft-fg)]">
+                        <Star className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                        Default
+                      </span>
+                    ) : null}
+                    <span className="text-[var(--text-secondary)]">
+                      — {loc.displayArea} (
+                      {loc.lat != null && loc.lng != null
+                        ? formatApproxCoords(loc.lat, loc.lng)
+                        : 'Area only'}
+                      )
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {!loc.isDefault ? (
+                      <button
+                        type="button"
+                        data-testid={`location-set-default-${loc.id}`}
+                        onClick={() => void handleSetDefaultLocation(loc.id)}
+                        className="bv-btn bv-btn-secondary text-[11px] py-0.5 px-2"
+                      >
+                        Set default
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLocId(loc.id);
+                        setEditLocLabel(loc.label);
+                        setEditLocArea(loc.displayArea);
+                        setEditLocLat(loc.lat != null ? String(loc.lat) : '');
+                        setEditLocLng(loc.lng != null ? String(loc.lng) : '');
+                      }}
+                      className="bv-btn bv-btn-ghost p-1"
+                      aria-label={`Edit ${loc.label}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.deleteLocation(loc.id).then(async () => {
+                          await qc.invalidateQueries({ queryKey: ['my-locations'] });
+                          await onUserUpdated();
+                        })
+                      }
+                      className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
+                      aria-label={`Delete ${loc.label}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            )}
           </div>
 
           <form

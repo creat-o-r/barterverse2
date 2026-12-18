@@ -26,6 +26,7 @@ import {
   type ItemCondition,
   type ItemIntent,
   type ItemKind,
+  type ItemLocationEntry,
   type ListingScope,
 } from '../../core/domain/types';
 import {
@@ -39,6 +40,7 @@ import {
   type RawQuickListAiResponse,
 } from '../../core/quick-list';
 import { ListingImagePicker } from '../components/ListingImagePicker';
+import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import {
   api,
   type ItemDTO,
@@ -96,6 +98,7 @@ interface QuickListViewProps {
   onConsumeInitialRefineItem?: () => void;
   onCommitted: () => void;
   onRequireAuth: () => void;
+  onUserUpdated?: () => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -107,6 +110,20 @@ interface ChatTurn {
 }
 
 function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
+  const locations =
+    item.locations && item.locations.length > 0
+      ? item.locations.map((l) => ({ ...l }))
+      : item.displayArea
+        ? [
+            {
+              locationId: item.locationId,
+              label: null,
+              displayArea: item.displayArea,
+              lat: item.lat,
+              lng: item.lng,
+            },
+          ]
+        : [];
   return {
     clientId: crypto.randomUUID(),
     existingItemId: item.id,
@@ -120,6 +137,7 @@ function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
     name: item.name,
     description: item.description,
     imageUrls: [...(item.imageUrls ?? [])],
+    locations,
     estimatedValueTier: item.estimatedValueTier,
     deliveryMethods: item.deliveryMethods?.length ? [...item.deliveryMethods] : ['public_meetup'],
     specifications: { ...(item.specifications ?? {}) },
@@ -161,6 +179,7 @@ export function QuickListView({
   onConsumeInitialRefineItem,
   onCommitted,
   onRequireAuth,
+  onUserUpdated,
   onNotify,
 }: QuickListViewProps) {
   const qc = useQueryClient();
@@ -240,7 +259,31 @@ export function QuickListView({
       suggestedProjectVisibility?: 'private' | 'shared';
     }) => {
       const currentDrafts = draftsRef.current;
-      const nextItems = res.extractedItems ?? [];
+      const defaultLoc = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+      const nextItems = (res.extractedItems ?? []).map((item) => {
+        const isExistingDraft = currentDrafts.some((d) => d.clientId === item.clientId);
+        if (
+          !isExistingDraft &&
+          !item.existingItemId &&
+          item.itemKind !== 'digital' &&
+          (!item.locations || item.locations.length === 0) &&
+          defaultLoc
+        ) {
+          return {
+            ...item,
+            locations: [
+              {
+                locationId: defaultLoc.id,
+                label: defaultLoc.label,
+                displayArea: defaultLoc.displayArea,
+                lat: defaultLoc.lat ?? null,
+                lng: defaultLoc.lng ?? null,
+              },
+            ],
+          };
+        }
+        return item;
+      });
       const shouldReplace = res.mode === 'replace' || currentDrafts.length > 0;
       const nextList = shouldReplace ? nextItems : [...currentDrafts, ...nextItems];
 
@@ -284,7 +327,7 @@ export function QuickListView({
         setSaveAsProject(true);
       }
     },
-    [pushUndoSnapshot]
+    [pushUndoSnapshot, user?.locations]
   );
 
   const loadItemIntoDrafts = useCallback(
@@ -1303,6 +1346,22 @@ export function QuickListView({
                     onNotify={onNotify}
                     testIdPrefix={`quick-list-card-${idx}`}
                   />
+
+                  {card.itemKind !== 'digital' ? (
+                    <ListingLocationsEditor
+                      compact
+                      locations={card.locations ?? []}
+                      onChange={(nextLocs) =>
+                        setDrafts((p) =>
+                          p.map((x, i) => (i === idx ? { ...x, locations: nextLocs } : x))
+                        )
+                      }
+                      savedLocations={user?.locations ?? []}
+                      onLocationCreated={onUserUpdated}
+                      onNotify={onNotify}
+                      testIdPrefix={`quick-list-card-${idx}-locations`}
+                    />
+                  ) : null}
 
                   {Object.keys(card.specifications ?? {}).length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5">

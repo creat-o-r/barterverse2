@@ -25,7 +25,7 @@ import {
   type RealtimeEvent,
 } from '../../core/domain/types';
 import { CommsActionCard } from '../components/CommsActionCard';
-import { api, type TradeOfferDTO, type UserProfileDTO } from '../lib/api';
+import { api, type TradeOfferDTO, type TraderFilterRef, type UserProfileDTO } from '../lib/api';
 
 interface TradesViewProps {
   user: UserProfileDTO | null;
@@ -34,6 +34,7 @@ interface TradesViewProps {
   onConsumeInitialTradeId?: () => void;
   onOpenItem?: (itemId: string) => void;
   onOpenTrade?: (tradeOfferId: string) => void;
+  onSelectTrader?: (trader: TraderFilterRef) => void;
   onRequireAuth: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -120,6 +121,7 @@ export function TradesView({
   onConsumeInitialTradeId,
   onOpenItem,
   onOpenTrade,
+  onSelectTrader,
   onRequireAuth,
   onNotify,
 }: TradesViewProps) {
@@ -869,10 +871,25 @@ export function TradesView({
                           aria-hidden="true"
                         />
                       )}
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {p.userName || p.userId}
-                        {isMe ? ' (You)' : ''}
-                      </span>
+                      {onSelectTrader && !isMe ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectTrader({
+                              id: p.userId,
+                              name: p.userName,
+                            })
+                          }
+                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          {p.userName || p.userId}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {p.userName || p.userId}
+                          {isMe ? ' (You)' : ''}
+                        </span>
+                      )}
                       <span className="text-[var(--text-muted)]">· {state}</span>
                     </span>
                   );

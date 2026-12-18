@@ -155,6 +155,21 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           FROM information_schema.columns
           WHERE table_schema = 'public'
             AND table_name = 'items'
+            AND column_name = 'locations'
+        ) AS has_item_locations,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'user_locations'
+            AND column_name = 'lat'
+            AND is_nullable = 'YES'
+        ) AS loc_lat_nullable,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'items'
             AND column_name = 'listing_scope'
         ) AS has_listing_scope,
         EXISTS (
@@ -179,6 +194,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           notifications_reg?: string | null;
           push_subs_reg?: string | null;
           has_sync_col?: boolean;
+          has_item_locations?: boolean;
+          loc_lat_nullable?: boolean;
           has_listing_scope?: boolean;
           has_leg_partial?: boolean;
         }
@@ -196,6 +213,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.notifications_reg ||
       !row?.push_subs_reg ||
       !row?.has_sync_col ||
+      !row?.has_item_locations ||
+      !row?.loc_lat_nullable ||
       !row?.has_listing_scope ||
       !row?.has_leg_partial
     ) {
