@@ -3,6 +3,7 @@ import { createLocalTestEnvironment } from '../src/adapters/local';
 import { embedTextDeterministic } from '../src/core/ai/embeddings';
 import type { PlatformAIPort, StructuredLLMRequest } from '../src/core/ports';
 import {
+  buildQuickListUserPrompt,
   normalizeQuickListResponse,
   parseQuickListHeuristic,
 } from '../src/core/quick-list';
@@ -457,6 +458,175 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
       expect(emptyRes.status).toBe(400);
     } finally {
       await visionEnv.close();
+    }
+  });
+
+  it('builds non-empty vision prompt for blank text, retries on frontier when fast returns empty, and loads draft imageUrls on refinement', async () => {
+    const promptJson = buildQuickListUserPrompt({
+      text: '',
+      images: [{ url: '/api/uploads/a.jpg', name: '1000037860.jpg' }],
+    });
+    const parsedPrompt = JSON.parse(promptJson) as {
+      userMessage: string;
+      attachedImages?: Array<{ index: number; name: string }>;
+    };
+    expect(parsedPrompt.userMessage.trim().length).toBeGreaterThan(10);
+    expect(parsedPrompt.attachedImages).toEqual([{ index: 0, name: '1000037860.jpg' }]);
+
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    const calls: StructuredLLMRequest[] = [];
+    const retryVisionAi: PlatformAIPort = {
+      providerName: 'mock-vision-retry',
+      isAvailable: () => true,
+      async embed(texts) {
+        return texts.map(embedTextDeterministic);
+      },
+      async completeJSON<T>(opts: StructuredLLMRequest) {
+        calls.push(opts);
+        // Simulate fast tier returning empty extractedItems (like Llama-4-Scout did on blank userMessage)
+        if (opts.tier === 'fast' && calls.length === 1) {
+          return {
+            assistantReply: 'What is this load of wood for?',
+            action: 'no_change',
+            extractedItems: [],
+          } as unknown as T;
+        }
+        // Frontier retry succeeds with concrete listing
+        if (opts.tier === 'frontier') {
+          return {
+            assistantReply: 'Drafted a listing for your trailer load of firewood.',
+            action: 'replace_all',
+            extractedItems: [
+              {
+                intent: 'offer_trade',
+                itemKind: 'physical',
+                flexibility: 'category',
+                condition: 'good',
+                category: 'Home & Furniture',
+                name: 'Trailer Load of Split Firewood Bags',
+                description: 'Bulk white sacks of seasoned firewood loaded on a utility trailer.',
+                deliveryMethods: ['pickup'],
+                imageIndices: [0],
+              },
+            ],
+          } as unknown as T;
+        }
+        // Refinement call with existingDraftImages
+        return {
+          assistantReply: 'Updated your listing from its attached photo.',
+          action: 'replace_all',
+          extractedItems: [
+            {
+              clientId: 'draft-1',
+              existingItemId: 'item-existing-1',
+              intent: 'offer_trade',
+              itemKind: 'physical',
+              flexibility: 'category',
+              condition: 'good',
+              category: 'Home & Furniture',
+              name: 'Seasoned Firewood in Bulk Bags',
+              description: 'Updated description from inspecting the existing draft photo.',
+              deliveryMethods: ['pickup'],
+            },
+          ],
+        } as unknown as T;
+      },
+    };
+
+    const retryEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: true,
+      ai: retryVisionAi,
+    });
+
+    try {
+      const cookie = await signInAndGetCookie(retryEnv.app, 'alice@barter.local', 'barter1234');
+      const form = new FormData();
+      form.append('file', new Blob([tinyPng], { type: 'image/png' }), '1000037860.png');
+      const uploadRes = await retryEnv.app.fetch(
+        new Request('http://localhost/api/uploads', {
+          method: 'POST',
+          headers: { cookie },
+          body: form,
+        })
+      );
+      expect(uploadRes.status).toBe(201);
+      const uploaded = (await uploadRes.json()) as { url: string; key: string };
+
+      const parseRes = await retryEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            text: '',
+            images: [{ url: uploaded.url, key: uploaded.key, name: '1000037860.png', mimeType: 'image/png' }],
+          }),
+        })
+      );
+      expect(parseRes.status).toBe(200);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].tier).toBe('fast');
+      expect(calls[1].tier).toBe('frontier');
+
+      const parsed = (await parseRes.json()) as {
+        extractedItems: Array<{ name: string; imageUrls?: string[] }>;
+      };
+      expect(parsed.extractedItems).toHaveLength(1);
+      expect(parsed.extractedItems[0].name).toBe('Trailer Load of Split Firewood Bags');
+      expect(parsed.extractedItems[0].name).not.toBe('Photographed Item');
+      expect(parsed.extractedItems[0].imageUrls).toEqual([uploaded.url]);
+
+      // Refinement with existing draft imageUrls (no body.images) still passes visionImages
+      const refineRes = await retryEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            text: 'Identify what is in the photo and update the title',
+            currentDrafts: [
+              {
+                clientId: 'draft-1',
+                existingItemId: 'item-existing-1',
+                intent: 'offer_trade',
+                itemKind: 'physical',
+                flexibility: 'category',
+                condition: 'good',
+                category: 'General',
+                name: 'Photographed Item',
+                description: 'Item shown in uploaded photo.',
+                imageUrls: [uploaded.url],
+                estimatedValueTier: 3,
+                deliveryMethods: ['public_meetup'],
+                specifications: {},
+                desiredCategories: [],
+                returnWants: [],
+              },
+            ],
+          }),
+        })
+      );
+      expect(refineRes.status).toBe(200);
+      expect(calls).toHaveLength(3);
+      expect(calls[2].images).toHaveLength(1);
+      expect(calls[2].images?.[0]?.base64.length).toBeGreaterThan(10);
+      const refinePrompt = JSON.parse(calls[2].prompt) as {
+        existingDraftImages?: Array<{ index: number; cardNumber: number; url?: string }>;
+      };
+      expect(refinePrompt.existingDraftImages).toEqual([
+        { index: 0, cardNumber: 1, url: uploaded.url },
+      ]);
+
+      const refined = (await refineRes.json()) as {
+        extractedItems: Array<{ name: string; imageUrls?: string[] }>;
+      };
+      expect(refined.extractedItems[0].name).toBe('Seasoned Firewood in Bulk Bags');
+      expect(refined.extractedItems[0].imageUrls).toEqual([uploaded.url]);
+    } finally {
+      await retryEnv.close();
     }
   });
 });
