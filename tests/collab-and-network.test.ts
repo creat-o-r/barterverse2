@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalTestEnvironment } from '../src/adapters/local';
+import { runGoldenBenchmark } from '../src/core/learning/golden';
+import {
+  evaluateOpenLabGate,
+  formatOpenLabGateMarkdown,
+} from '../src/core/learning/open-lab-gate';
 import { BARTERVERSE_PROTOCOL_VERSION } from '../src/core/network/protocol';
 
 async function signInAndGetCookie(
@@ -49,6 +54,7 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
     expect(manifest.license).toBe('all rights reserved');
     expect(manifest.capabilities).toContain('multi-party-cycles');
     expect(manifest.capabilities).toContain('portable-export');
+    expect(manifest.capabilities).toContain('open-lab-cicd');
     expect(manifest.endpoints.feed).toBe('/api/network/feed');
     expect(manifest.stats.publicItems).toBeGreaterThan(0);
 
@@ -179,9 +185,18 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
     const summary = (await summaryRes.json()) as {
       goldenFixtureCount: number;
       latestGoldenReport: { strategies: Array<{ strategyId: string }> } | null;
+      gateEvaluation: { passed: boolean; fixtureCount: number; failures: string[] } | null;
+      cicd?: {
+        workflowUrl: string;
+        stages: Array<{ id: string; label: string }>;
+      };
     };
-    expect(summary.goldenFixtureCount).toBeGreaterThan(0);
+    expect(summary.goldenFixtureCount).toBeGreaterThanOrEqual(42);
     expect(summary.latestGoldenReport?.strategies.length).toBeGreaterThan(0);
+    expect(summary.gateEvaluation?.passed).toBe(true);
+    expect(summary.gateEvaluation?.failures).toEqual([]);
+    expect(summary.cicd?.workflowUrl.endsWith('/actions/workflows/ci.yml')).toBe(true);
+    expect(summary.cicd?.stages).toHaveLength(5);
 
     const createRes = await env.app.fetch(
       new Request('http://localhost/api/collab/entries', {
@@ -242,5 +257,38 @@ describe('Open Collaborative Lab & Decentralized Network (barterverse/0.1)', () 
     expect(adminPatch.status).toBe(200);
     const updated = (await adminPatch.json()) as { entry: { status: string } };
     expect(updated.entry.status).toBe('exploring');
+  });
+
+  it('evaluates Open Lab CI gate thresholds and detects synthetic regressions', async () => {
+    const report = await runGoldenBenchmark({ db: env.ports.db });
+    const passingEval = evaluateOpenLabGate(report);
+    expect(passingEval.passed).toBe(true);
+    expect(passingEval.failures).toEqual([]);
+    expect(passingEval.fixtureCount).toBeGreaterThanOrEqual(42);
+
+    const md = formatOpenLabGateMarkdown(passingEval, {
+      environment: 'staging',
+      gitSha: '1234567abcdef',
+      protocolVersion: BARTERVERSE_PROTOCOL_VERSION,
+    });
+    expect(md).toContain('**Gate:** `PASS`');
+    expect(md).toContain('det_hybrid_rrf@v1');
+
+    // Synthetic regression: low NDCG, high dealbreaker FPR, missing det_fts_rules@v1
+    const failingReport = {
+      ...report,
+      strategies: report.strategies
+        .filter((s) => s.strategyId !== 'det_fts_rules@v1')
+        .map((s) =>
+          s.strategyId === 'det_hybrid_rrf@v1'
+            ? { ...s, ndcgAt10: 0.4, dealbreakerFalsePositiveRate: 0.35 }
+            : s
+        ),
+    };
+    const failingEval = evaluateOpenLabGate(failingReport);
+    expect(failingEval.passed).toBe(false);
+    expect(failingEval.failures.some((f) => f.includes('det_fts_rules@v1'))).toBe(true);
+    expect(failingEval.failures.some((f) => f.includes('ndcgAt10'))).toBe(true);
+    expect(failingEval.failures.some((f) => f.includes('dealbreakerFalsePositiveRate'))).toBe(true);
   });
 });

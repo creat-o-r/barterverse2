@@ -351,13 +351,45 @@ export function OpenCollabModal({
   );
   const testEntries = allEntries.filter((e) => e.kind === 'test');
   const summary = summaryQuery.data;
-  const bestStrategy = summary?.latestGoldenReport?.strategies?.[0];
+  const bestStrategy =
+    summary?.latestGoldenReport?.strategies?.find((s) => s.strategyId === 'det_hybrid_rrf@v1') ??
+    summary?.latestGoldenReport?.strategies?.[0];
+  const gate = summary?.gateEvaluation ?? null;
+  const cicd = summary?.cicd;
+  const workflowUrl = cicd?.workflowUrl ?? `${OPEN_SOURCE_REPO_URL}/actions/workflows/ci.yml`;
+  const pullsUrl = cicd?.pullsUrl ?? `${OPEN_SOURCE_REPO_URL}/pulls`;
+  const shortReleaseSha = cicd?.gitSha ? cicd.gitSha.slice(0, 7) : 'local';
+  const cicdStages = cicd?.stages ?? [
+    { id: 'fast-gate', label: 'Fast Gate + Lab' },
+    { id: 'postgres-e2e', label: 'Postgres E2E' },
+    { id: 'verify-deploy-targets', label: 'Docker + CF' },
+    { id: 'deploy-staging', label: 'Staging Smoke' },
+    { id: 'deploy-production', label: 'Prod Smoke' },
+  ];
   const manifest = manifestQuery.data;
   const peers = peersQuery.data?.peers ?? [];
 
   const githubDraftUrl = `${OPEN_SOURCE_REPO_URL}/issues/new?title=${encodeURIComponent(
     ideaTitle.trim() || '[RFC] '
   )}&body=${encodeURIComponent(ideaSummary.trim() || 'Concise summary & motivation:')}`;
+
+  const testCaseStubJson = JSON.stringify(
+    {
+      name: `${testQueryTitle.trim() || 'Query'} vs ${testCandidateTitle.trim() || 'Candidate'}`,
+      category: 'community_suggested',
+      expectedOutcome: testOutcome,
+      queryTitle: testQueryTitle.trim(),
+      candidateTitle: testCandidateTitle.trim(),
+      notes: testNotes.trim(),
+    },
+    null,
+    2
+  );
+  const testIssueDraftUrl = `${OPEN_SOURCE_REPO_URL}/issues/new?title=${encodeURIComponent(
+    `[Golden Test] ${testQueryTitle.trim() || 'Query'} ↔ ${testCandidateTitle.trim() || 'Candidate'}`
+  )}&body=${encodeURIComponent(
+    `Suggested Golden Benchmark fixture for CI (\`tests/golden/fixtures.ts\`):\n\n\`\`\`json\n${testCaseStubJson}\n\`\`\`\n`
+  )}`;
 
   return (
     <ModalDialog
@@ -396,6 +428,66 @@ export function OpenCollabModal({
               </button>
             );
           })}
+        </div>
+
+        {/* Live CI/CD Release & Gate Strip */}
+        <div
+          data-testid="open-lab-cicd-strip"
+          className="mt-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2 py-0.5 font-mono font-semibold text-[10px] text-[var(--text-secondary)]">
+              {cicd?.environment ?? 'local'}
+            </span>
+            {cicd?.commitUrl ? (
+              <a
+                href={cicd.commitUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-[10px] text-[var(--brand-primary)] hover:underline"
+                title={cicd.gitSha ?? undefined}
+              >
+                sha {shortReleaseSha}
+              </a>
+            ) : (
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                sha {shortReleaseSha}
+              </span>
+            )}
+            <span
+              data-testid="open-lab-gate-status"
+              className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+              style={
+                gate
+                  ? gate.passed
+                    ? { background: 'var(--accent-emerald-soft)', color: 'var(--accent-emerald)' }
+                    : { background: 'rgba(225, 29, 72, 0.12)', color: 'var(--accent-rose)' }
+                  : { background: 'var(--bg-surface)', color: 'var(--text-secondary)' }
+              }
+            >
+              {gate ? `CI Gate: ${gate.passed ? 'PASS' : 'FAIL'}` : 'CI Gate: Ready'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={workflowUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-[var(--brand-primary)] hover:underline"
+            >
+              <span>CI Workflow</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={pullsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+            >
+              <span>PRs</span>
+            </a>
+          </div>
         </div>
 
         {/* Panel 1: Design & Dev */}
@@ -594,30 +686,53 @@ export function OpenCollabModal({
               )}
             </div>
 
-            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-              <div className="space-y-0.5">
-                <p className="font-bold text-[var(--text-primary)]">Open Dev Quickstart (0-Docker)</p>
-                <p className="font-mono text-[11px] text-[var(--text-secondary)]">
-                  npm install &amp;&amp; npm run dev · npm run verify
-                </p>
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3 space-y-2.5 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-[var(--text-primary)]">
+                    Open Dev &amp; CI/CD Quickstart (0-Docker)
+                  </p>
+                  <p className="font-mono text-[11px] text-[var(--text-secondary)]">
+                    npm run lab:check · npm run verify · npm run pipe:status
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={`${OPEN_SOURCE_REPO_URL}/blob/main/SPEC.md`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    SPEC.md
+                  </a>
+                  <a
+                    href={`${OPEN_SOURCE_REPO_URL}/blob/main/CONTRIBUTING.md`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    CONTRIBUTING
+                  </a>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={`${OPEN_SOURCE_REPO_URL}/blob/main/SPEC.md`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
-                >
-                  SPEC.md
-                </a>
-                <a
-                  href={`${OPEN_SOURCE_REPO_URL}/blob/main/CONTRIBUTING.md`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="bv-btn bv-btn-secondary text-[11px] py-1 px-2.5"
-                >
-                  CONTRIBUTING
-                </a>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                {cicdStages.map((stage, i) => (
+                  <span key={stage.id} className="inline-flex items-center gap-1.5">
+                    <a
+                      href={stage.url ?? workflowUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      {stage.label}
+                    </a>
+                    {i < cicdStages.length - 1 ? (
+                      <span aria-hidden="true" className="text-[var(--text-muted)]">
+                        →
+                      </span>
+                    ) : null}
+                  </span>
+                ))}
               </div>
             </div>
           </div>
@@ -636,12 +751,32 @@ export function OpenCollabModal({
           <div className="pt-4 space-y-4">
             {/* Benchmark Snapshot + Optional QA Mode */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2">
+              <div className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-bold text-[var(--text-primary)]">
-                      Golden Benchmark Suite
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-bold text-[var(--text-primary)]">
+                        Golden Benchmark Suite
+                      </p>
+                      {gate ? (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                          style={
+                            gate.passed
+                              ? {
+                                  background: 'var(--accent-emerald-soft)',
+                                  color: 'var(--accent-emerald)',
+                                }
+                              : {
+                                  background: 'rgba(225, 29, 72, 0.12)',
+                                  color: 'var(--accent-rose)',
+                                }
+                          }
+                        >
+                          {gate.passed ? 'PASS' : 'FAIL'}
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="text-[11px] text-[var(--text-muted)]">
                       {summary?.goldenFixtureCount ?? '—'} fixtures
                       {bestStrategy
@@ -659,6 +794,44 @@ export function OpenCollabModal({
                     <span>{runningBenchmark ? 'Running…' : 'Run Check'}</span>
                   </button>
                 </div>
+
+                <p className="text-[10px] text-[var(--text-muted)]">
+                  Gated in CI via <code className="font-mono">npm run lab:check</code> &amp;
+                  verified live on Staging → Production.
+                </p>
+
+                {summary?.latestGoldenReport?.strategies?.length ? (
+                  <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+                    <table className="w-full text-[10px] text-left">
+                      <thead className="bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                        <tr>
+                          <th className="px-2 py-1 font-semibold">Strategy</th>
+                          <th className="px-2 py-1 font-semibold">Passed</th>
+                          <th className="px-2 py-1 font-semibold">NDCG@10</th>
+                          <th className="px-2 py-1 font-semibold">Cycle</th>
+                          <th className="px-2 py-1 font-semibold">FPR</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.latestGoldenReport.strategies.map((s) => (
+                          <tr key={s.strategyId} className="border-t border-[var(--border-default)]">
+                            <td className="px-2 py-1 font-mono text-[var(--text-primary)]">
+                              {s.strategyId}
+                            </td>
+                            <td className="px-2 py-1 font-mono">
+                              {s.passedFixtures}/{s.totalFixtures}
+                            </td>
+                            <td className="px-2 py-1 font-mono">{s.ndcgAt10.toFixed(2)}</td>
+                            <td className="px-2 py-1 font-mono">{s.cyclePrecision.toFixed(2)}</td>
+                            <td className="px-2 py-1 font-mono">
+                              {s.dealbreakerFalsePositiveRate.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
               </div>
 
               <div className="rounded-xl border border-[var(--border-default)] p-3.5 flex items-center justify-between gap-3">
@@ -687,22 +860,33 @@ export function OpenCollabModal({
               onSubmit={(e) => void handleSubmitTestCase(e)}
               className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-2.5"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-bold text-[var(--text-primary)]">
                   Suggest Collaborative Test Case
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyTestJson()}
-                  className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
-                >
-                  {copiedTestJson ? (
-                    <Check className="h-3 w-3 text-[var(--accent-emerald)]" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  <span>{copiedTestJson ? 'Copied JSON' : 'Copy Golden JSON'}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyTestJson()}
+                    className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                  >
+                    {copiedTestJson ? (
+                      <Check className="h-3 w-3 text-[var(--accent-emerald)]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedTestJson ? 'Copied JSON' : 'Copy Golden JSON'}</span>
+                  </button>
+                  <a
+                    href={testIssueDraftUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bv-btn bv-btn-ghost text-[11px] py-1 px-2"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Draft GitHub Issue</span>
+                  </a>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -815,6 +999,7 @@ export function OpenCollabModal({
                   <p className="text-[11px] text-[var(--text-muted)] font-mono">
                     {manifest?.nodeId ?? 'bv-node'} · {manifest?.protocolVersion ?? 'barterverse/0.1'} ·{' '}
                     {manifest?.mode ?? 'standalone'}
+                    {manifest?.gitSha ? ` · sha ${manifest.gitSha.slice(0, 7)}` : ''}
                   </p>
                 </div>
 

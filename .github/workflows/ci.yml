@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   fast-gate:
-    name: Fast Gate (Typecheck, Vitest, Build)
+    name: Fast Gate (Typecheck, Vitest, Open Lab Gate, Build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +36,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+      - name: Run Open Lab Golden Benchmark & Protocol Gate
+        run: npm run lab:check -- --out open-lab-report.json --github-summary
+
       - run: npm run build
 
       - uses: actions/upload-artifact@v4
@@ -44,8 +48,14 @@ jobs:
           path: dist/client
           retention-days: 1
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-lab-report
+          path: open-lab-report.json
+          retention-days: 7
+
   postgres-e2e:
-    name: Postgres 17 + Server Adapter + Playwright E2E
+    name: Postgres 17 + Server Adapter + Open Lab Smoke + Playwright E2E
     needs: fast-gate
     runs-on: ubuntu-latest
     services:
@@ -88,6 +98,7 @@ jobs:
           AUTO_SEED: "true"
           ENVIRONMENT: staging
           NODE_ENV: production
+          GIT_SHA: ${{ github.sha }}
         run: |
           npx tsx src/adapters/server.ts > server.log 2>&1 &
           SERVER_PID=$!
@@ -105,7 +116,7 @@ jobs:
             exit 1
           fi
 
-          SMOKE_BASE_URL=http://127.0.0.1:4173 npm run smoke
+          SMOKE_BASE_URL=http://127.0.0.1:4173 SMOKE_EXPECT_SHA=${{ github.sha }} SMOKE_WRITE_SUMMARY=1 SMOKE_ENV_LABEL=ci-postgres npm run smoke
           E2E_BASE_URL=http://127.0.0.1:4173 npm run test:e2e
 
       - uses: actions/upload-artifact@v4
@@ -177,6 +188,8 @@ jobs:
         env:
           SMOKE_BASE_URL: ${{ vars.DEPLOY_URL }}
           SMOKE_EXPECT_SHA: ${{ github.sha }}
+          SMOKE_WRITE_SUMMARY: "1"
+          SMOKE_ENV_LABEL: "staging"
         run: |
           test -n "$SMOKE_BASE_URL"
           npm run smoke
@@ -229,6 +242,8 @@ jobs:
         env:
           SMOKE_BASE_URL: ${{ vars.DEPLOY_URL }}
           SMOKE_EXPECT_SHA: ${{ github.sha }}
+          SMOKE_WRITE_SUMMARY: "1"
+          SMOKE_ENV_LABEL: "production"
         run: |
           test -n "$SMOKE_BASE_URL"
           npm run smoke

@@ -16,7 +16,7 @@ description: >-
    - If unrelated edits are present, stage **only** your task's files explicitly (`git add -- <paths>`).
 
 2. **Run local verification**
-   - On Windows PowerShell use `npm.cmd` / `npx.cmd`:
+   - On Windows PowerShell use `npm.cmd` / `npx.cmd` (`npm.cmd run verify` includes typecheck, Vitest, `npm run lab:check` Open Lab Golden Benchmark & protocol gate, Vite build, and Playwright E2E):
      ```powershell
      npm.cmd run verify
      npm.cmd run check:cloudflare
@@ -34,7 +34,7 @@ description: >-
    - Watch checks (`gh pr checks --watch`). If the branch falls behind or hits a merge conflict, run `gh pr update-branch` (or rebase onto `origin/main`) and re-verify.
 
 5. **Verify post-merge gated deployment**
-   - Once auto-merged, locate and watch the triggered `main` run through `Deploy to Staging` (with smoke check) and `Deploy to Production` (with smoke check):
+   - Once auto-merged, locate and watch the triggered `main` run through `Deploy to Staging` (with live Open Lab smoke check) and `Deploy to Production` (with live Open Lab smoke check):
      ```powershell
      gh run list --branch main --limit 1
      gh run watch <runId> --exit-status
