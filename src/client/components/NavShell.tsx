@@ -5,6 +5,7 @@ import {
   Brain,
   Camera,
   Compass,
+  Download,
   FolderKanban,
   LogIn,
   LogOut,
@@ -20,6 +21,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { AiStatusBadge } from './AiStatusBadge';
+import { NotificationBell } from './NotificationBell';
+import type { NotificationDTO } from '../../core/domain/types';
 import type { ListMode } from '../features/ListView';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -48,6 +51,19 @@ interface NavShellProps {
   onOpenConnectAi: () => void;
   onOpenProfile: () => void;
   pendingTradesCount: number;
+  notifications: NotificationDTO[];
+  unreadNotificationsCount: number;
+  notificationPermission: NotificationPermission;
+  isPushSubscribed: boolean;
+  isIosSafariNotInstalled: boolean;
+  pushBusy: boolean;
+  onMarkNotificationRead: (id: string) => void;
+  onMarkAllNotificationsRead: () => void;
+  onNavigateNotification: (url: string) => void;
+  onEnablePush: () => void;
+  onOpenIosGuide: () => void;
+  canInstallApp: boolean;
+  onInstallApp: () => void;
 }
 
 interface NavItemDef {
@@ -140,6 +156,19 @@ export function NavShell({
   onOpenConnectAi,
   onOpenProfile,
   pendingTradesCount,
+  notifications,
+  unreadNotificationsCount,
+  notificationPermission,
+  isPushSubscribed,
+  isIosSafariNotInstalled,
+  pushBusy,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onNavigateNotification,
+  onEnablePush,
+  onOpenIosGuide,
+  canInstallApp,
+  onInstallApp,
 }: NavShellProps) {
   const navMenuId = useId();
   const accountMenuId = useId();
@@ -251,6 +280,7 @@ export function NavShell({
     user?.role,
     Boolean(user),
     pendingTradesCount,
+    unreadNotificationsCount,
     byoConnection?.label,
     platformAiProvider,
     healthStatus,
@@ -436,6 +466,19 @@ export function NavShell({
                       })}
                     </div>
                   </div>
+                  {canInstallApp ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hidePopoverSafe(navListRef.current as PopoverEl | null);
+                        onInstallApp();
+                      }}
+                      className="bv-btn bv-btn-secondary w-full justify-start text-xs px-2.5 py-2"
+                    >
+                      <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Install App</span>
+                    </button>
+                  ) : null}
                 </li>
               </ul>
             </nav>
@@ -531,6 +574,21 @@ export function NavShell({
                     isCheckingHealth={isCheckingHealth}
                     onRefreshHealth={onRefreshHealth}
                     onOpenConnectAi={onOpenConnectAi}
+                  />
+
+                  <NotificationBell
+                    notifications={notifications}
+                    unreadCount={unreadNotificationsCount}
+                    permission={notificationPermission}
+                    isDeviceSubscribed={isPushSubscribed}
+                    isIosSafariNotInstalled={isIosSafariNotInstalled}
+                    pushBusy={pushBusy}
+                    onMarkRead={onMarkNotificationRead}
+                    onMarkAllRead={onMarkAllNotificationsRead}
+                    onNavigate={onNavigateNotification}
+                    onEnablePush={onEnablePush}
+                    onOpenIosGuide={onOpenIosGuide}
+                    onOpenSettings={onOpenProfile}
                   />
 
                   <div className="relative inline-flex items-center">
@@ -693,6 +751,20 @@ export function NavShell({
                             <Brain className="w-4 h-4 shrink-0" aria-hidden="true" />
                             <span>AI Settings</span>
                           </button>
+
+                          {canInstallApp ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                                onInstallApp();
+                              }}
+                              className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                            >
+                              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>Install App</span>
+                            </button>
+                          ) : null}
                         </div>
 
                         <div className="border-t border-[var(--border-default)] pt-2">

@@ -100,6 +100,34 @@ export const JOB_TYPES = [
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
+export const NOTIFICATION_KINDS = [
+  'trade_proposed',
+  'trade_accepted',
+  'trade_completed',
+  'trade_cancelled',
+  'trade_message',
+  'trade_rated',
+  'match_found',
+  'system',
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export interface NotificationPreferences {
+  pushEnabled: boolean;
+  tradeOffers: boolean;
+  tradeMessages: boolean;
+  tradeRatings: boolean;
+  matchAlerts: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  pushEnabled: true,
+  tradeOffers: true,
+  tradeMessages: true,
+  tradeRatings: true,
+  matchAlerts: true,
+};
+
 export interface UserPreferences {
   motivations: Motivation[];
   tradeTiming: TradeTiming;
@@ -107,6 +135,31 @@ export interface UserPreferences {
   openToChainDelivery: boolean;
   minMatchScore: number;
   autoInferPreferences: boolean;
+  notifications?: NotificationPreferences;
+}
+
+export interface NotificationDTO {
+  id: string;
+  userId: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  url: string;
+  entityType: string | null;
+  entityId: string | null;
+  actorUserId: string | null;
+  metadataJson: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface PushSubscriptionSummaryDTO {
+  id: string;
+  endpoint: string;
+  deviceLabel: string | null;
+  createdAt: string;
+  lastSuccessAt: string | null;
+  failureCount: number;
 }
 
 export interface LogisticsPreferences {
@@ -123,6 +176,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   openToChainDelivery: false,
   minMatchScore: 0.4,
   autoInferPreferences: false,
+  notifications: DEFAULT_NOTIFICATION_PREFERENCES,
 };
 
 export const DEFAULT_LOGISTICS_PREFERENCES: LogisticsPreferences = {

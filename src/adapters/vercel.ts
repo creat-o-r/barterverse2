@@ -38,6 +38,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
         to_regclass('public.collab_role_claims') AS roles_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
+        to_regclass('public.notifications') AS notifications_reg,
+        to_regclass('public.push_subscriptions') AS push_subs_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
@@ -53,6 +55,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           roles_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
+          notifications_reg?: string | null;
+          push_subs_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
@@ -63,6 +67,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.roles_reg ||
       !row?.remote_reg ||
       !row?.settings_reg ||
+      !row?.notifications_reg ||
+      !row?.push_subs_reg ||
       !row?.has_sync_col
     ) {
       await bootstrapDatabase(async (stmt) => {
@@ -412,6 +418,12 @@ export async function handleVercelRequest(request: Request): Promise<Response> {
     bootstrapPeers: parseBootstrapPeers(process.env.BOOTSTRAP_PEERS),
     allowLocalPeers: false,
     nodeSigningPrivateKey: process.env.NODE_SIGNING_PRIVATE_KEY,
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || undefined,
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() || undefined,
+    vapidSubject: process.env.VAPID_SUBJECT?.trim() || undefined,
+    waitUntil: (promise) => {
+      pendingDrains.push(promise.catch(() => undefined));
+    },
   };
   portsRef = ports;
 

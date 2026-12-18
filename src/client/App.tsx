@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavShell, type AppTab } from './components/NavShell';
 import { CollabFooter } from './components/CollabFooter';
+import { InstallAppBanner } from './components/InstallAppBanner';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer';
 import { AdminView } from './features/AdminView';
 import { AuthModal } from './features/AuthModal';
@@ -29,6 +31,8 @@ import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
 import { getStoredExperimentsMode, saveExperimentsMode } from './lib/experiments';
+import { syncAppBadge, usePushNotifications } from './lib/notifications';
+import { usePwaInstall } from './lib/pwa';
 import { getStoredQaMode, saveQaMode } from './lib/qa-mode';
 import { applyTheme, getStoredTheme, type ThemePreference } from './lib/theme';
 
@@ -51,6 +55,7 @@ export function App() {
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
   const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
+  const [targetTradeId, setTargetTradeId] = useState<string | null>(null);
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabTab, setCollabTab] = useState<CollabTab>('design');
   const [qaMode, setQaMode] = useState<boolean>(() => getStoredQaMode());
@@ -90,18 +95,76 @@ export function App() {
     });
   }, [notify]);
 
-  // Support deep-link /items/:id route
-  useEffect(() => {
-    const match = window.location.pathname.match(/^\/items\/([^/]+)$/);
-    if (match?.[1]) {
-      void api
-        .getItem(decodeURIComponent(match[1]))
-        .then((res) => setSelectedItem(res.item))
-        .catch(() => {
-          // Ignore invalid item link
-        });
+  // Support deep-link /items/:id route and query params (?tab=trades&tradeId=...)
+  const navigateToAppUrl = useCallback((rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const itemMatch = parsed.pathname.match(/^\/items\/([^/]+)$/);
+      if (itemMatch?.[1]) {
+        void api
+          .getItem(decodeURIComponent(itemMatch[1]))
+          .then((res) => setSelectedItem(res.item))
+          .catch(() => {
+            // Ignore invalid item link
+          });
+      }
+
+      const tabParam = parsed.searchParams.get('tab');
+      const modeParam = parsed.searchParams.get('mode');
+      const tradeIdParam = parsed.searchParams.get('tradeId');
+      const itemIdParam = parsed.searchParams.get('itemId');
+
+      if (tradeIdParam) {
+        setTargetTradeId(tradeIdParam);
+      }
+      if (itemIdParam) {
+        setMatchesItemId(itemIdParam);
+      }
+      if (modeParam === 'single' || modeParam === 'quick') {
+        setListMode(modeParam);
+      }
+      if (
+        tabParam === 'discover' ||
+        tabParam === 'list' ||
+        tabParam === 'matches' ||
+        tabParam === 'projects' ||
+        tabParam === 'trades' ||
+        tabParam === 'admin'
+      ) {
+        setActiveTab(tabParam);
+      } else if (tradeIdParam) {
+        setActiveTab('trades');
+      }
+    } catch {
+      // Ignore malformed deep link
     }
   }, []);
+
+  useEffect(() => {
+    navigateToAppUrl(window.location.href);
+  }, [navigateToAppUrl]);
+
+  const pwa = usePwaInstall({
+    onSwMessage: (msg) => {
+      if (msg.type === 'PUSH_RECEIVED') {
+        void qc.invalidateQueries({ queryKey: ['notifications'] });
+        void qc.invalidateQueries({ queryKey: ['trades'] });
+        if (typeof msg.unreadCount === 'number') {
+          syncAppBadge(msg.unreadCount);
+        }
+      } else if (msg.type === 'NAVIGATE_NOTIFICATION') {
+        if (msg.notificationId) {
+          void api
+            .markNotificationRead(msg.notificationId)
+            .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
+            .catch(() => undefined);
+        }
+        if (msg.url) {
+          navigateToAppUrl(msg.url);
+        }
+      }
+    },
+  });
 
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -124,6 +187,42 @@ export function App() {
     queryFn: () => api.listTrades(),
     enabled: Boolean(user),
   });
+
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications', user?.id],
+    queryFn: () => api.listNotifications(),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
+  const pushState = usePushNotifications({ user, onNotify: notify });
+
+  const notifications = notificationsQuery.data?.notifications ?? [];
+  const unreadNotificationsCount = notificationsQuery.data?.unreadCount ?? 0;
+
+  useEffect(() => {
+    if (!user) {
+      syncAppBadge(0);
+      return;
+    }
+    syncAppBadge(unreadNotificationsCount);
+  }, [user, unreadNotificationsCount]);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshNotifications = () => {
+      if (document.visibilityState === 'visible') {
+        void qc.invalidateQueries({ queryKey: ['notifications', user.id] });
+      }
+    };
+    window.addEventListener('focus', refreshNotifications);
+    document.addEventListener('visibilitychange', refreshNotifications);
+    return () => {
+      window.removeEventListener('focus', refreshNotifications);
+      document.removeEventListener('visibilitychange', refreshNotifications);
+    };
+  }, [user, qc]);
 
   const pendingTradesCount =
     tradesQuery.data?.trades.filter((t) => t.status === 'pending' || t.status === 'accepted')
@@ -153,6 +252,9 @@ export function App() {
       setActiveTab('discover');
       qc.setQueryData(['me'], null);
       qc.removeQueries({ queryKey: ['trades'] });
+      qc.removeQueries({ queryKey: ['notifications'] });
+      qc.removeQueries({ queryKey: ['push-subscriptions'] });
+      syncAppBadge(0);
       void qc.invalidateQueries();
       notify('info', 'Signed out');
     } catch (err) {
@@ -220,6 +322,26 @@ export function App() {
     setActiveTab('list');
   }
 
+  async function handleMarkNotificationRead(id: string) {
+    try {
+      const res = await api.markNotificationRead(id);
+      syncAppBadge(res.unreadCount);
+      await qc.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // Ignore transient read mark failure
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    try {
+      await api.markAllNotificationsRead();
+      syncAppBadge(0);
+      await qc.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // Ignore transient read mark failure
+    }
+  }
+
   return (
     <div className="min-h-dvh flex flex-col">
       <NavShell
@@ -243,9 +365,24 @@ export function App() {
         onOpenConnectAi={() => setConnectAiOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
         pendingTradesCount={pendingTradesCount}
+        notifications={notifications}
+        unreadNotificationsCount={unreadNotificationsCount}
+        notificationPermission={pushState.permission}
+        isPushSubscribed={pushState.isDeviceSubscribed}
+        isIosSafariNotInstalled={pushState.isIosSafariNotInstalled}
+        pushBusy={pushState.busy}
+        onMarkNotificationRead={(id) => void handleMarkNotificationRead(id)}
+        onMarkAllNotificationsRead={() => void handleMarkAllNotificationsRead()}
+        onNavigateNotification={(url) => navigateToAppUrl(url)}
+        onEnablePush={() => void pushState.enablePush()}
+        onOpenIosGuide={pwa.openIosGuide}
+        canInstallApp={pwa.canPromptInstall || pwa.needsIosInstallGuide}
+        onInstallApp={() => void pwa.promptInstall()}
       />
 
-      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 focus:outline-none">
+      <InstallAppBanner pwa={pwa} />
+
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 pb-24 sm:pb-6 focus:outline-none">
         {activeTab === 'discover' ? (
           <DiscoverView
             user={user}
@@ -323,6 +460,8 @@ export function App() {
         {activeTab === 'trades' ? (
           <TradesView
             user={user}
+            initialTradeId={targetTradeId}
+            onConsumeInitialTradeId={() => setTargetTradeId(null)}
             onRequireAuth={() => setAuthOpen(true)}
             onNotify={notify}
           />
@@ -336,6 +475,13 @@ export function App() {
         experimentsMode={experimentsMode}
         onToggleExperiments={handleToggleExperiments}
         onOpenCollab={handleOpenCollab}
+      />
+
+      <MobileBottomNav
+        activeTab={activeTab}
+        pendingTradesCount={pendingTradesCount}
+        onSelectTab={setActiveTab}
+        onOpenList={() => openList('quick')}
       />
 
       {/* Modals using native <dialog> */}
@@ -390,6 +536,8 @@ export function App() {
         user={user}
         onUserUpdated={refreshUserAndData}
         onNotify={notify}
+        pushState={pushState}
+        pwaState={pwa}
       />
 
       <OpenCollabModal

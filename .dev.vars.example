@@ -34,3 +34,8 @@ ANTHROPIC_API_KEY=
 # NODE_PROFILE=full
 # BOOTSTRAP_PEERS=
 # NODE_SIGNING_PRIVATE_KEY=
+
+# Optional PWA Web Push (VAPID P-256 keys; generate via `npm run pwa:vapid`)
+# VAPID_PUBLIC_KEY=
+# VAPID_PRIVATE_KEY=
+# VAPID_SUBJECT=mailto:notifications@barterverse.app

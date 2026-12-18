@@ -461,6 +461,39 @@ const BOOTSTRAP_STATEMENTS: string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS "remote_items_peer_updated_idx" ON "remote_items" ("peer_id", "remote_updated_at");`,
   `CREATE INDEX IF NOT EXISTS "remote_items_intent_cat_idx" ON "remote_items" ("intent", "category");`,
+
+  `CREATE TABLE IF NOT EXISTS "notifications" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "kind" text NOT NULL,
+    "title" text NOT NULL,
+    "body" text NOT NULL,
+    "url" text NOT NULL DEFAULT '/',
+    "entity_type" text,
+    "entity_id" text,
+    "actor_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
+    "metadata_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+    "read_at" timestamptz,
+    "created_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_created_idx" ON "notifications" ("user_id", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "notifications_user_read_idx" ON "notifications" ("user_id", "read_at");`,
+
+  `CREATE TABLE IF NOT EXISTS "push_subscriptions" (
+    "id" text PRIMARY KEY NOT NULL,
+    "user_id" text NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "endpoint" text NOT NULL UNIQUE,
+    "p256dh" text NOT NULL,
+    "auth" text NOT NULL,
+    "user_agent" text,
+    "device_label" text,
+    "last_success_at" timestamptz,
+    "last_failure_at" timestamptz,
+    "failure_count" integer NOT NULL DEFAULT 0,
+    "created_at" timestamptz NOT NULL DEFAULT now(),
+    "updated_at" timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE INDEX IF NOT EXISTS "push_subscriptions_user_idx" ON "push_subscriptions" ("user_id");`,
 ];
 
 export async function bootstrapDatabase(execSql: (stmt: string) => Promise<void>): Promise<void> {

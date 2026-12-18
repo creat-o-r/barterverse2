@@ -90,4 +90,9 @@ export interface AppPorts {
   allowLocalPeers?: boolean;
   nodeSigningPrivateKey?: string;
   openSourceRepo?: string;
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  vapidSubject?: string;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  pushFetch?: typeof fetch;
 }

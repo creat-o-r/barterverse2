@@ -17,7 +17,7 @@ export function CollabFooter({
   onOpenCollab,
 }: CollabFooterProps) {
   return (
-    <footer className="border-t border-[var(--border-default)]/70 bg-[var(--bg-canvas)]/80">
+    <footer className="bv-app-footer border-t border-[var(--border-default)]/70 bg-[var(--bg-canvas)]/80">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-[var(--text-muted)] sm:px-6">
         <div className="flex flex-wrap items-center gap-1.5">
           <span>all rights reserved</span>

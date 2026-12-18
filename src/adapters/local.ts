@@ -372,6 +372,12 @@ export async function createLocalTestEnvironment(opts?: {
       (opts?.allowLocalPeers ?? process.env.ALLOW_LOCAL_PEERS === 'true') &&
       resolvedEnv !== 'production',
     nodeSigningPrivateKey: opts?.nodeSigningPrivateKey ?? process.env.NODE_SIGNING_PRIVATE_KEY,
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || undefined,
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() || undefined,
+    vapidSubject: process.env.VAPID_SUBJECT?.trim() || undefined,
+    waitUntil: (promise) => {
+      void promise.catch(() => undefined);
+    },
   };
   portsRef = ports;
 
@@ -499,6 +505,15 @@ async function startLocalServer(): Promise<void> {
 
   const distClientDir = path.resolve(process.cwd(), 'dist/client');
   if (env.ports.nodeProfile !== 'protocol_only' && existsSync(distClientDir)) {
+    hostApp.use('/sw.js', async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      c.header('Service-Worker-Allowed', '/');
+    });
+    hostApp.use('/manifest.webmanifest', async (c, next) => {
+      await next();
+      c.header('Content-Type', 'application/manifest+json; charset=utf-8');
+    });
     hostApp.use('/*', serveStatic({ root: './dist/client' }));
     hostApp.get('*', async (c) => {
       if (

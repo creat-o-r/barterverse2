@@ -1,13 +1,28 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, MapPin, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import {
+  Bell,
+  BellOff,
+  BellRing,
+  CheckCircle2,
+  Download,
+  MapPin,
+  Plus,
+  Send,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
   DELIVERY_METHODS,
   MOTIVATIONS,
   TRADE_TIMINGS,
   USER_PRIVACIES,
   type DeliveryMethod,
   type Motivation,
+  type NotificationPreferences,
+  type PushSubscriptionSummaryDTO,
   type TradeTiming,
   type UserPrivacy,
 } from '../../core/domain/types';
@@ -21,6 +36,24 @@ interface ProfileModalProps {
   user: UserProfileDTO | null;
   onUserUpdated: () => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+  pushState?: {
+    permission: NotificationPermission;
+    isDeviceSubscribed: boolean;
+    isIosSafariNotInstalled: boolean;
+    pushSupportedOnServer: boolean;
+    subscriptions: PushSubscriptionSummaryDTO[];
+    busy: boolean;
+    enablePush: () => Promise<void>;
+    disablePush: () => Promise<void>;
+    removeSubscription: (id: string) => Promise<void>;
+    sendTest: () => Promise<void>;
+  };
+  pwaState?: {
+    isStandalone: boolean;
+    canPromptInstall: boolean;
+    needsIosInstallGuide: boolean;
+    promptInstall: () => Promise<unknown>;
+  };
 }
 
 export function ProfileModal({
@@ -29,6 +62,8 @@ export function ProfileModal({
   user,
   onUserUpdated,
   onNotify,
+  pushState,
+  pwaState,
 }: ProfileModalProps) {
   const qc = useQueryClient();
   const [name, setName] = useState('');
@@ -42,6 +77,9 @@ export function ProfileModal({
   const [locationSensitive, setLocationSensitive] = useState(true);
   const [maxDistanceKm, setMaxDistanceKm] = useState(25);
   const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFERENCES
+  );
   const [saving, setSaving] = useState(false);
 
   // Add location form
@@ -63,6 +101,10 @@ export function ProfileModal({
     setLocationSensitive(user.logisticsPreferences.locationSensitive ?? true);
     setMaxDistanceKm(user.logisticsPreferences.maxDistanceKm ?? 25);
     setDeliveryMethods(user.logisticsPreferences.defaultDeliveryMethods ?? ['public_meetup']);
+    setNotifPrefs({
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      ...(user.preferences.notifications ?? {}),
+    });
   }, [user, open]);
 
   const healthQuery = useQuery({
@@ -107,6 +149,7 @@ export function ProfileModal({
           openToThirdParty,
           openToChainDelivery,
           minMatchScore,
+          notifications: notifPrefs,
         },
         logisticsPreferences: {
           locationSensitive,
@@ -119,6 +162,23 @@ export function ProfileModal({
       onClose();
     } catch (err) {
       onNotify('error', 'Update failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveNotificationPrefs() {
+    setSaving(true);
+    try {
+      await api.updateMe({
+        preferences: {
+          notifications: notifPrefs,
+        },
+      });
+      await onUserUpdated();
+      onNotify('success', 'Notification preferences saved');
+    } catch (err) {
+      onNotify('error', 'Could not save alert settings', err instanceof Error ? err.message : undefined);
     } finally {
       setSaving(false);
     }
@@ -382,6 +442,187 @@ export function ProfileModal({
             </button>
           </div>
         </form>
+
+        {/* Mobile App & Notifications */}
+        <div
+          data-testid="profile-notifications-section"
+          className="border-t border-[var(--border-default)] pt-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+              <Bell className="w-4 h-4 text-[var(--brand-primary)]" />
+              Mobile App &amp; Notifications
+            </h2>
+            {pwaState ? (
+              pwaState.isStandalone ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-emerald-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-emerald)]">
+                  <Smartphone className="w-3 h-3" /> Installed PWA
+                </span>
+              ) : pwaState.canPromptInstall || pwaState.needsIosInstallGuide ? (
+                <button
+                  type="button"
+                  data-testid="profile-install-app-button"
+                  onClick={() => void pwaState.promptInstall()}
+                  className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{pwaState.needsIosInstallGuide ? 'iOS Install Guide' : 'Install App'}</span>
+                </button>
+              ) : null
+            ) : null}
+          </div>
+
+          <div className="rounded-xl bg-[var(--bg-subtle)] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs">
+                <p className="font-semibold text-[var(--text-primary)] m-0">
+                  {pushState?.isDeviceSubscribed
+                    ? 'Push alerts active on this device'
+                    : pushState?.isIosSafariNotInstalled
+                      ? 'Install to Home Screen for iOS Push'
+                      : pushState?.permission === 'denied'
+                        ? 'Browser notification permission blocked'
+                        : pushState?.permission === 'granted'
+                          ? 'Browser notifications allowed'
+                          : 'Enable device push notifications'}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)] m-0 mt-0.5">
+                  {pushState?.pushSupportedOnServer
+                    ? 'VAPID Web Push is configured for background delivery.'
+                    : 'In-app alerts active; configure VAPID keys for background Web Push.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pushState?.isDeviceSubscribed ? (
+                  <button
+                    type="button"
+                    disabled={pushState.busy}
+                    onClick={() => void pushState.disablePush()}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
+                  >
+                    <BellOff className="w-3.5 h-3.5" />
+                    <span>Pause device</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="profile-enable-push-button"
+                    disabled={pushState?.busy || pushState?.permission === 'denied'}
+                    onClick={() => void pushState?.enablePush()}
+                    className="bv-btn bv-btn-primary text-xs py-1.5 px-2.5"
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
+                    <span>{pushState?.busy ? 'Working…' : 'Enable Push'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="profile-test-notification-button"
+                  disabled={pushState?.busy}
+                  onClick={() => void pushState?.sendTest()}
+                  className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send Test</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.pushEnabled}
+                  onChange={(e) =>
+                    setNotifPrefs((p) => ({ ...p, pushEnabled: e.target.checked }))
+                  }
+                />
+                <span>Allow push notifications</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.tradeOffers}
+                  onChange={(e) =>
+                    setNotifPrefs((p) => ({ ...p, tradeOffers: e.target.checked }))
+                  }
+                />
+                <span>Trade offers &amp; status updates</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.tradeMessages}
+                  onChange={(e) =>
+                    setNotifPrefs((p) => ({ ...p, tradeMessages: e.target.checked }))
+                  }
+                />
+                <span>New trade chat messages</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.tradeRatings}
+                  onChange={(e) =>
+                    setNotifPrefs((p) => ({ ...p, tradeRatings: e.target.checked }))
+                  }
+                />
+                <span>New ratings &amp; feedback</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.matchAlerts}
+                  onChange={(e) =>
+                    setNotifPrefs((p) => ({ ...p, matchAlerts: e.target.checked }))
+                  }
+                />
+                <span>High-fit match alerts</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                data-testid="profile-save-notifications-button"
+                disabled={saving}
+                onClick={() => void handleSaveNotificationPrefs()}
+                className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
+              >
+                {saving ? 'Saving…' : 'Save Alert Settings'}
+              </button>
+            </div>
+
+            {pushState && pushState.subscriptions.length > 0 ? (
+              <div className="border-t border-[var(--border-default)] pt-2 space-y-1.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Registered Devices ({pushState.subscriptions.length})
+                </span>
+                {pushState.subscriptions.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      <strong>{sub.deviceLabel || 'Web Device'}</strong>
+                      <span className="text-[var(--text-muted)] ml-1.5">
+                        {new URL(sub.endpoint).host}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void pushState.removeSubscription(sub.id)}
+                      className="bv-btn bv-btn-ghost p-1 text-[var(--accent-rose)]"
+                      aria-label={`Remove ${sub.deviceLabel || 'device'}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
 
         {/* Saved Locations */}
         <div className="border-t border-[var(--border-default)] pt-4 space-y-3">

@@ -65,6 +65,9 @@ export interface WorkerEnv {
   NODE_PROFILE?: string;
   BOOTSTRAP_PEERS?: string;
   NODE_SIGNING_PRIVATE_KEY?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 interface RoomMessageRow {
@@ -107,6 +110,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
         to_regclass('public.network_peers') AS peers_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
+        to_regclass('public.notifications') AS notifications_reg,
+        to_regclass('public.push_subscriptions') AS push_subs_reg,
         EXISTS (
           SELECT 1
           FROM information_schema.columns
@@ -123,6 +128,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
           peers_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
+          notifications_reg?: string | null;
+          push_subs_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
@@ -133,6 +140,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
       !row?.peers_reg ||
       !row?.remote_reg ||
       !row?.settings_reg ||
+      !row?.notifications_reg ||
+      !row?.push_subs_reg ||
       !row?.has_sync_col
     ) {
       await bootstrapDatabase(async (stmt) => {
@@ -634,6 +643,14 @@ async function createWorkerPorts(
       .filter(Boolean),
     allowLocalPeers: false,
     nodeSigningPrivateKey: env.NODE_SIGNING_PRIVATE_KEY,
+    vapidPublicKey: env.VAPID_PUBLIC_KEY?.trim() || undefined,
+    vapidPrivateKey: env.VAPID_PRIVATE_KEY?.trim() || undefined,
+    vapidSubject: env.VAPID_SUBJECT?.trim() || undefined,
+    waitUntil: (promise) => {
+      const tracked = promise.catch(() => undefined);
+      backgroundTasks.push(tracked);
+      ctx.waitUntil(tracked);
+    },
   };
   portsRef = ports;
 
