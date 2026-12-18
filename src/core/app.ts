@@ -334,7 +334,8 @@ export function createApp(ports: AppPorts) {
     const locations = await db
       .select()
       .from(userLocations)
-      .where(eq(userLocations.userId, u.id));
+      .where(eq(userLocations.userId, u.id))
+      .orderBy(desc(userLocations.isDefault), desc(userLocations.createdAt));
     return {
       id: u.id,
       name: u.name,
@@ -706,6 +707,8 @@ export function createApp(ports: AppPorts) {
     isDefault: z.boolean().optional().default(false),
   });
 
+  const updateLocationSchema = createLocationSchema.partial();
+
   const createBlockSchema = z.object({
     blockedUserId: z.string().min(1),
     reason: z.string().max(500).optional().default(''),
@@ -1059,6 +1062,38 @@ export function createApp(ports: AppPorts) {
         201
       );
     })
+    .patch('/api/me/locations/:id', zValidator('json', updateLocationSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const id = c.req.param('id');
+      const [existing] = await db
+        .select()
+        .from(userLocations)
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .limit(1);
+      if (!existing) return c.json({ error: 'Location not found' }, 404);
+
+      const body = c.req.valid('json');
+      if (body.isDefault === true) {
+        await db
+          .update(userLocations)
+          .set({ isDefault: false })
+          .where(eq(userLocations.userId, me.id));
+      }
+      const [updated] = await db
+        .update(userLocations)
+        .set({
+          ...(body.label !== undefined ? { label: body.label.trim() } : {}),
+          ...(body.displayArea !== undefined ? { displayArea: body.displayArea.trim() } : {}),
+          ...(body.lat !== undefined ? { lat: body.lat } : {}),
+          ...(body.lng !== undefined ? { lng: body.lng } : {}),
+          ...(body.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
+        })
+        .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)))
+        .returning();
+
+      return c.json({ location: { ...updated, createdAt: toIsoString(updated.createdAt)! } });
+    })
     .delete('/api/me/locations/:id', async (c) => {
       const me = await getSessionUser(c);
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
@@ -1067,6 +1102,119 @@ export function createApp(ports: AppPorts) {
         .delete(userLocations)
         .where(and(eq(userLocations.id, id), eq(userLocations.userId, me.id)));
       return c.json({ ok: true });
+    })
+    .get('/api/locations/search', async (c) => {
+      const rawQ = (c.req.query('q') ?? '').trim().slice(0, 120);
+      if (rawQ.length < 2) {
+        return c.json({ results: [] });
+      }
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ results: [] });
+      }
+      try {
+        const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(rawQ)}`;
+        const res = await fetch(nominatimUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) return c.json({ results: [] });
+        const rows = (await res.json()) as Array<{
+          lat?: string;
+          lon?: string;
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        }>;
+        const results = rows
+          .map((row) => {
+            const lat = Number(row.lat);
+            const lng = Number(row.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const addr = row.address ?? {};
+            const locality =
+              addr.neighbourhood ||
+              addr.suburb ||
+              addr.city_district ||
+              addr.city ||
+              addr.town ||
+              addr.village ||
+              row.name ||
+              (row.display_name ? row.display_name.split(',')[0]?.trim() : '');
+            const regionParts = [addr.city, addr.state, addr.country].filter(
+              (p, i, arr) => Boolean(p) && p !== locality && arr.indexOf(p) === i
+            );
+            const displayArea = locality || 'Selected Area';
+            return {
+              displayArea,
+              subtitle: regionParts.join(', ') || row.display_name || displayArea,
+              lat: Math.round(lat * 10000) / 10000,
+              lng: Math.round(lng * 10000) / 10000,
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        return c.json({ results });
+      } catch {
+        return c.json({ results: [] });
+      }
+    })
+    .get('/api/locations/reverse', async (c) => {
+      const lat = Number(c.req.query('lat'));
+      const lng = Number(c.req.query('lng'));
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return c.json({ error: 'Valid lat (-90..90) and lng (-180..180) are required' }, 400);
+      }
+      const roundedLat = Math.round(lat * 10000) / 10000;
+      const roundedLng = Math.round(lng * 10000) / 10000;
+      const isTestEnv =
+        ports.environment === 'test' ||
+        (typeof process !== 'undefined' &&
+          (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'));
+      if (isTestEnv) {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
+      try {
+        const reverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=${encodeURIComponent(String(roundedLat))}&lon=${encodeURIComponent(String(roundedLng))}`;
+        const res = await fetch(reverseUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'BarterVerse/2.0 (community-barter-locator)',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) {
+          return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+        }
+        const data = (await res.json()) as {
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        };
+        const addr = data.address ?? {};
+        const neighborhood =
+          addr.neighbourhood || addr.suburb || addr.city_district || addr.town || addr.village;
+        const city = addr.city || addr.state || addr.country;
+        const displayArea =
+          neighborhood && city && neighborhood !== city
+            ? `${neighborhood}, ${city}`
+            : neighborhood || city || data.name || 'My Neighborhood';
+        return c.json({ displayArea, lat: roundedLat, lng: roundedLng });
+      } catch {
+        return c.json({ displayArea: 'My Neighborhood', lat: roundedLat, lng: roundedLng });
+      }
     })
     .get('/api/me/blocks', async (c) => {
       const me = await getSessionUser(c);

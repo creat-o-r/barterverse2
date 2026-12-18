@@ -67,52 +67,61 @@ export function CollabFooter({
             </button>
           </div>
 
-          {qaMode ? (
-            <button
-              type="button"
-              onClick={() => onOpenCollab('test')}
-              className="mr-1 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--brand-soft-fg)] cursor-pointer border-0"
-              title="Optional QA Mode is active — click to configure in Test Lab"
-            >
-              QA on
-            </button>
+          {experimentsMode ? (
+            <>
+              {qaMode ? (
+                <button
+                  type="button"
+                  data-testid="footer-collab-qa"
+                  onClick={() => onOpenCollab('test')}
+                  className="mr-1 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--brand-soft-fg)] cursor-pointer border-0"
+                  title="Optional QA Mode is active — click to configure in Test Lab"
+                >
+                  QA on
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="footer-collab-design"
+                onClick={() => onOpenCollab('design')}
+                className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
+              >
+                <GitBranch className="h-3 w-3" />
+                <span>Co-Design</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="footer-collab-growth"
+                onClick={() => onOpenCollab('growth')}
+                className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
+              >
+                <Users className="h-3 w-3" />
+                <span>Roles</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="footer-collab-test"
+                onClick={() => onOpenCollab('test')}
+                className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
+              >
+                <FlaskConical className="h-3 w-3" />
+                <span>Test Lab</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="footer-collab-network"
+                onClick={() => onOpenCollab('network')}
+                className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
+              >
+                <Network className="h-3 w-3" />
+                <span>Network</span>
+              </button>
+            </>
           ) : null}
-
-          <button
-            type="button"
-            onClick={() => onOpenCollab('design')}
-            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-          >
-            <GitBranch className="h-3 w-3" />
-            <span>Co-Design</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenCollab('growth')}
-            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-          >
-            <Users className="h-3 w-3" />
-            <span>Roles</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenCollab('test')}
-            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-          >
-            <FlaskConical className="h-3 w-3" />
-            <span>Test Lab</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenCollab('network')}
-            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-          >
-            <Network className="h-3 w-3" />
-            <span>Network</span>
-          </button>
         </div>
       </div>
     </footer>
