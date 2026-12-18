@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowRight,
+  Camera,
   Filter,
   Gift,
   Globe,
@@ -107,6 +108,7 @@ export function DiscoverView({
     deliveryMethod: '',
     minScore: null,
     sort: 'newest',
+    hasImages: false,
     page: 1,
     limit: 20,
     ownerId: '',
@@ -114,14 +116,20 @@ export function DiscoverView({
 
   const isMyListings = Boolean(experimentsMode && user && filters.ownerId === user.id);
 
+  const effectiveFilters: ItemsFilterParams = {
+    ...filters,
+    photosFirst: experimentsMode && !isMyListings ? true : undefined,
+    hasImages: experimentsMode && filters.hasImages ? true : undefined,
+  };
+
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['items', filters],
-    queryFn: () => api.listItems(filters),
+    queryKey: ['items', effectiveFilters],
+    queryFn: () => api.listItems(effectiveFilters),
   });
 
   const myItemsSummaryQuery = useQuery({
     queryKey: ['items', 'my-summary', user?.id],
-    queryFn: () => api.listItems({ ownerId: user!.id, limit: 100 }),
+    queryFn: () => api.listItems({ ownerId: user!.id, limit: 50 }),
     enabled: Boolean(isMyListings && user?.id),
   });
 
@@ -136,6 +144,7 @@ export function DiscoverView({
       ...prev,
       q: '',
       intent: '',
+      hasImages: false,
       category: '',
       itemKind: '',
       condition: '',
@@ -155,7 +164,9 @@ export function DiscoverView({
     filters.maxDistanceKm,
     filters.minScore,
   ].filter((v) => v !== undefined && v !== null && v !== '').length;
-  const hasAnyActiveFilter = Boolean(filters.q || filters.intent || activeAdvancedFilterCount > 0);
+  const hasAnyActiveFilter = Boolean(
+    filters.q || filters.intent || activeAdvancedFilterCount > 0 || (experimentsMode && filters.hasImages)
+  );
   const activeSearchText = filters.q || searchInput.trim();
   const isDraftConversational =
     experimentsMode && activeSearchText.length >= 3 && isConversationalListingQuery(activeSearchText);
@@ -418,15 +429,35 @@ export function DiscoverView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setFilters((p) => ({ ...p, intent: '', ownerId: '', page: 1 }))}
+              onClick={() =>
+                setFilters((p) => ({ ...p, intent: '', ownerId: '', hasImages: false, page: 1 }))
+              }
               className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                !filters.intent && !filters.ownerId
+                !filters.intent && !filters.ownerId && !(experimentsMode && filters.hasImages)
                   ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                   : 'bv-btn-secondary'
               }`}
             >
               All Listings
             </button>
+            {experimentsMode ? (
+              <button
+                type="button"
+                data-testid="filter-with-photos"
+                aria-pressed={Boolean(filters.hasImages)}
+                onClick={() =>
+                  setFilters((p) => ({ ...p, hasImages: !p.hasImages, page: 1 }))
+                }
+                className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                  filters.hasImages
+                    ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                    : 'bv-btn-secondary'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>With Photos</span>
+              </button>
+            ) : null}
             {ITEM_INTENTS.map((intent) => {
               const label =
                 intent === 'offer_trade'
@@ -760,7 +791,9 @@ export function DiscoverView({
                       type="button"
                       onClick={() => onSelectItem(item)}
                       aria-label={`View ${item.name} photos`}
-                      className="relative aspect-[16/9] w-full overflow-hidden bg-[var(--bg-subtle)] border-0 border-b border-[var(--border-default)] p-0 cursor-pointer block"
+                      className={`relative ${
+                        experimentsMode ? 'aspect-[4/3]' : 'aspect-[16/9]'
+                      } w-full overflow-hidden bg-[var(--bg-subtle)] border-0 border-b border-[var(--border-default)] p-0 cursor-pointer block`}
                     >
                       <img
                         src={item.imageUrls[0]}
@@ -768,6 +801,28 @@ export function DiscoverView({
                         className="w-full h-full object-cover transition-transform duration-200 hover:scale-[1.02]"
                         loading="lazy"
                       />
+                      {experimentsMode ? (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/60 via-black/15 to-transparent"
+                          />
+                          <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm"
+                              style={{ backgroundColor: badge.bg, color: badge.fg }}
+                            >
+                              <BadgeIcon className="w-3 h-3" />
+                              {badgeText}
+                            </span>
+                            {isOwn && !isMyListings ? (
+                              <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-black/70 text-white">
+                                Yours
+                              </span>
+                            ) : null}
+                          </div>
+                        </>
+                      ) : null}
                       {item.imageUrls.length > 1 ? (
                         <span className="absolute bottom-2 right-2 rounded-full bg-black/70 text-white px-2 py-0.5 text-[10px] font-bold">
                           {item.imageUrls.length} photos
@@ -782,30 +837,43 @@ export function DiscoverView({
                         : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                          style={{ backgroundColor: badge.bg, color: badge.fg }}
-                        >
-                          <BadgeIcon className="w-3 h-3" />
-                          {badgeText}
-                        </span>
-                        {experimentsMode && isOwn && !isMyListings ? (
-                          <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-secondary)]">
-                            Yours
+                    {!(experimentsMode && item.imageUrls[0]) ? (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                            style={{ backgroundColor: badge.bg, color: badge.fg }}
+                          >
+                            <BadgeIcon className="w-3 h-3" />
+                            {badgeText}
                           </span>
-                        ) : null}
+                          {experimentsMode && isOwn && !isMyListings ? (
+                            <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-secondary)]">
+                              Yours
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="text-[11px] font-medium text-[var(--text-muted)] inline-flex items-center gap-1">
+                          {item.itemKind === 'digital' || item.itemKind === 'service' ? (
+                            <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
+                          ) : (
+                            <Wrench className="w-3 h-3" />
+                          )}
+                          {item.category}
+                        </span>
                       </div>
-                      <span className="text-[11px] font-medium text-[var(--text-muted)] inline-flex items-center gap-1">
-                        {item.itemKind === 'digital' || item.itemKind === 'service' ? (
-                          <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
-                        ) : (
-                          <Wrench className="w-3 h-3" />
-                        )}
-                        {item.category}
-                      </span>
-                    </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+                        <span className="inline-flex items-center gap-1">
+                          {item.itemKind === 'digital' || item.itemKind === 'service' ? (
+                            <Globe className="w-3 h-3 text-[var(--brand-primary)]" />
+                          ) : (
+                            <Wrench className="w-3 h-3" />
+                          )}
+                          {item.category}
+                        </span>
+                      </div>
+                    )}
 
                     <button
                       type="button"
@@ -857,6 +925,18 @@ export function DiscoverView({
                         </span>
                       ) : null}
                     </div>
+
+                    {isMyListings && isOwn && item.imageUrls.length === 0 ? (
+                      <button
+                        type="button"
+                        data-testid="nudge-add-photo"
+                        onClick={() => onSelectItem(item)}
+                        className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/40 hover:border-[var(--brand-primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--brand-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>+ Add photo to feature in Browse</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 

@@ -546,6 +546,54 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await signInAsDemo(page, 'Alice');
 
+    // Ensure at least one photo listing and one newer text-only listing exist, then check Browse photo priority
+    const upRes = await page.request.post('/api/uploads', {
+      multipart: {
+        file: { name: 'exp.png', mimeType: 'image/png', buffer: TINY_PNG },
+      },
+    });
+    expect(upRes.status()).toBe(201);
+    const uploaded = (await upRes.json()) as { url: string };
+    const photoItemRes = await page.request.post('/api/items', {
+      data: {
+        intent: 'offer_trade',
+        itemKind: 'physical',
+        category: 'Electronics',
+        name: `Featured Photo Gear ${Date.now()}`,
+        description: 'Photographed gear that should appear first in Browse.',
+        imageUrls: [uploaded.url],
+      },
+    });
+    expect(photoItemRes.status()).toBe(201);
+
+    const textWantRes = await page.request.post('/api/items', {
+      data: {
+        intent: 'want',
+        itemKind: 'physical',
+        category: 'Electronics',
+        name: `Newer Text Want ${Date.now()}`,
+        description: 'Newer text-only want that should appear after photo listings.',
+        imageUrls: [],
+      },
+    });
+    expect(textWantRes.status()).toBe(201);
+
+    await page.reload();
+    await expect(page.locator('main article').first()).toBeVisible();
+    await expect(
+      page.locator('main article').first().locator('img[src^="/api/uploads/"]')
+    ).toHaveCount(1);
+
+    const withPhotosBtn = page.getByTestId('filter-with-photos');
+    await withPhotosBtn.click();
+    await expect(withPhotosBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('main article').first()).toBeVisible();
+    await expect(
+      page.locator('main article:not(:has(img[src^="/api/uploads/"]))')
+    ).toHaveCount(0);
+    await withPhotosBtn.click();
+    await expect(withPhotosBtn).toHaveAttribute('aria-pressed', 'false');
+
     // Empty search -> Post as Want with AI
     const query = `Eurorack Synth Case ${Date.now()}`;
     const searchInput = page.getByPlaceholder(/Search cameras, audio gear/i);
