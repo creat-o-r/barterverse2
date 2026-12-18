@@ -34,6 +34,8 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
     const check = await pool.query(`
       SELECT
         to_regclass('public.items') AS items_reg,
+        to_regclass('public.collab_entries') AS collab_reg,
+        to_regclass('public.collab_role_claims') AS roles_reg,
         to_regclass('public.remote_items') AS remote_reg,
         to_regclass('public.node_settings') AS settings_reg,
         EXISTS (
@@ -47,13 +49,22 @@ async function ensureBootstrapped(pool: Pool, key: string): Promise<void> {
     const row = check.rows?.[0] as
       | {
           items_reg?: string | null;
+          collab_reg?: string | null;
+          roles_reg?: string | null;
           remote_reg?: string | null;
           settings_reg?: string | null;
           has_sync_col?: boolean;
         }
       | undefined;
 
-    if (!row?.items_reg || !row?.remote_reg || !row?.settings_reg || !row?.has_sync_col) {
+    if (
+      !row?.items_reg ||
+      !row?.collab_reg ||
+      !row?.roles_reg ||
+      !row?.remote_reg ||
+      !row?.settings_reg ||
+      !row?.has_sync_col
+    ) {
       await bootstrapDatabase(async (stmt) => {
         await pool.query(stmt);
       });
