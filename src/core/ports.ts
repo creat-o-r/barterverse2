@@ -88,12 +88,27 @@ export interface StructuredLLMRequest {
   images?: MultimodalImageInput[];
 }
 
+export interface GenerateImageRequest {
+  prompt: string;
+  steps?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface GeneratedImageCandidate {
+  base64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  provider: string;
+  model: string;
+}
+
 export interface PlatformAIPort {
   providerName: string;
   isAvailable(): boolean;
   embed(texts: string[]): Promise<number[][]>;
   completeJSON<T>(opts: StructuredLLMRequest): Promise<T | null>;
   completeText?(system: string, prompt: string, tier?: 'fast' | 'frontier'): Promise<string | null>;
+  generateImage?(opts: GenerateImageRequest): Promise<GeneratedImageCandidate | null>;
 }
 
 export interface AppPorts {

@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createLocalTestEnvironment } from '../src/adapters/local';
+import {
+  buildGeneralListingImagePrompts,
+  renderProceduralListingPng,
+} from '../src/core/ai/general-listing-images';
 import { createItemWithReturnWants } from '../src/core/domain/guards';
 import {
   acceptTrade,
@@ -446,5 +450,164 @@ describe('General Listings, Specified Sub-Listings, & Partial Matches/Proposals'
     );
     expect(parsed.extractedItems.length).toBeGreaterThanOrEqual(1);
     expect(parsed.extractedItems[0].listingScope).toBe('general');
+  });
+
+  it('builds distinct currency-free image prompts and valid procedural PNGs', () => {
+    const prompts = buildGeneralListingImagePrompts({
+      title: 'Studio Lighting Pool $250 value',
+      category: 'Photography',
+      description: 'Includes stands, diffusers, and softboxes.',
+      intent: 'offer_trade',
+      itemKind: 'physical',
+      subListingNames: ['Aputure Light Dome', 'C-Stand'],
+      style: 'flat_lay',
+      customHint: 'warm wooden table',
+      count: 3,
+    });
+    expect(prompts).toHaveLength(3);
+    const uniquePrompts = new Set(prompts.map((p) => p.prompt));
+    expect(uniquePrompts.size).toBe(3);
+    for (const p of prompts) {
+      expect(p.prompt).toContain('Photography');
+      expect(p.prompt).toContain('Aputure Light Dome');
+      expect(p.prompt).toContain('warm wooden table');
+      expect(p.prompt).not.toContain('$');
+      expect(p.prompt).toMatch(/no currency symbols/i);
+    }
+
+    const png = renderProceduralListingPng({
+      title: 'Studio Lighting Pool',
+      category: 'Photography',
+      style: 'flat_lay',
+      variantIndex: 0,
+    });
+    expect(png.mimeType).toBe('image/png');
+    expect(Array.from(png.bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(png.base64.length).toBeGreaterThan(100);
+  });
+
+  it('supports POST /api/items/generate-images with auth guard, offline fallback, upload round-trip, and mock AI provider', async () => {
+    // Unauthenticated request rejected with 401
+    const unauthRes = await env.app.request('/api/items/generate-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Tool Pool',
+        category: 'Tools & DIY',
+        style: 'studio_photo',
+        count: 2,
+      }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    // Sign in as Alice
+    const loginRes = await env.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+      body: JSON.stringify({ email: 'alice@barter.local', password: 'barter1234' }),
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+
+    // Offline fallback returns valid PNG data URLs
+    const genRes = await env.app.request('/api/items/generate-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'Camera & Lighting Kit',
+        category: 'Photography',
+        description: 'Assorted stands and diffusers',
+        subListingNames: ['Softbox', 'Boom Arm'],
+        style: 'flat_lay',
+        count: 3,
+      }),
+    });
+    expect(genRes.status).toBe(200);
+    const genBody = (await genRes.json()) as {
+      provider: string;
+      candidates: Array<{
+        id: string;
+        label: string;
+        mimeType: string;
+        dataUrl: string;
+        provider: string;
+        isFallback: boolean;
+      }>;
+    };
+    expect(genBody.candidates).toHaveLength(3);
+    expect(genBody.provider).toBe('local_canvas_fallback');
+    expect(genBody.candidates[0].mimeType).toBe('image/png');
+    expect(genBody.candidates[0].dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    expect(genBody.candidates[0].isFallback).toBe(true);
+
+    // Upload the first selected candidate through POST /api/uploads
+    const base64 = genBody.candidates[0].dataUrl.split(',')[1];
+    const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+    const form = new FormData();
+    form.append('file', new Blob([bytes], { type: 'image/png' }), 'selected-1.png');
+    const uploadRes = await env.app.request('/api/uploads', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: form,
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { url: string; key: string };
+    expect(uploaded.url).toContain('/api/uploads/');
+
+    // Mock AI provider invoking ports.ai.generateImage
+    const mockPng = renderProceduralListingPng({
+      title: 'Mock',
+      category: 'Music',
+      style: 'minimal_graphic',
+      variantIndex: 1,
+    });
+    const mockCalls: string[] = [];
+    const aiEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: true,
+      ai: {
+        providerName: 'mock_image_ai',
+        isAvailable: () => true,
+        embed: async (texts) => texts.map(() => Array(384).fill(0)),
+        completeJSON: async () => null,
+        generateImage: async (req) => {
+          mockCalls.push(req.prompt);
+          return {
+            base64: mockPng.base64,
+            mimeType: 'image/png',
+            provider: 'mock_image_ai',
+            model: 'mock-flux-1',
+          };
+        },
+      },
+    });
+    try {
+      const mockLogin = await aiEnv.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+        body: JSON.stringify({ email: 'alice@barter.local', password: 'barter1234' }),
+      });
+      const mockCookie = mockLogin.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const mockGenRes = await aiEnv.app.request('/api/items/generate-images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: mockCookie },
+        body: JSON.stringify({
+          title: 'Synth Gear Pool',
+          category: 'Music & Audio',
+          style: 'studio_photo',
+          count: 2,
+        }),
+      });
+      expect(mockGenRes.status).toBe(200);
+      const mockBody = (await mockGenRes.json()) as {
+        provider: string;
+        candidates: Array<{ provider: string; model: string; isFallback: boolean }>;
+      };
+      expect(mockCalls).toHaveLength(2);
+      expect(mockBody.provider).toBe('mock_image_ai');
+      expect(mockBody.candidates.every((c) => !c.isFallback && c.model === 'mock-flux-1')).toBe(true);
+    } finally {
+      await aiEnv.close();
+    }
   });
 });

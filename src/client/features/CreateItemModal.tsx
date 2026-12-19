@@ -18,6 +18,7 @@ import {
   type ReturnWantDraft,
   type SubListingDraft,
 } from '../../core/domain/types';
+import { GeneralListingImageGenerator } from '../components/GeneralListingImageGenerator';
 import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
 import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
@@ -1245,6 +1246,21 @@ export function CreateItemForm({
               onNotify={onNotify}
               testIdPrefix="create-item"
             />
+            {listingScope === 'general' ? (
+              <GeneralListingImageGenerator
+                title={name}
+                description={description}
+                category={category}
+                intent={intent}
+                itemKind={itemKind}
+                subListingNames={subListings.map((s) => s.name).filter(Boolean)}
+                existingImageCount={imageUrls.length}
+                disabled={submitting}
+                testIdPrefix="create-item"
+                onAddImages={(urls) => setImageUrls((prev) => [...prev, ...urls].slice(0, 5))}
+                onNotify={onNotify}
+              />
+            ) : null}
             {imageUrls.length > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-3 py-2">
                 <span className="text-[11px] text-[var(--text-secondary)]">

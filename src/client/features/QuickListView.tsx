@@ -41,6 +41,7 @@ import {
   type QuickListUserDefaults,
   type RawQuickListAiResponse,
 } from '../../core/quick-list';
+import { GeneralListingImageGenerator } from '../components/GeneralListingImageGenerator';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import {
@@ -1636,6 +1637,30 @@ export function QuickListView({
                     onNotify={onNotify}
                     testIdPrefix={`quick-list-card-${idx}`}
                   />
+
+                  {(card.listingScope ?? 'specific') === 'general' ? (
+                    <GeneralListingImageGenerator
+                      compact
+                      title={card.name}
+                      description={card.description}
+                      category={card.category}
+                      intent={card.intent}
+                      itemKind={card.itemKind}
+                      subListingNames={(card.subListings ?? []).map((s) => s.name)}
+                      existingImageCount={(card.imageUrls ?? []).length}
+                      testIdPrefix={`quick-list-${idx}`}
+                      onAddImages={(urls) =>
+                        setDrafts((p) =>
+                          p.map((x, i) =>
+                            i === idx
+                              ? { ...x, imageUrls: [...(x.imageUrls ?? []), ...urls].slice(0, 5) }
+                              : x
+                          )
+                        )
+                      }
+                      onNotify={onNotify}
+                    />
+                  ) : null}
 
                   {card.itemKind !== 'digital' ? (
                     <ListingLocationsEditor
