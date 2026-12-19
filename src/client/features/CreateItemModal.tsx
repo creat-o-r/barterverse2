@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Layers, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { FileEdit, Layers, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DELIVERY_METHODS,
   FLEXIBILITIES,
@@ -21,14 +21,23 @@ import {
 import { ListingImagePicker, type UploadedImageMeta } from '../components/ListingImagePicker';
 import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
-import { api, type UserProfileDTO } from '../lib/api';
+import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
+import {
+  clearSingleItemDraft,
+  hasMeaningfulSingleItemDraft,
+  loadSingleItemDraft,
+  saveSingleItemDraft,
+} from '../lib/draft-storage';
 
 export interface CreateItemFormProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
   byoConnection?: ByoAiConnection | null;
+  initialDraftItem?: ItemDTO | null;
+  onConsumeInitialDraftItem?: () => void;
   onUserUpdated?: () => Promise<void> | void;
+  onSavedDraft?: () => void;
   onCreated: () => void;
   onCancel?: () => void;
   onOpenLocations?: () => void;
@@ -80,28 +89,43 @@ export function CreateItemForm({
   user,
   experimentsMode = false,
   byoConnection: _byoConnection,
+  initialDraftItem,
+  onConsumeInitialDraftItem,
   onUserUpdated,
+  onSavedDraft,
   onCreated,
   onCancel,
   onOpenLocations: _onOpenLocations,
   onNotify,
 }: CreateItemFormProps) {
-  const [intent, setIntent] = useState<ItemIntent>('offer_trade');
-  const [listingScope, setListingScope] = useState<ListingScope>('specific');
-  const [parentItemId, setParentItemId] = useState('');
-  const [subListings, setSubListings] = useState<SubListingDraft[]>([]);
-  const [itemKind, setItemKind] = useState<ItemKind>('physical');
-  const [flexibility, setFlexibility] = useState<Flexibility>('category');
-  const [condition, setCondition] = useState<ItemCondition>('good');
-  const [category, setCategory] = useState('Electronics');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(() =>
-    user?.logisticsPreferences?.defaultDeliveryMethods?.length
-      ? [...user.logisticsPreferences.defaultDeliveryMethods]
-      : ['public_meetup']
+  const restoredRef = useRef(loadSingleItemDraft(user?.id));
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(
+    () => restoredRef.current?.editingDraftId ?? null
   );
-  const deliveryTouchedRef = useRef(false);
+  const [intent, setIntent] = useState<ItemIntent>(() => restoredRef.current?.intent ?? 'offer_trade');
+  const [listingScope, setListingScope] = useState<ListingScope>(
+    () => restoredRef.current?.listingScope ?? 'specific'
+  );
+  const [parentItemId, setParentItemId] = useState(() => restoredRef.current?.parentItemId ?? '');
+  const [subListings, setSubListings] = useState<SubListingDraft[]>(
+    () => restoredRef.current?.subListings ?? []
+  );
+  const [itemKind, setItemKind] = useState<ItemKind>(() => restoredRef.current?.itemKind ?? 'physical');
+  const [flexibility, setFlexibility] = useState<Flexibility>(
+    () => restoredRef.current?.flexibility ?? 'category'
+  );
+  const [condition, setCondition] = useState<ItemCondition>(() => restoredRef.current?.condition ?? 'good');
+  const [category, setCategory] = useState(() => restoredRef.current?.category ?? 'Electronics');
+  const [name, setName] = useState(() => restoredRef.current?.name ?? '');
+  const [description, setDescription] = useState(() => restoredRef.current?.description ?? '');
+  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(() =>
+    restoredRef.current?.deliveryMethods?.length
+      ? [...restoredRef.current.deliveryMethods]
+      : user?.logisticsPreferences?.defaultDeliveryMethods?.length
+        ? [...user.logisticsPreferences.defaultDeliveryMethods]
+        : ['public_meetup']
+  );
+  const deliveryTouchedRef = useRef(Boolean(restoredRef.current));
   useEffect(() => {
     if (deliveryTouchedRef.current) return;
     const defaults = user?.logisticsPreferences?.defaultDeliveryMethods;
@@ -110,6 +134,7 @@ export function CreateItemForm({
     }
   }, [user?.logisticsPreferences?.defaultDeliveryMethods]);
   const [locations, setLocations] = useState<ItemLocationEntry[]>(() => {
+    if (restoredRef.current) return restoredRef.current.locations;
     const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
     return def
       ? [
@@ -123,7 +148,7 @@ export function CreateItemForm({
         ]
       : [];
   });
-  const locationsTouchedRef = useRef(false);
+  const locationsTouchedRef = useRef(Boolean(restoredRef.current));
   useEffect(() => {
     if (locationsTouchedRef.current || locations.length > 0) return;
     const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
@@ -139,10 +164,10 @@ export function CreateItemForm({
       ]);
     }
   }, [user?.locations, locations.length]);
-  const [logisticsNotes, setLogisticsNotes] = useState(
-    () => user?.logisticsPreferences?.locationNotes ?? ''
+  const [logisticsNotes, setLogisticsNotes] = useState(() =>
+    restoredRef.current ? restoredRef.current.logisticsNotes : (user?.logisticsPreferences?.locationNotes ?? '')
   );
-  const logisticsNotesTouchedRef = useRef(false);
+  const logisticsNotesTouchedRef = useRef(Boolean(restoredRef.current));
   useEffect(() => {
     if (logisticsNotesTouchedRef.current || logisticsNotes) return;
     const defaultNote = user?.logisticsPreferences?.locationNotes;
@@ -150,23 +175,276 @@ export function CreateItemForm({
       setLogisticsNotes(defaultNote);
     }
   }, [user?.logisticsPreferences?.locationNotes, logisticsNotes]);
-  const [availableFrom, setAvailableFrom] = useState('');
-  const [availableUntil, setAvailableUntil] = useState('');
-  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [availableFrom, setAvailableFrom] = useState(() => restoredRef.current?.availableFrom ?? '');
+  const [availableUntil, setAvailableUntil] = useState(() => restoredRef.current?.availableUntil ?? '');
+  const [imageUrls, setImageUrls] = useState<string[]>(() => restoredRef.current?.imageUrls ?? []);
   const [imageMetaByUrl, setImageMetaByUrl] = useState<Record<string, UploadedImageMeta>>({});
 
   // Specifications key/value list
-  const [specs, setSpecs] = useState<Array<{ key: string; val: string }>>([]);
+  const [specs, setSpecs] = useState<Array<{ key: string; val: string }>>(
+    () => restoredRef.current?.specs ?? []
+  );
 
   // Inline Linked Return-Wants ("What would you take in return?")
-  const [desiredSummary, setDesiredSummary] = useState('');
-  const [desiredCategories, setDesiredCategories] = useState<string[]>([]);
-  const [returnWants, setReturnWants] = useState<ReturnWantDraft[]>([
-    { name: '', category: 'Electronics', flexibility: 'category' },
+  const [desiredSummary, setDesiredSummary] = useState(() => restoredRef.current?.desiredSummary ?? '');
+  const [desiredCategories, setDesiredCategories] = useState<string[]>(
+    () => restoredRef.current?.desiredCategories ?? []
+  );
+  const [returnWants, setReturnWants] = useState<ReturnWantDraft[]>(() =>
+    restoredRef.current?.returnWants?.length
+      ? restoredRef.current.returnWants
+      : [{ name: '', category: 'Electronics', flexibility: 'category' }]
+  );
+
+  const [submittingMode, setSubmittingMode] = useState<'publish' | 'draft' | null>(null);
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [hasAutosaved, setHasAutosaved] = useState(() => Boolean(restoredRef.current));
+  const submitting = submittingMode !== null;
+
+  const skipNextAutosaveRef = useRef(false);
+  const formSnapshotRef = useRef({
+    editingDraftId,
+    intent,
+    listingScope,
+    parentItemId,
+    subListings,
+    itemKind,
+    flexibility,
+    condition,
+    category,
+    name,
+    description,
+    deliveryMethods,
+    locations,
+    logisticsNotes,
+    availableFrom,
+    availableUntil,
+    imageUrls,
+    specs,
+    desiredSummary,
+    desiredCategories,
+    returnWants,
+  });
+  formSnapshotRef.current = {
+    editingDraftId,
+    intent,
+    listingScope,
+    parentItemId,
+    subListings,
+    itemKind,
+    flexibility,
+    condition,
+    category,
+    name,
+    description,
+    deliveryMethods,
+    locations,
+    logisticsNotes,
+    availableFrom,
+    availableUntil,
+    imageUrls,
+    specs,
+    desiredSummary,
+    desiredCategories,
+    returnWants,
+  };
+
+  const resetFormState = useCallback(() => {
+    skipNextAutosaveRef.current = true;
+    clearSingleItemDraft(user?.id);
+    setHasAutosaved(false);
+    setEditingDraftId(null);
+    setIntent('offer_trade');
+    setName('');
+    setDescription('');
+    setDesiredSummary('');
+    setDesiredCategories([]);
+    setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category' }]);
+    setSubListings([]);
+    setParentItemId('');
+    setListingScope('specific');
+    setItemKind('physical');
+    setFlexibility('category');
+    setCondition('good');
+    setCategory('Electronics');
+    setImageUrls([]);
+    setSpecs([]);
+    setAvailableFrom('');
+    setAvailableUntil('');
+    const defaultNote = user?.logisticsPreferences?.locationNotes ?? '';
+    setLogisticsNotes(defaultNote);
+    logisticsNotesTouchedRef.current = false;
+    const defaultMethods = user?.logisticsPreferences?.defaultDeliveryMethods;
+    setDeliveryMethods(defaultMethods?.length ? [...defaultMethods] : ['public_meetup']);
+    deliveryTouchedRef.current = false;
+    const defLoc = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    setLocations(
+      defLoc
+        ? [
+            {
+              locationId: defLoc.id,
+              label: defLoc.label,
+              displayArea: defLoc.displayArea,
+              lat: defLoc.lat ?? null,
+              lng: defLoc.lng ?? null,
+            },
+          ]
+        : []
+    );
+    locationsTouchedRef.current = false;
+  }, [user?.locations, user?.logisticsPreferences?.defaultDeliveryMethods, user?.logisticsPreferences?.locationNotes, user?.id]);
+
+  // Debounced autosave
+  useEffect(() => {
+    if (!user?.id) return;
+    skipNextAutosaveRef.current = false;
+    const snapshot = {
+      editingDraftId,
+      intent,
+      listingScope,
+      parentItemId,
+      subListings,
+      itemKind,
+      flexibility,
+      condition,
+      category,
+      name,
+      description,
+      deliveryMethods,
+      locations,
+      logisticsNotes,
+      availableFrom,
+      availableUntil,
+      imageUrls,
+      specs,
+      desiredSummary,
+      desiredCategories,
+      returnWants,
+    };
+    const timer = window.setTimeout(() => {
+      const meaningful = hasMeaningfulSingleItemDraft(snapshot);
+      saveSingleItemDraft(user.id, snapshot);
+      setHasAutosaved(meaningful);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    user?.id,
+    editingDraftId,
+    intent,
+    listingScope,
+    parentItemId,
+    subListings,
+    itemKind,
+    flexibility,
+    condition,
+    category,
+    name,
+    description,
+    deliveryMethods,
+    locations,
+    logisticsNotes,
+    availableFrom,
+    availableUntil,
+    imageUrls,
+    specs,
+    desiredSummary,
+    desiredCategories,
+    returnWants,
   ]);
 
-  const [submitting, setSubmitting] = useState(false);
-  const [autoFilling, setAutoFilling] = useState(false);
+  // Synchronous flush on unmount so switching between Quick-List & Single Item never loses data
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    return () => {
+      if (skipNextAutosaveRef.current) return;
+      saveSingleItemDraft(userId, formSnapshotRef.current);
+    };
+  }, [user?.id]);
+
+  // Hydrate form when user clicks "Edit in Form" on a saved draft
+  const lastLoadedDraftIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialDraftItem) {
+      lastLoadedDraftIdRef.current = null;
+      return;
+    }
+    if (lastLoadedDraftIdRef.current === initialDraftItem.id) return;
+    lastLoadedDraftIdRef.current = initialDraftItem.id;
+    onConsumeInitialDraftItem?.();
+
+    const applyDraft = (it: ItemDTO) => {
+      setEditingDraftId(it.id);
+      setIntent(it.intent);
+      setListingScope(it.listingScope ?? 'specific');
+      setParentItemId(it.parentItemId ?? '');
+      setSubListings(
+        (it.subListings ?? []).map((s) => ({
+          name: s.name,
+          category: s.category,
+          description: s.description,
+          itemKind: s.itemKind,
+          flexibility: s.flexibility,
+          condition: s.condition,
+          specifications: s.specifications ?? {},
+          estimatedValueTier: s.estimatedValueTier,
+        }))
+      );
+      setItemKind(it.itemKind);
+      setFlexibility(it.flexibility);
+      setCondition(it.condition);
+      setCategory(mapCanonicalCategoryToCreateForm(it.category));
+      setName(it.name);
+      setDescription(it.description);
+      deliveryTouchedRef.current = true;
+      setDeliveryMethods(it.deliveryMethods?.length ? [...it.deliveryMethods] : ['public_meetup']);
+      locationsTouchedRef.current = true;
+      setLocations(
+        it.locations && it.locations.length > 0
+          ? it.locations.map((l) => ({ ...l }))
+          : it.displayArea
+            ? [
+                {
+                  locationId: it.locationId,
+                  label: null,
+                  displayArea: it.displayArea,
+                  lat: it.lat,
+                  lng: it.lng,
+                },
+              ]
+            : []
+      );
+      logisticsNotesTouchedRef.current = true;
+      setLogisticsNotes(it.logisticsNotes ?? '');
+      setAvailableFrom(it.availableFrom ? it.availableFrom.slice(0, 10) : '');
+      setAvailableUntil(it.availableUntil ? it.availableUntil.slice(0, 10) : '');
+      setImageUrls([...(it.imageUrls ?? [])]);
+      setSpecs(Object.entries(it.specifications ?? {}).map(([key, val]) => ({ key, val })));
+      setDesiredSummary(it.desiredSummary ?? '');
+      setDesiredCategories([...(it.desiredCategories ?? [])]);
+      setReturnWants(
+        it.linkedReturnWants && it.linkedReturnWants.length > 0
+          ? it.linkedReturnWants.map((w) => ({
+              name: w.name,
+              category: mapCanonicalCategoryToCreateForm(w.category),
+              description: w.description,
+              flexibility: w.flexibility,
+              estimatedValueTier: w.estimatedValueTier,
+            }))
+          : [{ name: '', category: 'Electronics', flexibility: 'category' }]
+      );
+    };
+
+    applyDraft(initialDraftItem);
+    void api
+      .getItem(initialDraftItem.id)
+      .then((res) => {
+        if (res.item) applyDraft(res.item);
+      })
+      .catch(() => {
+        // Fallback to list DTO already applied
+      });
+  }, [initialDraftItem, onConsumeInitialDraftItem]);
 
   const myGeneralQuery = useQuery({
     queryKey: ['my-general-listings', user?.id],
@@ -250,10 +528,15 @@ export function CreateItemForm({
     );
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function submitItem(targetStatus: 'draft' | 'available') {
     if (!user) return;
-    setSubmitting(true);
+    const trimmedName = name.trim();
+    if (targetStatus === 'draft' && trimmedName.length < 1) {
+      onNotify('info', 'Add a title first', 'Enter at least 1 character to save a draft.');
+      return;
+    }
+
+    setSubmittingMode(targetStatus === 'draft' ? 'draft' : 'publish');
 
     try {
       const nextLocations = itemKind === 'digital' ? [] : locations;
@@ -289,8 +572,9 @@ export function CreateItemForm({
         itemKind,
         flexibility,
         condition: itemKind === 'physical' ? condition : 'not_applicable',
+        status: targetStatus,
         category,
-        name: name.trim(),
+        name: trimmedName,
         description: description.trim(),
         imageUrls,
         specifications: specMap,
@@ -311,7 +595,35 @@ export function CreateItemForm({
         projectId: null,
       };
 
+      if (editingDraftId) {
+        const updated = await api.updateItem(editingDraftId, {
+          ...payload,
+          status: targetStatus,
+        });
+        if (targetStatus === 'draft') {
+          onNotify('success', 'Draft updated!', updated.item.name);
+          resetFormState();
+          onSavedDraft?.();
+        } else {
+          onNotify('success', 'Listing published!', updated.item.name);
+          resetFormState();
+          onCreated();
+        }
+        return;
+      }
+
       const created = await api.createItem(payload);
+      if (targetStatus === 'draft') {
+        onNotify(
+          'success',
+          'Saved as draft!',
+          `${created.item.name} · Resume or publish anytime from Saved Drafts.`
+        );
+        resetFormState();
+        onSavedDraft?.();
+        return;
+      }
+
       const rwCount = created.createdReturnWants?.length ?? validReturnWants.length;
       const subCount = created.createdSubListings?.length ?? validSubListings.length;
       const detailParts = [
@@ -320,21 +632,22 @@ export function CreateItemForm({
         rwCount > 0 ? `+ ${rwCount} return-want(s)` : '',
       ].filter(Boolean);
       onNotify('success', 'Listing published!', detailParts.join(' '));
-      setName('');
-      setDescription('');
-      setDesiredSummary('');
-      setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category' }]);
-      setSubListings([]);
-      setParentItemId('');
-      setListingScope('specific');
-      setImageUrls([]);
-      setSpecs([]);
+      resetFormState();
       onCreated();
     } catch (err) {
-      onNotify('error', 'Failed to create item', err instanceof Error ? err.message : undefined);
+      onNotify(
+        'error',
+        targetStatus === 'draft' ? 'Failed to save draft' : 'Failed to create item',
+        err instanceof Error ? err.message : undefined
+      );
     } finally {
-      setSubmitting(false);
+      setSubmittingMode(null);
     }
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    void submitItem('available');
   }
 
   const returnWantsSection =
@@ -611,6 +924,36 @@ export function CreateItemForm({
 
   return (
       <form onSubmit={handleSubmit} className="space-y-5">
+        {editingDraftId ? (
+          <div
+            data-testid="single-item-editing-draft-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-amber)]/40 bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs"
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+              <FileEdit className="w-3.5 h-3.5 text-[var(--accent-amber)]" aria-hidden="true" />
+              Editing saved draft
+            </span>
+            <button
+              type="button"
+              onClick={resetFormState}
+              className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+            >
+              Start fresh
+            </button>
+          </div>
+        ) : hasAutosaved ? (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <span data-testid="single-item-autosave-status">Draft autosaved locally</span>
+            <button
+              type="button"
+              onClick={resetFormState}
+              className="bg-transparent border-0 p-0 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-rose)] cursor-pointer"
+            >
+              Clear Draft
+            </button>
+          </div>
+        ) : null}
+
         {/* Intent Selector */}
         <div>
           <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -943,14 +1286,24 @@ export function CreateItemForm({
           </>
         )}
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
+        <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
           {onCancel ? (
             <button type="button" onClick={onCancel} className="bv-btn bv-btn-secondary">
               Cancel
             </button>
           ) : null}
+          <button
+            type="button"
+            data-testid="create-item-save-draft"
+            disabled={submitting}
+            onClick={() => void submitItem('draft')}
+            className="bv-btn bv-btn-secondary"
+          >
+            <FileEdit className="w-4 h-4" aria-hidden="true" />
+            <span>{submittingMode === 'draft' ? 'Saving Draft…' : 'Save as Draft'}</span>
+          </button>
           <button type="submit" disabled={submitting} className="bv-btn bv-btn-primary">
-            {submitting ? 'Publishing…' : 'Publish Listing'}
+            {submittingMode === 'publish' ? 'Publishing…' : 'Publish Listing'}
           </button>
         </div>
       </form>

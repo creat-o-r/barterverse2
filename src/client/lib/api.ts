@@ -200,6 +200,7 @@ export interface ItemsFilterParams {
 export interface QuickListDraftItem {
   clientId?: string;
   existingItemId?: string | null;
+  existingStatus?: ItemStatus;
   intent: ItemIntent;
   listingScope?: ListingScope;
   parentItemId?: string | null;
@@ -245,6 +246,7 @@ export interface QuickListParseResponse {
 export interface QuickListCommitResponse {
   createdItems: ItemDTO[];
   updatedItems?: ItemDTO[];
+  savedStatus?: 'draft' | 'available';
   project?: ProjectDTO | null;
 }
 
@@ -804,7 +806,7 @@ export const api = {
       }
     );
   },
-  updateItem(id: string, patch: Partial<CreateItemInput> & { status?: ItemStatus }) {
+  updateItem(id: string, patch: Partial<Omit<CreateItemInput, 'status'>> & { status?: ItemStatus }) {
     return request<{ item: ItemDTO }>(`/api/items/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -877,6 +879,7 @@ export const api = {
   },
   commitQuickList(payload: {
     items: QuickListDraftItem[];
+    publishMode?: 'publish' | 'draft';
     saveAsProject?: boolean;
     projectId?: string;
     projectName?: string;

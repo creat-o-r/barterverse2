@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Camera,
   CheckCircle2,
+  FileEdit,
   FolderPlus,
   ImagePlus,
   Loader2,
@@ -51,6 +52,12 @@ import {
 } from '../lib/api';
 import { completeByoJson } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
+import {
+  clearQuickListSession,
+  hasMeaningfulQuickListSession,
+  loadQuickListSession,
+  saveQuickListSession,
+} from '../lib/draft-storage';
 import { uploadAndPrepareImages, type PreparedListingImage } from '../lib/image-vision';
 
 const CONDITION_LABELS: Record<ItemCondition, string> = {
@@ -97,6 +104,7 @@ interface QuickListViewProps {
   onConsumeInitialImages?: () => void;
   initialRefineItem?: ItemDTO | null;
   onConsumeInitialRefineItem?: () => void;
+  onSavedDraft?: () => void;
   onCommitted: () => void;
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
@@ -128,6 +136,7 @@ function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
   return {
     clientId: crypto.randomUUID(),
     existingItemId: item.id,
+    existingStatus: item.status,
     intent: item.intent,
     listingScope: item.listingScope ?? 'specific',
     parentItemId: item.parentItemId ?? null,
@@ -178,37 +187,57 @@ export function QuickListView({
   onConsumeInitialImages,
   initialRefineItem,
   onConsumeInitialRefineItem,
+  onSavedDraft,
   onCommitted,
   onRequireAuth,
   onUserUpdated,
   onNotify,
 }: QuickListViewProps) {
   const qc = useQueryClient();
-  const [prompt, setPrompt] = useState('');
-  const [messages, setMessages] = useState<ChatTurn[]>([
+  const initialSessionRef = useRef(loadQuickListSession(user?.id));
+  const defaultMessages: ChatTurn[] = [
     {
       role: 'assistant',
       content:
         'Describe what you have to offer, gift, or want—or upload photo(s) to auto-list—then keep chatting to refine any detail!',
     },
-  ]);
-  const [drafts, setDrafts] = useState<QuickListDraftItem[]>([]);
+  ];
+  const [prompt, setPrompt] = useState(() => initialSessionRef.current?.prompt ?? '');
+  const [messages, setMessages] = useState<ChatTurn[]>(() =>
+    initialSessionRef.current?.messages?.length
+      ? (initialSessionRef.current.messages as ChatTurn[])
+      : defaultMessages
+  );
+  const [drafts, setDrafts] = useState<QuickListDraftItem[]>(
+    () => initialSessionRef.current?.drafts ?? []
+  );
   const [undoStack, setUndoStack] = useState<QuickListDraftItem[][]>([]);
   const [cardChangeBadges, setCardChangeBadges] = useState<Record<string, 'added' | 'updated'>>({});
   const [pendingImages, setPendingImages] = useState<PreparedListingImage[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [draggingPhotos, setDraggingPhotos] = useState(false);
-  const [projectMode, setProjectMode] = useState<'none' | 'existing' | 'new'>('none');
-  const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [projectName, setProjectName] = useState('');
-  const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>('private');
+  const [projectMode, setProjectMode] = useState<'none' | 'existing' | 'new'>(
+    () => initialSessionRef.current?.projectMode ?? 'none'
+  );
+  const [selectedProjectId, setSelectedProjectId] = useState(
+    () => initialSessionRef.current?.selectedProjectId ?? ''
+  );
+  const [projectName, setProjectName] = useState(
+    () => initialSessionRef.current?.projectName ?? ''
+  );
+  const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>(
+    () => initialSessionRef.current?.projectVisibility ?? 'private'
+  );
   const [useByoAi, setUseByoAi] = useState(false);
   const [parsing, setParsing] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  const [committingMode, setCommittingMode] = useState<'publish' | 'draft' | null>(null);
+  const [autosaved, setAutosaved] = useState(() => Boolean(initialSessionRef.current));
   const [showLoadExisting, setShowLoadExisting] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [loadingExisting, setLoadingExisting] = useState(false);
   const [newWantInputs, setNewWantInputs] = useState<Record<number, string>>({});
+
+  const committing = committingMode !== null;
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -220,10 +249,13 @@ export function QuickListView({
   promptRef.current = prompt;
   const projectModeRef = useRef(projectMode);
   projectModeRef.current = projectMode;
+  const selectedProjectIdRef = useRef(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
   const projectNameRef = useRef(projectName);
   projectNameRef.current = projectName;
   const projectVisibilityRef = useRef(projectVisibility);
   projectVisibilityRef.current = projectVisibility;
+  const skipNextAutosaveFlushRef = useRef(false);
   const lastConsumedPromptIdRef = useRef<number | null>(null);
   const lastConsumedImagesIdRef = useRef<number | null>(null);
   const lastLoadedRefineItemIdRef = useRef<string | null>(null);
@@ -262,6 +294,54 @@ export function QuickListView({
       el.scrollTop = el.scrollHeight;
     }
   }, [messages]);
+
+  // Debounced session autosave to localStorage
+  useEffect(() => {
+    if (!user?.id) return;
+    skipNextAutosaveFlushRef.current = false;
+    const snapshot = {
+      prompt,
+      messages,
+      drafts,
+      projectMode,
+      selectedProjectId,
+      projectName,
+      projectVisibility,
+    };
+    const timer = window.setTimeout(() => {
+      const meaningful = hasMeaningfulQuickListSession(snapshot);
+      saveQuickListSession(user.id, snapshot);
+      setAutosaved(meaningful);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    user?.id,
+    prompt,
+    messages,
+    drafts,
+    projectMode,
+    selectedProjectId,
+    projectName,
+    projectVisibility,
+  ]);
+
+  // Synchronous flush on unmount so quick tab switches never lose state
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    return () => {
+      if (skipNextAutosaveFlushRef.current) return;
+      saveQuickListSession(userId, {
+        prompt: promptRef.current,
+        messages: messagesRef.current,
+        drafts: draftsRef.current,
+        projectMode: projectModeRef.current,
+        selectedProjectId: selectedProjectIdRef.current,
+        projectName: projectNameRef.current,
+        projectVisibility: projectVisibilityRef.current,
+      });
+    };
+  }, [user?.id]);
 
   const pushUndoSnapshot = useCallback((prevDrafts: QuickListDraftItem[]) => {
     setUndoStack((stack) => [...stack.slice(-9), prevDrafts]);
@@ -699,22 +779,32 @@ export function QuickListView({
     setNewWantInputs((prev) => ({ ...prev, [cardIndex]: '' }));
   }
 
-  async function handleCommit() {
+  async function handleCommit(publishMode: 'publish' | 'draft' = 'publish') {
     if (!user) {
       onRequireAuth();
       return;
     }
     if (drafts.length === 0) return;
 
-    if (projectMode === 'new' && projectName.trim().length < 2) {
-      onNotify(
-        'info',
-        'Project required',
-        'Enter a title for the new project, or uncheck "Add to a project".'
-      );
-      return;
+    const selectedExistingProj =
+      projectMode === 'existing'
+        ? eligibleProjects.find((p) => p.id === activeProjectId) ?? null
+        : null;
+
+    if (
+      publishMode === 'publish' ||
+      (projectMode === 'new' && projectVisibility === 'private')
+    ) {
+      if (projectMode === 'new' && projectName.trim().length < 2) {
+        onNotify(
+          'info',
+          'Project required',
+          'Enter a title for the new project, or uncheck "Add to a project".'
+        );
+        return;
+      }
     }
-    if (projectMode === 'existing' && !activeProjectId) {
+    if (publishMode === 'publish' && projectMode === 'existing' && !activeProjectId) {
       onNotify(
         'info',
         'Select a project',
@@ -723,49 +813,96 @@ export function QuickListView({
       return;
     }
 
-    setCommitting(true);
+    const isSharedProjectSelected =
+      (projectMode === 'new' && projectVisibility === 'shared') ||
+      (projectMode === 'existing' && selectedExistingProj?.visibility === 'shared');
+    if (publishMode === 'draft' && isSharedProjectSelected) {
+      onNotify(
+        'info',
+        'Saved drafts without linking shared project',
+        'Shared projects require published listings. Choose a Private project to group drafts.'
+      );
+    }
+
+    setCommittingMode(publishMode);
     try {
-      const payload =
-        projectMode === 'existing'
-          ? { items: drafts, saveAsProject: false, projectId: activeProjectId }
-          : projectMode === 'new'
-            ? {
-                items: drafts,
-                saveAsProject: true,
-                projectName: projectName.trim(),
-                projectVisibility,
-              }
-            : { items: drafts, saveAsProject: false };
-      const res = await api.commitQuickList(payload);
+      const basePayload =
+        publishMode === 'draft' && isSharedProjectSelected
+          ? { items: drafts, publishMode, saveAsProject: false }
+          : projectMode === 'existing' && activeProjectId
+            ? { items: drafts, publishMode, saveAsProject: false, projectId: activeProjectId }
+            : projectMode === 'new' && projectName.trim().length >= 2
+              ? {
+                  items: drafts,
+                  publishMode,
+                  saveAsProject: true,
+                  projectName: projectName.trim(),
+                  projectVisibility,
+                }
+              : { items: drafts, publishMode, saveAsProject: false };
+      const res = await api.commitQuickList(basePayload);
       const createdCount = res.createdItems?.length ?? 0;
       const updatedCount = res.updatedItems?.length ?? 0;
       const summaryParts: string[] = [];
-      if (createdCount > 0) {
-        summaryParts.push(`Created ${createdCount} listing${createdCount > 1 ? 's' : ''}`);
-      }
-      if (updatedCount > 0) {
-        summaryParts.push(`Updated ${updatedCount} listing${updatedCount > 1 ? 's' : ''}`);
+      if (publishMode === 'draft') {
+        if (createdCount > 0) {
+          summaryParts.push(`Saved ${createdCount} draft${createdCount > 1 ? 's' : ''}`);
+        }
+        if (updatedCount > 0) {
+          summaryParts.push(`Updated ${updatedCount} listing${updatedCount > 1 ? 's' : ''}`);
+        }
+      } else {
+        if (createdCount > 0) {
+          summaryParts.push(`Created ${createdCount} listing${createdCount > 1 ? 's' : ''}`);
+        }
+        if (updatedCount > 0) {
+          summaryParts.push(`Updated ${updatedCount} listing${updatedCount > 1 ? 's' : ''}`);
+        }
       }
 
       onNotify(
         'success',
-        summaryParts.join(' & ') || 'Saved Quick-List',
-        res.project ? `Added to project "${res.project.name}"` : undefined
+        summaryParts.join(' & ') || (publishMode === 'draft' ? 'Saved Drafts' : 'Saved Quick-List'),
+        res.project
+          ? `Added to project "${res.project.name}"`
+          : publishMode === 'draft'
+            ? 'You can resume or publish anytime from Saved Drafts.'
+            : undefined
       );
+      skipNextAutosaveFlushRef.current = true;
+      clearQuickListSession(user.id);
+      setAutosaved(false);
       draftsRef.current = [];
       setDrafts([]);
+      setPrompt('');
+      promptRef.current = '';
+      setMessages(defaultMessages);
+      messagesRef.current = defaultMessages;
+      setProjectMode('none');
+      projectModeRef.current = 'none';
+      setSelectedProjectId('');
+      selectedProjectIdRef.current = '';
+      setProjectName('');
+      projectNameRef.current = '';
       setUndoStack([]);
       setCardChangeBadges({});
-      setProjectMode('none');
-      setProjectName('');
       void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
       void qc.invalidateQueries({ queryKey: ['projects'] });
       void qc.invalidateQueries({ queryKey: ['quick-list-projects'] });
-      onCommitted();
+      void qc.invalidateQueries({ queryKey: ['my-drafts'] });
+      if (publishMode === 'draft') {
+        onSavedDraft?.();
+      } else {
+        onCommitted();
+      }
     } catch (err) {
-      onNotify('error', 'Failed to commit Quick-List', err instanceof Error ? err.message : undefined);
+      onNotify(
+        'error',
+        publishMode === 'draft' ? 'Failed to save drafts' : 'Failed to commit Quick-List',
+        err instanceof Error ? err.message : undefined
+      );
     } finally {
-      setCommitting(false);
+      setCommittingMode(null);
     }
   }
 
@@ -773,21 +910,25 @@ export function QuickListView({
     drafts.map((d) => d.existingItemId).filter((id): id is string => Boolean(id))
   );
   const availableExistingItems = (myItemsQuery.data?.items ?? []).filter(
-    (it) => !loadedExistingIds.has(it.id)
+    (it) => it.status !== 'draft' && !loadedExistingIds.has(it.id)
   );
   const activeExistingId =
     selectedExistingId && availableExistingItems.some((it) => it.id === selectedExistingId)
       ? selectedExistingId
       : availableExistingItems[0]?.id ?? '';
 
-  const newDraftCount = drafts.filter((d) => !d.existingItemId).length;
-  const existingDraftCount = drafts.filter((d) => Boolean(d.existingItemId)).length;
+  const publishableCount = drafts.filter(
+    (d) => !d.existingItemId || d.existingStatus === 'draft'
+  ).length;
+  const liveUpdateCount = drafts.filter(
+    (d) => Boolean(d.existingItemId) && d.existingStatus !== 'draft'
+  ).length;
   const commitLabel =
-    existingDraftCount > 0 && newDraftCount === 0
-      ? `Save Updates to ${existingDraftCount} Listing${existingDraftCount > 1 ? 's' : ''}`
-      : existingDraftCount > 0 && newDraftCount > 0
-        ? `Publish ${newDraftCount} & Update ${existingDraftCount}`
-        : `Publish ${newDraftCount} Item${newDraftCount > 1 ? 's' : ''}`;
+    liveUpdateCount > 0 && publishableCount === 0
+      ? `Save Updates to ${liveUpdateCount} Listing${liveUpdateCount > 1 ? 's' : ''}`
+      : liveUpdateCount > 0 && publishableCount > 0
+        ? `Publish ${publishableCount} & Update ${liveUpdateCount}`
+        : `Publish ${publishableCount} Item${publishableCount > 1 ? 's' : ''}`;
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1052,6 +1193,14 @@ export function QuickListView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {autosaved ? (
+              <span
+                data-testid="quick-list-autosave-status"
+                className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]"
+              >
+                Session autosaved
+              </span>
+            ) : null}
             {user && availableExistingItems.length > 0 ? (
               <button
                 type="button"
@@ -1082,6 +1231,11 @@ export function QuickListView({
                   draftsRef.current = [];
                   setDrafts([]);
                   setCardChangeBadges({});
+                  if (user?.id) {
+                    skipNextAutosaveFlushRef.current = true;
+                    clearQuickListSession(user.id);
+                    setAutosaved(false);
+                  }
                 }}
                 className="bv-btn bv-btn-ghost text-xs"
               >
@@ -1201,11 +1355,17 @@ export function QuickListView({
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           card.existingItemId
-                            ? 'bg-[var(--accent-indigo-soft)] text-[var(--accent-indigo)]'
+                            ? card.existingStatus === 'draft'
+                              ? 'bg-[var(--bg-subtle)] text-[var(--accent-amber)]'
+                              : 'bg-[var(--accent-indigo-soft)] text-[var(--accent-indigo)]'
                             : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                         }`}
                       >
-                        {card.existingItemId ? 'Live Listing' : 'New Draft'}
+                        {card.existingItemId
+                          ? card.existingStatus === 'draft'
+                            ? 'Saved Draft'
+                            : 'Live Listing'
+                          : 'New Draft'}
                       </span>
                       {(card.listingScope ?? 'specific') === 'general' ? (
                         <span
@@ -1701,15 +1861,40 @@ export function QuickListView({
               ) : null}
             </div>
 
-            <div className="flex justify-end">
+            {((projectMode === 'new' && projectVisibility === 'shared') ||
+              (projectMode === 'existing' &&
+                eligibleProjects.find((p) => p.id === activeProjectId)?.visibility === 'shared')) ? (
+              <p className="text-[11px] text-[var(--accent-amber)] m-0">
+                Shared projects require published listings. Choose a Private project if saving as drafts.
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap justify-end gap-2">
+              {publishableCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="quick-list-save-draft"
+                  disabled={
+                    committing ||
+                    (projectMode === 'new' &&
+                      projectVisibility === 'private' &&
+                      projectName.trim().length < 2)
+                  }
+                  onClick={() => void handleCommit('draft')}
+                  className="bv-btn bv-btn-secondary"
+                >
+                  <FileEdit className="w-4 h-4" />
+                  <span>{committingMode === 'draft' ? 'Saving Draft…' : 'Save as Draft'}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={committing || (projectMode === 'new' && projectName.trim().length < 2)}
-                onClick={handleCommit}
+                onClick={() => void handleCommit('publish')}
                 className="bv-btn bv-btn-primary"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{committing ? 'Saving…' : commitLabel}</span>
+                <span>{committingMode === 'publish' ? 'Saving…' : commitLabel}</span>
               </button>
             </div>
           </div>

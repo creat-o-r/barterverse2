@@ -9,6 +9,7 @@ import {
   collabVotes,
   goldenFixtures,
   items,
+  matchEdges,
   matcherStrategies,
   matchImpressions,
   matchOutcomes,
@@ -73,6 +74,7 @@ import {
   canViewProject,
   createItemWithReturnWants,
   deleteProjectWithGuard,
+  detectSafetyFlag,
   resolveItemLocations,
   validateAndNormalizeItemInput,
   validateParentAttachment,
@@ -848,8 +850,32 @@ export function createApp(ports: AppPorts) {
     reason: z.string().max(500).optional().default(''),
   });
 
-  const patchItemSchema = createItemSchema.partial().extend({
+  const patchItemSchema = z.object({
+    intent: z.enum(ITEM_INTENTS).optional(),
+    listingScope: z.enum(LISTING_SCOPES).optional(),
+    parentItemId: z.string().optional().nullable(),
+    itemKind: z.enum(ITEM_KINDS).optional(),
+    flexibility: z.enum(FLEXIBILITIES).optional(),
+    condition: z.enum(ITEM_CONDITIONS).optional(),
     status: z.enum(ITEM_STATUSES).optional(),
+    category: z.string().max(80).optional(),
+    name: z.string().min(1).max(180).optional(),
+    description: z.string().max(4000).optional(),
+    imageUrls: z.array(z.string().max(500)).max(5).optional(),
+    specifications: z.record(z.string(), z.string()).optional(),
+    estimatedValueTier: z.number().int().min(1).max(5).optional(),
+    locationId: z.string().optional().nullable(),
+    lat: z.number().min(-90).max(90).optional().nullable(),
+    lng: z.number().min(-180).max(180).optional().nullable(),
+    displayArea: z.string().max(120).optional().nullable(),
+    locations: z.array(itemLocationSchema).max(5).optional(),
+    deliveryMethods: z.array(z.enum(DELIVERY_METHODS)).min(1).optional(),
+    availableFrom: z.string().datetime().optional().nullable(),
+    availableUntil: z.string().datetime().optional().nullable(),
+    fixedDate: z.string().datetime().optional().nullable(),
+    logisticsNotes: z.string().max(1000).optional().nullable(),
+    desiredCategories: z.array(z.string().max(80)).max(10).optional(),
+    desiredSummary: z.string().max(1000).optional().nullable(),
   });
 
   const bulkLocationsSchema = z.object({
@@ -867,9 +893,9 @@ export function createApp(ports: AppPorts) {
     itemKind: z.enum(ITEM_KINDS).default('physical'),
     flexibility: z.enum(FLEXIBILITIES).default('category'),
     condition: z.enum(ITEM_CONDITIONS).default('good'),
-    category: z.string().min(1).max(80),
-    name: z.string().min(2).max(180),
-    description: z.string().min(3).max(4000),
+    category: z.string().max(80).default('General'),
+    name: z.string().min(1).max(180),
+    description: z.string().max(4000).default(''),
     imageUrls: z.array(z.string().max(500)).max(5).optional(),
     locations: z.array(itemLocationSchema).max(5).optional(),
     estimatedValueTier: z.number().int().min(1).max(5).default(3),
@@ -923,6 +949,7 @@ export function createApp(ports: AppPorts) {
 
   const quickListCommitSchema = z.object({
     items: z.array(quickListDraftSchema).min(1).max(10),
+    publishMode: z.enum(['publish', 'draft']).optional().default('publish'),
     saveAsProject: z.boolean().optional().default(false),
     projectId: z.string().min(1).max(120).optional(),
     projectName: z.string().max(120).optional(),
@@ -1565,13 +1592,25 @@ export function createApp(ports: AppPorts) {
       };
 
       const whereClauses: string[] = [];
+      let effectiveOwnerFilter = query.ownerId;
+      if (query.status === 'draft') {
+        if (!me) {
+          return c.json({ error: 'Unauthorized' }, 401);
+        }
+        if (query.ownerId && query.ownerId !== me.id && me.role !== 'admin') {
+          return c.json({ error: 'Forbidden' }, 403);
+        }
+        if (!query.ownerId) {
+          effectiveOwnerFilter = me.id;
+        }
+      }
       const targetStatus =
-        query.status ?? (query.ownerId && me?.id === query.ownerId ? undefined : 'available');
+        query.status ?? (effectiveOwnerFilter && me?.id === effectiveOwnerFilter ? undefined : 'available');
       if (targetStatus) {
         whereClauses.push(`i.status = ${addParam(targetStatus)}`);
       }
-      if (query.ownerId) {
-        whereClauses.push(`i.owner_id = ${addParam(query.ownerId)}`);
+      if (effectiveOwnerFilter) {
+        whereClauses.push(`i.owner_id = ${addParam(effectiveOwnerFilter)}`);
       }
       if (query.intent) {
         whereClauses.push(`i.intent = ${addParam(query.intent)}`);
@@ -1872,7 +1911,9 @@ export function createApp(ports: AppPorts) {
             )
           );
 
-        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        if (updated.status === 'available') {
+          await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        }
         updatedSerialized.push(serializeItemRow(updated, ownerInfo));
       }
 
@@ -1884,6 +1925,7 @@ export function createApp(ports: AppPorts) {
     })
     .get('/api/items/:id', async (c) => {
       const id = c.req.param('id');
+      const me = await getSessionUser(c);
       const [row] = await db
         .select({
           item: items,
@@ -1897,6 +1939,10 @@ export function createApp(ports: AppPorts) {
         .limit(1);
 
       if (!row) return c.json({ error: 'Item not found' }, 404);
+      const isOwnerOrAdmin = Boolean(me && (row.item.ownerId === me.id || me.role === 'admin'));
+      if (row.item.status === 'draft' && !isOwnerOrAdmin) {
+        return c.json({ error: 'Item not found' }, 404);
+      }
 
       const [linkedWants, subRows, parentRow] = await Promise.all([
         db.select().from(items).where(eq(items.linkedOfferId, id)),
@@ -1935,13 +1981,20 @@ export function createApp(ports: AppPorts) {
           })
         : null;
 
+      const visibleLinkedWants = isOwnerOrAdmin
+        ? linkedWants
+        : linkedWants.filter((w) => w.status !== 'draft');
+      const visibleSubRows = isOwnerOrAdmin
+        ? subRows
+        : subRows.filter((s) => s.status !== 'draft');
+
       return c.json({
         item: serializeItemRow(row.item, ownerInfo, {
-          linkedReturnWants: linkedWants.map((w) => serializeItemRow(w, ownerInfo)),
+          linkedReturnWants: visibleLinkedWants.map((w) => serializeItemRow(w, ownerInfo)),
           parentItemName: serializedParent?.name ?? null,
           parentItem: serializedParent,
-          subListingCount: subRows.filter((s) => s.status === 'available').length,
-          subListings: subRows.map((s) =>
+          subListingCount: visibleSubRows.filter((s) => s.status === 'available').length,
+          subListings: visibleSubRows.map((s) =>
             serializeItemRow(s, ownerInfo, { parentItemName: row.item.name })
           ),
         }),
@@ -2067,6 +2120,13 @@ export function createApp(ports: AppPorts) {
       if (existing.status === 'pending' && patch.status !== undefined && patch.status !== 'pending') {
         return c.json({ error: 'Cannot change status of an item locked in an accepted trade' }, 409);
       }
+      if (existing.status === 'traded' && patch.status === 'draft') {
+        return c.json({ error: 'Cannot move a completed trade listing back to draft' }, 409);
+      }
+
+      const nextStatus = patch.status ?? existing.status;
+      const isPublishingDraft = existing.status === 'draft' && nextStatus === 'available';
+      const isUnpublishingToDraft = existing.status === 'available' && nextStatus === 'draft';
 
       const nextAvailableFrom =
         patch.availableFrom !== undefined
@@ -2136,6 +2196,17 @@ export function createApp(ports: AppPorts) {
       const nextName = patch.name?.trim() ?? existing.name;
       const nextCategory = patch.category?.trim() ?? existing.category;
       const nextDescription = patch.description?.trim() ?? existing.description;
+      if (isPublishingDraft || nextStatus === 'available') {
+        if (nextName.length < 2) {
+          return c.json({ error: 'Listing title must be at least 2 characters to publish' }, 400);
+        }
+        if (nextCategory.length < 1) {
+          return c.json({ error: 'Category is required to publish a listing' }, 400);
+        }
+        if (nextDescription.length < 3) {
+          return c.json({ error: 'Description must be at least 3 characters to publish' }, 400);
+        }
+      }
       const nextSpecs = patch.specifications ?? existing.specifications;
       const nextCondition =
         nextItemKind !== 'physical' && patch.itemKind !== undefined && patch.condition === undefined
@@ -2166,7 +2237,7 @@ export function createApp(ports: AppPorts) {
 
       let nextEmbedding = existing.embedding;
       let nextDesiredEmbedding = existing.desiredEmbedding;
-      if (textChanged) {
+      if (textChanged || isPublishingDraft) {
         const embText = buildItemEmbeddingText({
           name: nextName,
           category: nextCategory,
@@ -2279,8 +2350,91 @@ export function createApp(ports: AppPorts) {
           );
       }
 
-      await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
-      ports.jobs.kick();
+      if (isPublishingDraft) {
+        const safetyFlag = detectSafetyFlag({
+          intent: nextIntent,
+          listingScope: nextListingScope,
+          itemKind: nextItemKind,
+          flexibility: nextFlexibility,
+          condition: nextCondition,
+          category: nextCategory,
+          name: nextName,
+          description: nextDescription,
+          specifications: nextSpecs,
+          deliveryMethods: patch.deliveryMethods ?? existing.deliveryMethods,
+          desiredCategories: nextDesiredCategories,
+          desiredSummary: nextDesiredSummary,
+        });
+        if (safetyFlag) {
+          await db.insert(moderationReports).values({
+            reporterUserId: null,
+            targetType: 'item',
+            targetId: updated.id,
+            reason: safetyFlag.reason,
+            severity: safetyFlag.severity,
+            status: 'open',
+          });
+        }
+
+        const publishedWants = await db
+          .update(items)
+          .set({ status: 'available', updatedAt: new Date() })
+          .where(
+            and(
+              eq(items.linkedOfferId, updated.id),
+              eq(items.ownerId, updated.ownerId),
+              eq(items.status, 'draft')
+            )
+          )
+          .returning({ id: items.id });
+
+        const publishedSubs = await db
+          .update(items)
+          .set({ status: 'available', updatedAt: new Date() })
+          .where(
+            and(
+              eq(items.parentItemId, updated.id),
+              eq(items.ownerId, updated.ownerId),
+              eq(items.status, 'draft')
+            )
+          )
+          .returning({ id: items.id });
+
+        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        for (const w of publishedWants) {
+          await ports.jobs.enqueue('materialize_edges', { itemId: w.id });
+        }
+        for (const s of publishedSubs) {
+          await ports.jobs.enqueue('materialize_edges', { itemId: s.id });
+        }
+        ports.jobs.kick();
+      } else if (isUnpublishingToDraft) {
+        await db
+          .delete(matchEdges)
+          .where(or(eq(matchEdges.fromItemId, updated.id), eq(matchEdges.toItemId, updated.id)));
+
+        const unpublishedWants = await db
+          .update(items)
+          .set({ status: 'draft', updatedAt: new Date() })
+          .where(
+            and(
+              eq(items.linkedOfferId, updated.id),
+              eq(items.ownerId, updated.ownerId),
+              eq(items.status, 'available')
+            )
+          )
+          .returning({ id: items.id });
+
+        if (unpublishedWants.length > 0) {
+          const wantIds = unpublishedWants.map((w) => w.id);
+          await db
+            .delete(matchEdges)
+            .where(or(inArray(matchEdges.fromItemId, wantIds), inArray(matchEdges.toItemId, wantIds)));
+        }
+      } else if (updated.status === 'available') {
+        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        ports.jobs.kick();
+      }
 
       return c.json({
         item: serializeItemRow(updated, {
@@ -2441,6 +2595,16 @@ export function createApp(ports: AppPorts) {
       if (!me) return c.json({ error: 'Unauthorized' }, 401);
       const body = c.req.valid('json');
 
+      if (body.publishMode === 'draft' && body.saveAsProject && body.projectVisibility === 'shared') {
+        return c.json(
+          {
+            error:
+              'Shared projects require published listings. Switch project visibility to Private or publish your listings.',
+          },
+          400
+        );
+      }
+
       const existingIds = Array.from(
         new Set(
           body.items
@@ -2498,6 +2662,18 @@ export function createApp(ports: AppPorts) {
           commitDefaults
         );
         const existing = draft.existingItemId ? existingRowsMap.get(draft.existingItemId) : undefined;
+        const targetStatus: 'draft' | 'available' = existing
+          ? body.publishMode === 'publish' && existing.status === 'draft'
+            ? 'available'
+            : existing.status === 'draft'
+              ? 'draft'
+              : 'available'
+          : body.publishMode === 'draft'
+            ? 'draft'
+            : 'available';
+        const rawNameTrim = typeof rawDraft.name === 'string' ? rawDraft.name.trim() : '';
+        const rawDescTrim = typeof rawDraft.description === 'string' ? rawDraft.description.trim() : '';
+        const rawCatTrim = typeof rawDraft.category === 'string' ? rawDraft.category.trim() : '';
         const input: CreateItemInput = {
           intent: draft.intent,
           listingScope: draft.listingScope ?? existing?.listingScope ?? 'specific',
@@ -2508,9 +2684,10 @@ export function createApp(ports: AppPorts) {
           itemKind: draft.itemKind,
           flexibility: draft.flexibility,
           condition: draft.condition,
-          category: draft.category,
-          name: draft.name,
-          description: draft.description,
+          status: targetStatus,
+          category: targetStatus === 'draft' ? rawCatTrim || draft.category || 'General' : rawCatTrim || draft.category,
+          name: targetStatus === 'draft' ? rawNameTrim || draft.name : rawNameTrim || draft.name,
+          description: targetStatus === 'draft' ? rawDescTrim : rawDescTrim || draft.description,
           imageUrls:
             rawDraft.imageUrls !== undefined ? rawDraft.imageUrls : (existing?.imageUrls ?? []),
           specifications: draft.specifications,
@@ -2597,6 +2774,15 @@ export function createApp(ports: AppPorts) {
             403
           );
         }
+        if (body.publishMode === 'draft' && foundProject.visibility === 'shared') {
+          return c.json(
+            {
+              error:
+                'Shared projects require published listings. Choose a Private project or publish your listings.',
+            },
+            400
+          );
+        }
         if (prepared.some((entry) => entry.existing && entry.existing.ownerId !== me.id)) {
           return c.json({ error: 'You can only add your own items to a project' }, 403);
         }
@@ -2646,6 +2832,12 @@ export function createApp(ports: AppPorts) {
 
         const existing = entry.existing;
         const normalized = entry.input;
+        const nextExistingStatus =
+          body.publishMode === 'publish' && existing.status === 'draft'
+            ? 'available'
+            : existing.status;
+        const isPublishingExistingDraft =
+          existing.status === 'draft' && nextExistingStatus === 'available';
         const resolvedExistingLocs =
           normalized.locations !== undefined
             ? await resolveItemLocations(db, existing.ownerId, {
@@ -2697,6 +2889,7 @@ export function createApp(ports: AppPorts) {
             itemKind: normalized.itemKind,
             flexibility: normalized.flexibility,
             condition: normalized.condition,
+            status: nextExistingStatus,
             category: normalized.category,
             name: normalized.name,
             description: normalized.description,
@@ -2722,7 +2915,40 @@ export function createApp(ports: AppPorts) {
           .where(eq(items.id, existing.id))
           .returning();
 
-        await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        if (isPublishingExistingDraft) {
+          const publishedWants = await db
+            .update(items)
+            .set({ status: 'available', updatedAt: new Date() })
+            .where(
+              and(
+                eq(items.linkedOfferId, updated.id),
+                eq(items.ownerId, updated.ownerId),
+                eq(items.status, 'draft')
+              )
+            )
+            .returning({ id: items.id });
+          const publishedSubs = await db
+            .update(items)
+            .set({ status: 'available', updatedAt: new Date() })
+            .where(
+              and(
+                eq(items.parentItemId, updated.id),
+                eq(items.ownerId, updated.ownerId),
+                eq(items.status, 'draft')
+              )
+            )
+            .returning({ id: items.id });
+          for (const pw of publishedWants) {
+            await ports.jobs.enqueue('materialize_edges', { itemId: pw.id });
+          }
+          for (const ps of publishedSubs) {
+            await ports.jobs.enqueue('materialize_edges', { itemId: ps.id });
+          }
+        }
+
+        if (nextExistingStatus === 'available') {
+          await ports.jobs.enqueue('materialize_edges', { itemId: updated.id });
+        }
 
         if (normalized.intent === 'offer_trade' && normalized.returnWants.length > 0) {
           const existingWants = await db
@@ -2755,7 +2981,7 @@ export function createApp(ports: AppPorts) {
                 itemKind: normalized.itemKind,
                 flexibility: wantDraft.flexibility,
                 condition: 'not_applicable',
-                status: 'available',
+                status: nextExistingStatus === 'draft' ? 'draft' : 'available',
                 category: wantDraft.category,
                 name: wantDraft.name.trim(),
                 description: (wantDraft.description ?? `Looking for ${wantDraft.name}`).trim(),
@@ -2782,7 +3008,9 @@ export function createApp(ports: AppPorts) {
                 desiredEmbedding: null,
               })
               .returning();
-            await ports.jobs.enqueue('materialize_edges', { itemId: spawned.id });
+            if (nextExistingStatus === 'available') {
+              await ports.jobs.enqueue('materialize_edges', { itemId: spawned.id });
+            }
           }
         }
 
@@ -2827,7 +3055,7 @@ export function createApp(ports: AppPorts) {
                 itemKind: subKind,
                 flexibility: subDraft.flexibility ?? normalized.flexibility,
                 condition: subCondition,
-                status: 'available',
+                status: nextExistingStatus === 'draft' ? 'draft' : 'available',
                 category: subCategory,
                 name: subName,
                 description: subDesc,
@@ -2846,11 +3074,15 @@ export function createApp(ports: AppPorts) {
                 desiredEmbedding: nextDesiredEmbedding,
               })
               .returning();
-            await ports.jobs.enqueue('materialize_edges', { itemId: spawnedSub.id });
+            if (nextExistingStatus === 'available') {
+              await ports.jobs.enqueue('materialize_edges', { itemId: spawnedSub.id });
+            }
           }
         }
 
-        ports.jobs.kick();
+        if (nextExistingStatus === 'available' || isPublishingExistingDraft) {
+          ports.jobs.kick();
+        }
 
         if (targetProject) {
           await db
@@ -2921,6 +3153,7 @@ export function createApp(ports: AppPorts) {
         {
           createdItems,
           updatedItems,
+          savedStatus: body.publishMode === 'draft' ? 'draft' : 'available',
           project: responseProject,
         },
         createdItems.length > 0 ? 201 : 200
@@ -3004,6 +3237,11 @@ export function createApp(ports: AppPorts) {
         .limit(1);
 
       if (!itemRow) return c.json({ error: 'Item not found' }, 404);
+      if (itemRow.item.status === 'draft') {
+        const isOwnerOrAdmin = Boolean(me && (itemRow.item.ownerId === me.id || me.role === 'admin'));
+        if (!isOwnerOrAdmin) return c.json({ error: 'Item not found' }, 404);
+        return c.json({ error: 'Publish this draft before finding matches' }, 400);
+      }
 
       const res = await findMatchesForItem(ports, itemId, {
         viewerUserId: me?.id ?? null,
@@ -3068,6 +3306,11 @@ export function createApp(ports: AppPorts) {
           .limit(1);
 
         if (!itemRow) return c.json({ error: 'Item not found' }, 404);
+        if (itemRow.item.status === 'draft') {
+          const isOwnerOrAdmin = itemRow.item.ownerId === me.id || me.role === 'admin';
+          if (!isOwnerOrAdmin) return c.json({ error: 'Item not found' }, 404);
+          return c.json({ error: 'Publish this draft before finding matches' }, 400);
+        }
 
         const res = await rerankItemMatches(ports, itemId, me.id, strategyId);
         return c.json({
@@ -3420,7 +3663,7 @@ export function createApp(ports: AppPorts) {
       const allowed = await canViewProject(db, id, me?.id ?? null);
       if (!allowed) return c.json({ error: 'Forbidden' }, 403);
 
-      const linked = await db
+      const rawLinked = await db
         .select({
           item: items,
           addedByUserId: projectItems.addedByUserId,
@@ -3433,6 +3676,12 @@ export function createApp(ports: AppPorts) {
         .innerJoin(user, eq(items.ownerId, user.id))
         .where(eq(projectItems.projectId, id))
         .orderBy(desc(projectItems.createdAt));
+
+      const linked = rawLinked.filter(
+        (r) =>
+          r.item.status !== 'draft' ||
+          Boolean(me && (r.item.ownerId === me.id || me.role === 'admin'))
+      );
 
       const uniqueOwners = new Set(linked.map((r) => r.item.ownerId));
       const offerCount = linked.filter((r) => r.item.intent === 'offer_trade').length;
@@ -6010,7 +6259,7 @@ export function createApp(ports: AppPorts) {
         : `<!doctype html><html><head><!--OG_TAGS--></head><body><div id="root"></div></body></html>`;
 
       const [item] = await db.select().from(items).where(eq(items.id, id)).limit(1);
-      if (!item) {
+      if (!item || item.status === 'draft') {
         return c.html(template, 404);
       }
 
