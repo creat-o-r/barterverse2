@@ -779,7 +779,8 @@ export function createApp(ports: AppPorts) {
   });
 
   const updateMeSchema = z.object({
-    name: z.string().min(1).max(100).optional(),
+    alias: z.string().trim().min(1).max(100).optional(),
+    name: z.string().trim().min(1).max(100).optional(),
     bio: z.string().max(1000).optional(),
     privacy: z.enum(USER_PRIVACIES).optional(),
     preferredMatcherStrategy: z.string().max(80).optional(),
@@ -1126,10 +1127,11 @@ export function createApp(ports: AppPorts) {
           }
         : me.logisticsPreferences;
 
+      const nextAlias = (body.alias ?? body.name)?.trim();
       const [updated] = await db
         .update(user)
         .set({
-          ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+          ...(nextAlias ? { name: nextAlias } : {}),
           ...(body.bio !== undefined ? { bio: body.bio.trim() } : {}),
           ...(body.privacy !== undefined ? { privacy: body.privacy } : {}),
           ...(body.preferredMatcherStrategy !== undefined

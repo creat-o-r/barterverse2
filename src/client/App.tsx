@@ -12,6 +12,7 @@ import { AdminView } from './features/AdminView';
 import { AuthModal } from './features/AuthModal';
 import { ConnectAIModal } from './features/ConnectAIModal';
 import { DiscoverView } from './features/DiscoverView';
+import { HelpInfoModal, type HelpInfoTab } from './features/HelpInfoModal';
 import { ItemDetailModal } from './features/ItemDetailModal';
 import {
   ListView,
@@ -77,6 +78,8 @@ export function App() {
   const [targetTradeId, setTargetTradeId] = useState<string | null>(null);
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabTab, setCollabTab] = useState<CollabTab>('design');
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [infoTab, setInfoTab] = useState<HelpInfoTab>('about');
   const [qaMode, setQaMode] = useState<boolean>(() => getStoredQaMode());
   const [experimentsMode, setExperimentsMode] = useState<boolean>(() => getStoredExperimentsMode());
   const [prefillTestCase, setPrefillTestCase] = useState<TestCaseDraft | null>(null);
@@ -136,6 +139,17 @@ export function App() {
       const modeParam = parsed.searchParams.get('mode');
       const tradeIdParam = parsed.searchParams.get('tradeId');
       const itemIdParam = parsed.searchParams.get('itemId');
+      const helpParam = parsed.searchParams.get('help');
+
+      if (
+        helpParam === 'about' ||
+        helpParam === 'matching' ||
+        helpParam === 'listing' ||
+        helpParam === 'faq'
+      ) {
+        setInfoTab(helpParam);
+        setInfoOpen(true);
+      }
 
       if (tradeIdParam) {
         setTargetTradeId(tradeIdParam);
@@ -521,6 +535,11 @@ export function App() {
     setCollabOpen(true);
   }
 
+  function handleOpenInfo(tab: HelpInfoTab) {
+    setInfoTab(tab);
+    setInfoOpen(true);
+  }
+
   function openProfile(section: ProfileSection = 'profile') {
     setProfileSection(section);
     setProfileOpen(true);
@@ -776,6 +795,7 @@ export function App() {
         experimentsMode={experimentsMode}
         onToggleExperiments={handleToggleExperiments}
         onOpenCollab={handleOpenCollab}
+        onOpenInfo={handleOpenInfo}
       />
 
       <MobileBottomNav
@@ -894,6 +914,34 @@ export function App() {
           openCommsRoom('collab', entry.id, `Open Lab: ${entry.title}`);
         }}
         onNotify={notify}
+      />
+
+      <HelpInfoModal
+        open={infoOpen}
+        activeTab={infoTab}
+        onSelectTab={setInfoTab}
+        onClose={() => setInfoOpen(false)}
+        userSignedIn={Boolean(user)}
+        onOpenQuickList={() => {
+          setInfoOpen(false);
+          openList('quick');
+        }}
+        onOpenSingleList={() => {
+          setInfoOpen(false);
+          openList('single');
+        }}
+        onOpenMatches={() => {
+          setInfoOpen(false);
+          setActiveTab('matches');
+        }}
+        onOpenProfile={() => {
+          setInfoOpen(false);
+          if (user) {
+            openProfile('profile');
+          } else {
+            setAuthOpen(true);
+          }
+        }}
       />
 
       {experimentsMode ? (

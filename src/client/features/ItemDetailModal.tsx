@@ -1431,8 +1431,8 @@ export function ItemDetailModal({
                         <div key={idx} className="grid grid-cols-12 gap-2">
                           <input
                             type="text"
-                            placeholder="Spec name"
-                            aria-label={`Specification #${idx + 1} name`}
+                            placeholder="Spec"
+                            aria-label={`Spec #${idx + 1}`}
                             value={row.key}
                             onChange={(e) =>
                               setEditSpecs((p) =>

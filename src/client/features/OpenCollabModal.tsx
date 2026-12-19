@@ -2273,7 +2273,7 @@ export function OpenCollabModal({
                 <input
                   value={peerName}
                   onChange={(e) => setPeerName(e.target.value)}
-                  placeholder="Optional node name"
+                  placeholder="Optional node"
                   className="bv-input text-xs"
                 />
                 <button
