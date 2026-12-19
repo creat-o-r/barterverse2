@@ -13,6 +13,14 @@ export type MatchScope = (typeof MATCH_SCOPES)[number];
 export const PROPOSAL_KINDS = ['full', 'partial'] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 
+export const GENERAL_IMAGE_STYLES = [
+  'studio_photo',
+  'flat_lay',
+  'lifestyle',
+  'minimal_graphic',
+] as const;
+export type GeneralImageStyle = (typeof GENERAL_IMAGE_STYLES)[number];
+
 export const ITEM_KINDS = ['physical', 'service', 'digital'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -225,6 +233,32 @@ export const subListingDraftSchema = z.object({
   estimatedValueTier: z.number().int().min(1).max(5).optional(),
 });
 export type SubListingDraft = z.input<typeof subListingDraftSchema>;
+
+export const generateListingImagesSchema = z.object({
+  title: z.string().max(180).optional().default(''),
+  description: z.string().max(2000).optional().default(''),
+  category: z.string().max(80).optional().default('General'),
+  intent: z.enum(ITEM_INTENTS).optional().default('offer_trade'),
+  itemKind: z.enum(ITEM_KINDS).optional().default('physical'),
+  listingScope: z.enum(LISTING_SCOPES).optional().default('general'),
+  subListingNames: z.array(z.string().max(120)).max(6).optional().default([]),
+  style: z.enum(GENERAL_IMAGE_STYLES).optional().default('studio_photo'),
+  customHint: z.string().max(240).optional().default(''),
+  count: z.number().int().min(1).max(4).optional().default(3),
+});
+export type GenerateListingImagesInput = z.input<typeof generateListingImagesSchema>;
+
+export interface GeneratedImageCandidateDTO {
+  id: string;
+  label: string;
+  prompt: string;
+  style: GeneralImageStyle;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  dataUrl: string;
+  provider: string;
+  model: string;
+  isFallback: boolean;
+}
 
 export const createItemSchema = z.object({
   intent: z.enum(ITEM_INTENTS),

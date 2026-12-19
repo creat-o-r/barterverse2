@@ -16,6 +16,8 @@ import type {
   DismissReason,
   EdgeSignals,
   Flexibility,
+  GeneratedImageCandidateDTO,
+  GenerateListingImagesInput,
   GoldenBenchmarkReport,
   ItemCondition,
   ItemIntent,
@@ -804,6 +806,25 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }
+    );
+  },
+  generateListingImages(input: GenerateListingImagesInput) {
+    return trackAiActivity(
+      {
+        kind: 'image_gen',
+        label: 'Generating listing images',
+        detail: input.title || input.category || 'General listing',
+        source: 'platform',
+        provider: getPlatformAiProvider() ?? 'platform',
+      },
+      () =>
+        request<{ candidates: GeneratedImageCandidateDTO[]; provider: string }>(
+          '/api/items/generate-images',
+          {
+            method: 'POST',
+            body: JSON.stringify(input),
+          }
+        )
     );
   },
   updateItem(id: string, patch: Partial<Omit<CreateItemInput, 'status'>> & { status?: ItemStatus }) {

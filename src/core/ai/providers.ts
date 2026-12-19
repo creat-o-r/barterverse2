@@ -1,5 +1,12 @@
-import type { MultimodalImageInput, PlatformAIPort, StructuredLLMRequest } from '../ports';
+import type {
+  GeneratedImageCandidate,
+  GenerateImageRequest,
+  MultimodalImageInput,
+  PlatformAIPort,
+  StructuredLLMRequest,
+} from '../ports';
 import { EMBEDDING_DIM, embedTextDeterministic, normalizeL2 } from './embeddings';
+import { bytesToBase64, detectRasterMimeType } from './general-listing-images';
 import {
   adaptFailedRequestBody,
   buildAnthropicMessagesBody,
@@ -18,6 +25,7 @@ export interface PlatformAIEnv {
   GEMINI_MODEL_FRONTIER?: string;
   GEMINI_MODEL_FAST?: string;
   GEMINI_EMBEDDING_MODEL?: string;
+  GEMINI_IMAGE_MODEL?: string;
   OPENROUTER_API_KEY?: string;
   OPENROUTER_MODEL_FRONTIER?: string;
   OPENROUTER_MODEL_FAST?: string;
@@ -28,6 +36,7 @@ export interface PlatformAIEnv {
   OPENAI_MODEL_FRONTIER?: string;
   OPENAI_MODEL_FAST?: string;
   OPENAI_EMBEDDING_MODEL?: string;
+  OPENAI_IMAGE_MODEL?: string;
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_MODEL_FRONTIER?: string;
   ANTHROPIC_MODEL_FAST?: string;
@@ -35,6 +44,7 @@ export interface PlatformAIEnv {
   CF_AI_MODEL_FRONTIER?: string;
   CF_AI_MODEL_FAST?: string;
   CF_AI_EMBEDDING_MODEL?: string;
+  CF_AI_IMAGE_MODEL?: string;
   AI_AUTO_DISCOVER_MODELS?: string;
 }
 
@@ -603,6 +613,186 @@ async function callCloudflareLLM(
   return null;
 }
 
+function base64HeadBytes(base64: string): Uint8Array | null {
+  try {
+    const clean = base64.replace(/\s+/g, '');
+    const slice = clean.slice(0, 24);
+    const bin = atob(slice);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function readStreamBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function generateImageWithGemini(
+  apiKey: string,
+  opts: GenerateImageRequest,
+  overrideModel?: string
+): Promise<GeneratedImageCandidate | null> {
+  const models = uniqueModels(overrideModel, LATEST_PLATFORM_MODELS.gemini.image);
+  for (const model of models) {
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'Api-Revision': '2026-05-20',
+        },
+        body: JSON.stringify({
+          model,
+          input: [{ type: 'text', text: opts.prompt }],
+        }),
+        signal: withTimeoutSignal(30_000),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        output_image?: { data?: string; mime_type?: string; mimeType?: string };
+        outputs?: Array<{ type?: string; data?: string; mime_type?: string }>;
+        steps?: Array<{ outputs?: Array<{ type?: string; data?: string; mime_type?: string }> }>;
+      };
+      let rawB64 = data.output_image?.data;
+      if (!rawB64 && Array.isArray(data.outputs)) {
+        rawB64 = data.outputs.find((o) => o.type === 'image' && typeof o.data === 'string')?.data;
+      }
+      if (!rawB64 && Array.isArray(data.steps)) {
+        for (const step of data.steps) {
+          const hit = step.outputs?.find((o) => o.type === 'image' && typeof o.data === 'string');
+          if (hit?.data) {
+            rawB64 = hit.data;
+            break;
+          }
+        }
+      }
+      if (!rawB64) continue;
+      const clean = rawB64.replace(/^data:image\/[^;]+;base64,/, '').replace(/\s+/g, '');
+      const head = base64HeadBytes(clean);
+      const detected = head ? detectRasterMimeType(head) : null;
+      if (!detected) continue;
+      return { base64: clean, mimeType: detected, provider: 'gemini', model };
+    } catch {
+      // Try next Gemini image model
+    }
+  }
+  return null;
+}
+
+async function generateImageWithOpenAI(
+  apiKey: string,
+  opts: GenerateImageRequest,
+  overrideModel?: string
+): Promise<GeneratedImageCandidate | null> {
+  const models = uniqueModels(overrideModel, LATEST_PLATFORM_MODELS.openai.image);
+  for (const model of models) {
+    try {
+      const payload: Record<string, unknown> = {
+        model,
+        prompt: opts.prompt,
+        n: 1,
+        size: '1024x1024',
+      };
+      if (model === 'dall-e-3') {
+        payload.response_format = 'b64_json';
+      }
+      const res = await fetch('https://api.openai.com/v1/images/generations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: withTimeoutSignal(30_000),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { data?: Array<{ b64_json?: string }> };
+      const rawB64 = data.data?.[0]?.b64_json;
+      if (!rawB64) continue;
+      const clean = rawB64.replace(/^data:image\/[^;]+;base64,/, '').replace(/\s+/g, '');
+      const head = base64HeadBytes(clean);
+      const detected = head ? detectRasterMimeType(head) : null;
+      if (!detected) continue;
+      return { base64: clean, mimeType: detected, provider: 'openai', model };
+    } catch {
+      // Try next OpenAI image model
+    }
+  }
+  return null;
+}
+
+async function generateImageWithCloudflareAI(
+  cfAi: WorkersAIBinding,
+  opts: GenerateImageRequest,
+  overrideModel?: string
+): Promise<GeneratedImageCandidate | null> {
+  const models = uniqueModels(overrideModel, LATEST_PLATFORM_MODELS.cloudflare_ai.image);
+  for (const model of models) {
+    try {
+      const input: Record<string, unknown> = { prompt: opts.prompt };
+      if (model.includes('flux-1-schnell')) {
+        input.steps = Math.min(8, Math.max(1, Math.round(opts.steps ?? 4)));
+      }
+      const out = await cfAi.run(model, input);
+      if (out && typeof out === 'object' && 'image' in out && typeof (out as { image?: unknown }).image === 'string') {
+        const clean = (out as { image: string }).image
+          .replace(/^data:image\/[^;]+;base64,/, '')
+          .replace(/\s+/g, '');
+        const head = base64HeadBytes(clean);
+        const detected = head ? detectRasterMimeType(head) : null;
+        if (detected) {
+          return { base64: clean, mimeType: detected, provider: 'cloudflare_ai', model };
+        }
+      }
+      let bytes: Uint8Array | null = null;
+      if (out instanceof Uint8Array) {
+        bytes = out;
+      } else if (out instanceof ArrayBuffer) {
+        bytes = new Uint8Array(out);
+      } else if (out instanceof ReadableStream) {
+        bytes = await readStreamBytes(out as ReadableStream<Uint8Array>);
+      }
+      if (bytes && bytes.byteLength > 12) {
+        const detected = detectRasterMimeType(bytes);
+        if (detected) {
+          return {
+            base64: bytesToBase64(bytes),
+            mimeType: detected,
+            provider: 'cloudflare_ai',
+            model,
+          };
+        }
+      }
+    } catch {
+      // Try next Workers AI image model
+    }
+  }
+  return null;
+}
+
 function resolveProviderName(env: PlatformAIEnv): string {
   if (env.GEMINI_API_KEY) return 'gemini';
   if (env.OPENROUTER_API_KEY) return 'openrouter';
@@ -807,6 +997,35 @@ export function createPlatformAI(env: PlatformAIEnv = {}): PlatformAIPort {
         tier,
         maxOutputTokens: 1024,
       });
+    },
+
+    async generateImage(opts: GenerateImageRequest): Promise<GeneratedImageCandidate | null> {
+      if (!opts.prompt.trim()) return null;
+      if (env.GEMINI_API_KEY) {
+        const img = await generateImageWithGemini(
+          env.GEMINI_API_KEY,
+          opts,
+          env.GEMINI_IMAGE_MODEL
+        );
+        if (img) return img;
+      }
+      if (env.OPENAI_API_KEY) {
+        const img = await generateImageWithOpenAI(
+          env.OPENAI_API_KEY,
+          opts,
+          env.OPENAI_IMAGE_MODEL
+        );
+        if (img) return img;
+      }
+      if (isWorkersAI(env.CF_AI)) {
+        const img = await generateImageWithCloudflareAI(
+          env.CF_AI,
+          opts,
+          env.CF_AI_IMAGE_MODEL
+        );
+        if (img) return img;
+      }
+      return null;
     },
   };
 }

@@ -32,6 +32,10 @@ import {
   weightProposals,
 } from '../db/schema';
 import { buildItemEmbeddingText, embedTextDeterministic } from './ai/embeddings';
+import {
+  buildGeneralListingImagePrompts,
+  renderProceduralListingPng,
+} from './ai/general-listing-images';
 import { createAuth } from './auth';
 import {
   createProjectBridge,
@@ -90,6 +94,7 @@ import {
   createItemSchema,
   DEFAULT_LOGISTICS_PREFERENCES,
   DEFAULT_NOTIFICATION_PREFERENCES,
+  generateListingImagesSchema,
   DEFAULT_USER_PREFERENCES,
   DELIVERY_METHODS,
   DISMISS_REASONS,
@@ -1998,6 +2003,68 @@ export function createApp(ports: AppPorts) {
             serializeItemRow(s, ownerInfo, { parentItemName: row.item.name })
           ),
         }),
+      });
+    })
+    .post('/api/items/generate-images', zValidator('json', generateListingImagesSchema), async (c) => {
+      const me = await getSessionUser(c);
+      if (!me) return c.json({ error: 'Unauthorized' }, 401);
+      const body = c.req.valid('json');
+      const variants = buildGeneralListingImagePrompts({
+        title: body.title,
+        description: body.description,
+        category: body.category,
+        intent: body.intent,
+        itemKind: body.itemKind,
+        subListingNames: body.subListingNames,
+        style: body.style,
+        customHint: body.customHint,
+        count: body.count,
+      });
+
+      const candidates = await Promise.all(
+        variants.map(async (variant, idx) => {
+          const generated = await ports.ai
+            .generateImage?.({ prompt: variant.prompt, steps: 4 })
+            .catch(() => null);
+          if (generated?.base64) {
+            return {
+              id: crypto.randomUUID(),
+              label: variant.label,
+              prompt: variant.prompt,
+              style: body.style,
+              mimeType: generated.mimeType,
+              dataUrl: `data:${generated.mimeType};base64,${generated.base64}`,
+              provider: generated.provider,
+              model: generated.model,
+              isFallback: false,
+            };
+          }
+          const fallback = renderProceduralListingPng({
+            title: body.title || body.category || 'General Listing',
+            category: body.category || 'General',
+            style: body.style,
+            variantIndex: idx,
+          });
+          return {
+            id: crypto.randomUUID(),
+            label: variant.label,
+            prompt: variant.prompt,
+            style: body.style,
+            mimeType: fallback.mimeType,
+            dataUrl: `data:${fallback.mimeType};base64,${fallback.base64}`,
+            provider: 'local_canvas_fallback',
+            model: 'procedural-studio-v1',
+            isFallback: true,
+          };
+        })
+      );
+
+      const usedProvider =
+        candidates.find((cand) => !cand.isFallback)?.provider ?? 'local_canvas_fallback';
+
+      return c.json({
+        candidates,
+        provider: usedProvider,
       });
     })
     .post('/api/items', zValidator('json', createItemSchema), async (c) => {

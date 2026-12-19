@@ -49,6 +49,7 @@ import {
   type ListingScope,
 } from '../../core/domain/types';
 import { CommsThread } from '../components/CommsThread';
+import { GeneralListingImageGenerator } from '../components/GeneralListingImageGenerator';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
 import { ModalDialog } from '../components/ModalDialog';
@@ -964,7 +965,7 @@ export function ItemDetailModal({
               ) : null}
 
               {isOwn ? (
-                <div className="bv-card p-4 bg-[var(--bg-subtle)]/35">
+                <div className="bv-card p-4 bg-[var(--bg-subtle)]/35 space-y-3">
                   <ListingImagePicker
                     compact
                     label="Manage Photos"
@@ -974,6 +975,24 @@ export function ItemDetailModal({
                     onNotify={onNotify}
                     testIdPrefix="item-detail"
                   />
+                  {currentItem.listingScope === 'general' ? (
+                    <GeneralListingImageGenerator
+                      compact
+                      title={currentItem.name}
+                      description={currentItem.description}
+                      category={currentItem.category}
+                      intent={currentItem.intent}
+                      itemKind={currentItem.itemKind}
+                      subListingNames={(currentItem.subListings ?? []).map((s) => s.name)}
+                      existingImageCount={currentItem.imageUrls.length}
+                      disabled={savingImages}
+                      testIdPrefix="item-detail"
+                      onAddImages={(urls) =>
+                        handleOwnerImagesChange([...currentItem.imageUrls, ...urls].slice(0, 5))
+                      }
+                      onNotify={onNotify}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 

@@ -1588,4 +1588,68 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByText(draftTitle).first()).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
+
+  test('generates relevant candidate images for general listings and persists selected ones', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+    await openSingleItemForm(page);
+
+    // Hidden when Specific Listing is selected
+    await expect(page.getByTestId('create-item-open-image-gen')).toHaveCount(0);
+
+    // Visible once switched to General Listing
+    await page.getByTestId('scope-general').click();
+    const openGenBtn = page.getByTestId('create-item-open-image-gen');
+    await expect(openGenBtn).toBeVisible();
+
+    const poolTitle = `Generated Visual Pool ${Date.now()}`;
+    await page.locator('#item-name').fill(poolTitle);
+    await page.locator('#item-desc').fill('General lighting and studio gear pool.');
+    await page.getByTestId('add-inline-sub-listing').click();
+    await page.getByTestId('inline-sub-listing-name-0').fill('Softbox Diffuser');
+
+    await openGenBtn.click();
+    const genPanel = page.getByTestId('create-item-image-gen-panel');
+    await expect(genPanel).toBeVisible();
+
+    await genPanel.getByTestId('create-item-style-flat_lay').check();
+    await genPanel.getByTestId('create-item-count-3').check();
+    await genPanel.getByTestId('create-item-image-hint').fill('bright tabletop');
+    await genPanel.getByTestId('create-item-generate-images-btn').click();
+
+    const grid = genPanel.getByTestId('create-item-generated-grid');
+    await expect(grid).toBeVisible();
+    await expect(grid.locator('img')).toHaveCount(3);
+
+    // Select 2 of the 3 candidates and attach them
+    await grid.getByTestId('create-item-gen-select-0').check();
+    await grid.getByTestId('create-item-gen-select-2').check();
+    const applyBtn = grid.getByTestId('create-item-apply-selected-images');
+    await expect(applyBtn).toContainText('Add Selected (2)');
+    await applyBtn.click();
+
+    await expect(page.getByTestId('create-item-image-picker').getByText('(2/5)')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
+    const createdCard = page
+      .locator('article', {
+        has: page.getByRole('heading', { name: poolTitle, exact: true }),
+      })
+      .first();
+    await expect(createdCard).toBeVisible();
+    await createdCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-photo-counter')).toHaveText('1 / 2');
+    await expect(detailDialog.getByTestId('item-detail-open-image-gen')).toBeVisible();
+
+    const bodyText = await detailDialog.innerText();
+    expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+    expect(pageErrors).toEqual([]);
+  });
 });

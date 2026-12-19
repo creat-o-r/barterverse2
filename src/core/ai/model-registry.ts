@@ -26,22 +26,30 @@ export interface DiscoveredModelEntry {
 }
 
 export const LATEST_PLATFORM_MODELS: {
-  gemini: { frontier: string[]; fast: string[]; embedding: string[] };
-  openai: { frontier: string[]; fast: string[]; embedding: string[] };
+  gemini: { frontier: string[]; fast: string[]; embedding: string[]; image: string[] };
+  openai: { frontier: string[]; fast: string[]; embedding: string[]; image: string[] };
   anthropic: { frontier: string[]; fast: string[] };
   openrouter: { frontier: string[]; fast: string[] };
   groq: { frontier: string[]; fast: string[]; vision: string[] };
-  cloudflare_ai: { frontier: string[]; fast: string[]; vision: string[]; embedding: string[] };
+  cloudflare_ai: {
+    frontier: string[];
+    fast: string[];
+    vision: string[];
+    embedding: string[];
+    image: string[];
+  };
 } = {
   gemini: {
     frontier: ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash'],
     fast: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],
     embedding: ['gemini-embedding-2', 'gemini-embedding-001'],
+    image: ['gemini-nano-banana-2.1'],
   },
   openai: {
     frontier: ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5', 'gpt-5-mini'],
     fast: ['gpt-6-luna', 'gpt-5-mini', 'gpt-5'],
     embedding: ['text-embedding-3-small', 'text-embedding-3-large'],
+    image: ['gpt-image-1', 'dall-e-3'],
   },
   anthropic: {
     frontier: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
@@ -83,6 +91,11 @@ export const LATEST_PLATFORM_MODELS: {
       '@cf/qwen/qwen3.8-27b',
     ],
     embedding: ['@cf/baai/bge-small-en-v1.5'],
+    image: [
+      '@cf/black-forest-labs/flux-1-schnell',
+      '@cf/bytedance/stable-diffusion-xl-lightning',
+      '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+    ],
   },
 };
 

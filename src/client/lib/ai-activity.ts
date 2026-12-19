@@ -5,6 +5,7 @@ export type AiActivitySource = 'byo' | 'platform';
 export type AiActivityKind =
   | 'deep_rerank'
   | 'quick_list'
+  | 'image_gen'
   | 'explain'
   | 'negotiate'
   | 'judge_audit'
