@@ -556,6 +556,7 @@ export function App() {
   async function refreshUserAndData() {
     await qc.invalidateQueries({ queryKey: ['me'] });
     await qc.invalidateQueries({ queryKey: ['items'] });
+    await qc.invalidateQueries({ queryKey: ['my-drafts'] });
     await qc.invalidateQueries({ queryKey: ['trades'] });
     await qc.invalidateQueries({ queryKey: ['projects'] });
   }
@@ -700,8 +701,14 @@ export function App() {
             onRequireAuth={() => setAuthOpen(true)}
             onUserUpdated={refreshUserAndData}
             onOpenLocations={() => openProfile('locations')}
+            onSavedDraft={() => {
+              void qc.invalidateQueries({ queryKey: ['my-drafts'] });
+              void qc.invalidateQueries({ queryKey: ['items'] });
+              void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
+            }}
             onDone={() => {
               void qc.invalidateQueries({ queryKey: ['items'] });
+              void qc.invalidateQueries({ queryKey: ['my-drafts'] });
               void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
               void qc.invalidateQueries({ queryKey: ['projects'] });
               setActiveTab('discover');

@@ -156,6 +156,7 @@ export function DiscoverView({
   const [bulkLocations, setBulkLocations] = useState<ItemLocationEntry[]>([]);
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
   const [applyingBulk, setApplyingBulk] = useState(false);
+  const [publishingDraftId, setPublishingDraftId] = useState<string | null>(null);
   const [includeFederated, setIncludeFederated] = useState(false);
   const [viewMine, setViewMine] = useState(false);
   const [filters, setFilters] = useState<Omit<ItemsFilterParams, 'ownerId'>>({
@@ -165,6 +166,7 @@ export function DiscoverView({
     category: '',
     itemKind: '',
     condition: '',
+    status: '',
     maxDistanceKm: null,
     deliveryMethod: '',
     minScore: null,
@@ -173,6 +175,26 @@ export function DiscoverView({
     page: 1,
     limit: 20,
   });
+
+  async function handlePublishDraftCard(item: ItemDTO) {
+    setPublishingDraftId(item.id);
+    try {
+      const res = await api.updateItem(item.id, { status: 'available' });
+      onNotify?.('success', 'Draft published!', res.item.name);
+      void qc.invalidateQueries({ queryKey: ['items'] });
+      void qc.invalidateQueries({ queryKey: ['my-drafts'] });
+      void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
+      void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
+    } catch (err) {
+      onNotify?.(
+        'error',
+        'Could not publish draft',
+        err instanceof Error ? err.message : 'Add a description before publishing.'
+      );
+    } finally {
+      setPublishingDraftId(null);
+    }
+  }
 
   useEffect(() => {
     setFilters((p) => (p.page === 1 ? p : { ...p, page: 1 }));
@@ -318,6 +340,7 @@ export function DiscoverView({
       category: '',
       itemKind: '',
       condition: '',
+      status: '',
       maxDistanceKm: null,
       deliveryMethod: '',
       minScore: null,
@@ -396,9 +419,8 @@ export function DiscoverView({
   const myWantCount = summaryItems.filter((i) => i.intent === 'want').length;
   const myGiftCount = summaryItems.filter((i) => i.intent === 'offer_gift').length;
   const myAvailableCount = summaryItems.filter((i) => i.status === 'available').length;
-  const myReservedCount = summaryItems.filter(
-    (i) => i.status !== 'available' && i.status !== 'traded' && i.status !== 'archived'
-  ).length;
+  const myDraftCount = summaryItems.filter((i) => i.status === 'draft').length;
+  const myReservedCount = summaryItems.filter((i) => i.status === 'pending').length;
   const mySwappedCount = summaryItems.filter((i) => i.status === 'traded').length;
   const defaultLocation = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0] ?? null;
   const maxDistanceKm = user?.logisticsPreferences?.maxDistanceKm ?? 25;
@@ -756,9 +778,9 @@ export function DiscoverView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setFilters((p) => ({ ...p, intent: '', page: 1 }))}
+                onClick={() => setFilters((p) => ({ ...p, intent: '', status: '', page: 1 }))}
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  !filters.intent
+                  !filters.intent && !filters.status
                     ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                     : 'bv-btn-secondary'
                 }`}
@@ -767,9 +789,11 @@ export function DiscoverView({
               </button>
               <button
                 type="button"
-                onClick={() => setFilters((p) => ({ ...p, intent: 'offer_trade', page: 1 }))}
+                onClick={() =>
+                  setFilters((p) => ({ ...p, intent: 'offer_trade', status: '', page: 1 }))
+                }
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.intent === 'offer_trade'
+                  filters.intent === 'offer_trade' && !filters.status
                     ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
                     : 'bv-btn-secondary'
                 }`}
@@ -778,9 +802,9 @@ export function DiscoverView({
               </button>
               <button
                 type="button"
-                onClick={() => setFilters((p) => ({ ...p, intent: 'want', page: 1 }))}
+                onClick={() => setFilters((p) => ({ ...p, intent: 'want', status: '', page: 1 }))}
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.intent === 'want'
+                  filters.intent === 'want' && !filters.status
                     ? 'bg-[var(--accent-indigo)] text-white'
                     : 'bv-btn-secondary'
                 }`}
@@ -789,19 +813,36 @@ export function DiscoverView({
               </button>
               <button
                 type="button"
-                onClick={() => setFilters((p) => ({ ...p, intent: 'offer_gift', page: 1 }))}
+                onClick={() =>
+                  setFilters((p) => ({ ...p, intent: 'offer_gift', status: '', page: 1 }))
+                }
                 className={`bv-btn text-xs py-1 px-3 rounded-full ${
-                  filters.intent === 'offer_gift'
+                  filters.intent === 'offer_gift' && !filters.status
                     ? 'bg-[var(--accent-emerald)] text-white'
                     : 'bv-btn-secondary'
                 }`}
               >
                 My Gifts ({myGiftCount})
               </button>
+              {myDraftCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="my-listings-drafts-pill"
+                  onClick={() => setFilters((p) => ({ ...p, intent: '', status: 'draft', page: 1 }))}
+                  className={`bv-btn text-xs py-1 px-3 rounded-full ${
+                    filters.status === 'draft'
+                      ? 'bg-[var(--accent-amber)] text-white'
+                      : 'bv-btn-secondary'
+                  }`}
+                >
+                  Drafts ({myDraftCount})
+                </button>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
               <span>{myAvailableCount} available</span>
+              {myDraftCount > 0 ? <span>· {myDraftCount} draft</span> : null}
               {myReservedCount > 0 ? <span>· {myReservedCount} reserved</span> : null}
               {mySwappedCount > 0 ? <span>· {mySwappedCount} swapped</span> : null}
             </div>
@@ -826,6 +867,7 @@ export function DiscoverView({
                     ...p,
                     intent: '',
                     listingScope: '',
+                    status: '',
                     hasImages: false,
                     page: 1,
                   }));
@@ -1983,10 +2025,10 @@ export function DiscoverView({
                             type="button"
                             onClick={() => onRefineInQuickList(item)}
                             className="bv-btn bv-btn-secondary text-xs py-1 px-2"
-                            title="Refine with AI Quick-List"
+                            title={item.status === 'draft' ? 'Resume in AI Quick-List' : 'Refine with AI Quick-List'}
                           >
                             <Zap className="w-3 h-3 text-[var(--brand-primary)]" />
-                            <span>Refine</span>
+                            <span>{item.status === 'draft' ? 'Resume' : 'Refine'}</span>
                           </button>
                         ) : null}
                         <button
@@ -1997,14 +2039,26 @@ export function DiscoverView({
                           <Pencil className="w-3 h-3" />
                           <span>Edit</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onFindMatches(item)}
-                          className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
-                        >
-                          <Sparkles className="w-3 h-3" />
-                          <span>Matches</span>
-                        </button>
+                        {item.status === 'draft' ? (
+                          <button
+                            type="button"
+                            data-testid="card-publish-draft"
+                            disabled={publishingDraftId === item.id}
+                            onClick={() => void handlePublishDraftCard(item)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            <span>{publishingDraftId === item.id ? 'Publishing…' : 'Publish'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onFindMatches(item)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Matches</span>
+                          </button>
+                        )}
                       </>
                     ) : (
                       <>
@@ -2046,14 +2100,26 @@ export function DiscoverView({
                               <Pencil className="w-3 h-3" />
                               <span>Edit</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onFindMatches(item)}
-                              className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
-                            >
-                              <Sparkles className="w-3 h-3" />
-                              Matches
-                            </button>
+                            {item.status === 'draft' ? (
+                              <button
+                                type="button"
+                                data-testid="card-publish-draft"
+                                disabled={publishingDraftId === item.id}
+                                onClick={() => void handlePublishDraftCard(item)}
+                                className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                              >
+                                {publishingDraftId === item.id ? 'Publishing…' : 'Publish'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onFindMatches(item)}
+                                className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Matches
+                              </button>
+                            )}
                           </>
                         ) : null}
                       </>

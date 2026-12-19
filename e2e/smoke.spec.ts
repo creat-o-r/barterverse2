@@ -1527,4 +1527,95 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByTestId('account-menu-button').click();
     await expect(page.getByTestId('account-menu-popover').getByText(updatedAlias)).toBeVisible();
   });
+
+  test('autosaves Quick-List sessions and supports persistent Save as Draft, Resume, and Publish', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await signInAsDemo(page, 'Alice');
+    await openQuickList(page);
+
+    const draftName = `E2E Saved Draft ${Date.now()}`;
+    const publishedName = `${draftName} Ready`;
+
+    // 1. Extract a card in Quick-List and verify autosave survives tab switch & reload
+    await page
+      .locator('#quick-list-chat-input')
+      .fill(`Offering a ${draftName} in good condition`);
+    await page.getByRole('button', { name: /Extract Cards/i }).click();
+    await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
+    await page.getByLabel('Card #1 item').fill(draftName);
+    await expect(page.getByTestId('quick-list-autosave-status')).toBeVisible();
+
+    // Switch to Discover and back
+    await page.getByTestId('primary-nav-list').getByRole('button', { name: /Discover/i }).click();
+    await expect(page.getByRole('heading', { name: /Discover Barter Inventory/i })).toBeVisible();
+    await openQuickList(page);
+    await expect(page.getByLabel('Card #1 item')).toHaveValue(draftName);
+
+    // Reload page and return to Quick-List
+    await page.reload();
+    await openQuickList(page);
+    await expect(page.getByLabel('Card #1 item')).toHaveValue(draftName);
+
+    // 2. Save as Draft -> appears in Saved Drafts panel, autosave cleared
+    await page.getByTestId('quick-list-save-draft').click();
+    const savedPanel = page.getByTestId('saved-drafts-panel');
+    await expect(savedPanel).toBeVisible();
+    await expect(savedPanel.getByText(draftName, { exact: true })).toBeVisible();
+    await expect(page.getByText(/Extracted Listing Cards \(0\)/i)).toBeVisible();
+
+    // 3. Resume in Quick-List -> edit name -> Publish
+    await savedPanel.getByRole('button', { name: /Resume in Quick-List/i }).first().click();
+    await expect(page.getByText('Saved Draft', { exact: true })).toBeVisible();
+    await page.getByLabel('Card #1 item').fill(publishedName);
+    await page.getByRole('button', { name: /Publish 1 Item/i }).click();
+
+    await expect(page.getByText(publishedName).first()).toBeVisible();
+
+    // Verify removed from Saved Drafts
+    await openQuickList(page);
+    await expect(page.getByText(publishedName)).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('autosaves Single Item form across mode switches and supports Save as Draft with empty description', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await signInAsDemo(page, 'Alice');
+    await openSingleItemForm(page);
+
+    const draftTitle = `E2E Form Draft ${Date.now()}`;
+    await page.locator('#item-name').fill(draftTitle);
+
+    // Switch to Quick-List and back to verify local autosave
+    await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
+    await page.getByRole('tab', { name: /Single Item/i }).click();
+    await expect(page.locator('#item-name')).toHaveValue(draftTitle);
+
+    // Save as Draft with empty description
+    await page.getByTestId('create-item-save-draft').click();
+    const savedPanel = page.getByTestId('saved-drafts-panel');
+    await expect(savedPanel).toBeVisible();
+    const draftCard = savedPanel.locator('[data-testid^="saved-draft-card-"]', {
+      hasText: draftTitle,
+    });
+    await expect(draftCard).toBeVisible();
+    await expect(draftCard.getByText('Needs description')).toBeVisible();
+
+    // Edit in Form -> add description -> Publish Listing
+    await draftCard.getByRole('button', { name: /Edit in Form/i }).click();
+    await expect(page.getByTestId('single-item-editing-draft-banner')).toBeVisible();
+    await page.locator('#item-desc').fill('Now completed and ready to barter.');
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
+
+    await expect(page.getByText(draftTitle).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
 });

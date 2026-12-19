@@ -29,7 +29,7 @@ export const ITEM_CONDITIONS = [
 ] as const;
 export type ItemCondition = (typeof ITEM_CONDITIONS)[number];
 
-export const ITEM_STATUSES = ['available', 'pending', 'traded', 'archived'] as const;
+export const ITEM_STATUSES = ['draft', 'available', 'pending', 'traded', 'archived'] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 
 export const DELIVERY_METHODS = [
@@ -233,9 +233,10 @@ export const createItemSchema = z.object({
   itemKind: z.enum(ITEM_KINDS).default('physical'),
   flexibility: z.enum(FLEXIBILITIES).default('category'),
   condition: z.enum(ITEM_CONDITIONS).default('good'),
-  category: z.string().min(1).max(80),
-  name: z.string().min(2).max(180),
-  description: z.string().min(3).max(4000),
+  status: z.enum(['draft', 'available']).optional().default('available'),
+  category: z.string().max(80).default('General'),
+  name: z.string().min(1).max(180),
+  description: z.string().max(4000).default(''),
   imageUrls: z.array(z.string().max(500)).max(5).default([]),
   specifications: z.record(z.string(), z.string()).default({}),
   estimatedValueTier: z.number().int().min(1).max(5).optional(),

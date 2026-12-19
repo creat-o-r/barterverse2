@@ -64,7 +64,7 @@ const PROHIBITED_BARTER_RULES: SafetyRule[] = [
   },
 ];
 
-function detectSafetyFlag(
+export function detectSafetyFlag(
   input: CreateItemInput
 ): { reason: string; severity: 'low' | 'medium' | 'high' } | undefined {
   const specText = Object.entries(input.specifications ?? {})
@@ -100,6 +100,27 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
   const rawConditionProvided = (input as Partial<CreateItemInput>).condition;
   const rawTierProvided = (input as Partial<CreateItemInput>).estimatedValueTier;
   const parsed = createItemSchema.parse(input);
+  const targetStatus: 'draft' | 'available' = parsed.status === 'draft' ? 'draft' : 'available';
+
+  const trimmedName = parsed.name.trim();
+  const trimmedCategory = parsed.category.trim();
+  const trimmedDescription = parsed.description.trim();
+
+  if (targetStatus === 'available') {
+    if (trimmedName.length < 2) {
+      throw new Error('Listing title must be at least 2 characters to publish');
+    }
+    if (trimmedCategory.length < 1) {
+      throw new Error('Category is required to publish a listing');
+    }
+    if (trimmedDescription.length < 3) {
+      throw new Error('Description must be at least 3 characters to publish');
+    }
+  }
+
+  const resolvedName = targetStatus === 'draft' ? trimmedName || 'Untitled Draft' : trimmedName;
+  const resolvedCategory = targetStatus === 'draft' ? trimmedCategory || 'General' : trimmedCategory;
+  const resolvedDescription = targetStatus === 'draft' ? trimmedDescription : trimmedDescription;
 
   if (parsed.intent === 'offer_gift' && parsed.returnWants.length > 0) {
     throw new Error('Gift listings (offer_gift) cannot require returnWants');
@@ -141,9 +162,9 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
     typeof rawTierProvided === 'number' && Number.isFinite(rawTierProvided)
       ? Math.min(5, Math.max(1, Math.round(rawTierProvided)))
       : inferEstimatedValueTier({
-          name: parsed.name,
-          description: parsed.description,
-          category: parsed.category,
+          name: resolvedName,
+          description: resolvedDescription,
+          category: resolvedCategory,
           itemKind: parsed.itemKind,
           condition: normalizedCondition,
           intent: parsed.intent,
@@ -151,11 +172,12 @@ export function validateAndNormalizeItemInput(input: CreateItemInput): {
 
   const normalized: NormalizedCreateItemInput = {
     ...parsed,
+    status: targetStatus,
     listingScope: parsed.listingScope,
     parentItemId: parsed.parentItemId?.trim() || null,
-    name: parsed.name.trim(),
-    category: parsed.category.trim(),
-    description: parsed.description.trim(),
+    name: resolvedName,
+    category: resolvedCategory,
+    description: resolvedDescription,
     condition: normalizedCondition,
     estimatedValueTier: resolvedEstimatedValueTier,
     deliveryMethods: normalizedDeliveryMethods,
@@ -418,6 +440,8 @@ export async function createItemWithReturnWants(
     }
   }
 
+  const targetStatus = normalized.status === 'draft' ? 'draft' : 'available';
+
   const [createdItem] = await db
     .insert(items)
     .values({
@@ -428,7 +452,7 @@ export async function createItemWithReturnWants(
       itemKind: normalized.itemKind,
       flexibility: normalized.flexibility,
       condition: normalized.condition,
-      status: 'available',
+      status: targetStatus,
       category: normalized.category,
       name: normalized.name,
       description: normalized.description,
@@ -495,7 +519,7 @@ export async function createItemWithReturnWants(
           itemKind: subItemKind,
           flexibility: subDraft.flexibility ?? normalized.flexibility,
           condition: subCondition,
-          status: 'available',
+          status: targetStatus,
           category: subCategory,
           name: subName,
           description: subDesc,
@@ -541,7 +565,7 @@ export async function createItemWithReturnWants(
         itemKind: normalized.itemKind,
         flexibility: wantDraft.flexibility,
         condition: 'not_applicable',
-        status: 'available',
+        status: targetStatus,
         category: wantDraft.category,
         name: wantDraft.name.trim(),
         description: (wantDraft.description ?? `Looking for ${wantDraft.name}`).trim(),
@@ -568,7 +592,7 @@ export async function createItemWithReturnWants(
     spawnedWants.push(spawned);
   }
 
-  if (safetyFlag) {
+  if (safetyFlag && targetStatus === 'available') {
     await db.insert(moderationReports).values({
       reporterUserId: null,
       targetType: 'item',
@@ -609,14 +633,16 @@ export async function createItemWithReturnWants(
     }
   }
 
-  await ports.jobs.enqueue('materialize_edges', { itemId: createdItem.id });
-  for (const sub of spawnedSubListings) {
-    await ports.jobs.enqueue('materialize_edges', { itemId: sub.id });
+  if (targetStatus === 'available') {
+    await ports.jobs.enqueue('materialize_edges', { itemId: createdItem.id });
+    for (const sub of spawnedSubListings) {
+      await ports.jobs.enqueue('materialize_edges', { itemId: sub.id });
+    }
+    for (const w of spawnedWants) {
+      await ports.jobs.enqueue('materialize_edges', { itemId: w.id });
+    }
+    ports.jobs.kick();
   }
-  for (const w of spawnedWants) {
-    await ports.jobs.enqueue('materialize_edges', { itemId: w.id });
-  }
-  ports.jobs.kick();
 
   return { item: createdItem, spawnedWants, spawnedSubListings };
 }
@@ -650,7 +676,7 @@ export async function canAddProjectItem(
       .where(eq(projects.id, projectId))
       .limit(1),
     db
-      .select({ id: items.id, ownerId: items.ownerId })
+      .select({ id: items.id, ownerId: items.ownerId, status: items.status })
       .from(items)
       .where(eq(items.id, itemId))
       .limit(1),
@@ -664,6 +690,9 @@ export async function canAddProjectItem(
   }
   if (item.ownerId !== userId) {
     return { ok: false, reason: 'You can only add your own items to a project' };
+  }
+  if (project.visibility === 'shared' && item.status === 'draft') {
+    return { ok: false, reason: 'Publish draft listings before adding them to a shared project' };
   }
   return { ok: true };
 }

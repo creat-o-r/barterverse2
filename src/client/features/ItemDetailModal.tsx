@@ -22,6 +22,7 @@ import {
   Pencil,
   Plus,
   Repeat,
+  Send,
   Share2,
   ShieldAlert,
   Sparkles,
@@ -1015,10 +1016,16 @@ export function ItemDetailModal({
                     className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
                       currentItem.status === 'available'
                         ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
-                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        : currentItem.status === 'draft'
+                          ? 'bg-[var(--bg-subtle)] text-[var(--accent-amber)] border border-[var(--accent-amber)]/40'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {currentItem.status === 'available' ? 'Available' : currentItem.status}
+                    {currentItem.status === 'available'
+                      ? 'Available'
+                      : currentItem.status === 'draft'
+                        ? 'Draft'
+                        : currentItem.status}
                   </span>
                   <span className="rounded-full px-2.5 py-1 text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
                     {currentItem.category}
@@ -1268,6 +1275,7 @@ export function ItemDetailModal({
                         className="bv-select text-xs"
                       >
                         <option value="available">available</option>
+                        <option value="draft">draft</option>
                         <option value="archived">archived</option>
                         {currentItem.status === 'pending' ? (
                           <option value="pending">pending (in trade)</option>
@@ -1823,17 +1831,50 @@ export function ItemDetailModal({
                     Manage Your Listing
                   </h2>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onFindMatches(currentItem);
-                      onClose();
-                    }}
-                    className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
-                  >
-                    <Sparkles className="w-4 h-4" aria-hidden="true" />
-                    <span>Explore Matches &amp; 3-Way Cycles</span>
-                  </button>
+                  {currentItem.status === 'draft' ? (
+                    <button
+                      type="button"
+                      data-testid="item-detail-publish-draft"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const res = await api.updateItem(currentItem.id, { status: 'available' });
+                          onItemUpdated?.(res.item);
+                          await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
+                          await qc.invalidateQueries({ queryKey: ['items'] });
+                          await qc.invalidateQueries({ queryKey: ['my-drafts'] });
+                          onNotify('success', 'Listing published!', res.item.name);
+                        } catch (err) {
+                          onNotify(
+                            'error',
+                            'Could not publish draft',
+                            err instanceof Error
+                              ? err.message
+                              : 'Add a description before publishing.'
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
+                    >
+                      <Send className="w-4 h-4" aria-hidden="true" />
+                      <span>{busy ? 'Publishing…' : 'Publish Listing'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onFindMatches(currentItem);
+                        onClose();
+                      }}
+                      className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
+                    >
+                      <Sparkles className="w-4 h-4" aria-hidden="true" />
+                      <span>Explore Matches &amp; 3-Way Cycles</span>
+                    </button>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
                     {!editing ? (
