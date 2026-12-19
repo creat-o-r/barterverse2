@@ -592,6 +592,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: /Extract Cards/i }).click();
 
     await expect(page.getByText(/Extracted Listing Cards \(2\)/i)).toBeVisible();
+    await expect(page.getByTestId('quick-list-project-toggle')).not.toBeChecked();
 
     const chatInput = page.locator('#quick-list-chat-input');
     await chatInput.fill('Rename card #1 to Keychron Q1 Pro, add shipping, and remove card #2');
@@ -1040,6 +1041,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(
       page.getByRole('heading', { name: /Projects & Community Pools/i })
     ).toBeVisible();
+    await expect(page.getByRole('button', { name: /Quick-List Bundle/i })).toHaveCount(0);
     await expect(page.getByText('Bay Area Studio Build Collective').first()).toBeVisible();
 
     // Create a new private project via the modal

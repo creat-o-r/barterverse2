@@ -877,7 +877,9 @@ export const api = {
   commitQuickList(payload: {
     items: QuickListDraftItem[];
     saveAsProject?: boolean;
+    projectId?: string;
     projectName?: string;
+    projectDescription?: string;
     projectVisibility?: 'private' | 'shared';
   }) {
     return request<QuickListCommitResponse>('/api/quick-list/commit', {

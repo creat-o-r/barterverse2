@@ -923,7 +923,9 @@ export function createApp(ports: AppPorts) {
   const quickListCommitSchema = z.object({
     items: z.array(quickListDraftSchema).min(1).max(10),
     saveAsProject: z.boolean().optional().default(false),
+    projectId: z.string().min(1).max(120).optional(),
     projectName: z.string().max(120).optional(),
+    projectDescription: z.string().max(1000).optional(),
     projectVisibility: z.enum(['private', 'shared']).optional().default('private'),
   });
 
@@ -2576,14 +2578,41 @@ export function createApp(ports: AppPorts) {
         }
       }
 
-      let createdProject: (typeof projects.$inferSelect) | null = null;
-      if (body.saveAsProject) {
+      let targetProject: (typeof projects.$inferSelect) | null = null;
+      const requestedProjectId = body.projectId?.trim() || null;
+      if (requestedProjectId) {
+        const [foundProject] = await db
+          .select()
+          .from(projects)
+          .where(eq(projects.id, requestedProjectId))
+          .limit(1);
+        if (!foundProject) {
+          return c.json({ error: 'Project not found' }, 404);
+        }
+        if (foundProject.visibility === 'private' && foundProject.ownerId !== me.id) {
+          return c.json(
+            { error: 'Only the project owner can add items to a private project' },
+            403
+          );
+        }
+        if (prepared.some((entry) => entry.existing && entry.existing.ownerId !== me.id)) {
+          return c.json({ error: 'You can only add your own items to a project' }, 403);
+        }
+        targetProject = foundProject;
+      } else if (body.saveAsProject) {
+        const trimmedName = body.projectName?.trim() ?? '';
+        if (trimmedName.length < 2) {
+          return c.json(
+            { error: 'Project name is required when creating a new project' },
+            400
+          );
+        }
         const [proj] = await db
           .insert(projects)
           .values({
             ownerId: me.id,
-            name: body.projectName?.trim() || 'Quick-List Bundle',
-            description: 'Created from BarterVerse Quick-List',
+            name: trimmedName,
+            description: body.projectDescription?.trim() || '',
             visibility: body.projectVisibility,
           })
           .returning();
@@ -2592,7 +2621,7 @@ export function createApp(ports: AppPorts) {
           userId: me.id,
           role: 'owner',
         });
-        createdProject = proj;
+        targetProject = proj;
       }
 
       const ownerInfo = {
@@ -2607,7 +2636,7 @@ export function createApp(ports: AppPorts) {
         if (!entry.existing) {
           const { item } = await createItemWithReturnWants(ports, me.id, {
             ...entry.input,
-            projectId: createdProject?.id ?? null,
+            projectId: targetProject?.id ?? null,
           });
           createdItems.push(serializeItemRow(item, ownerInfo));
           continue;
@@ -2821,11 +2850,11 @@ export function createApp(ports: AppPorts) {
 
         ports.jobs.kick();
 
-        if (createdProject) {
+        if (targetProject) {
           await db
             .insert(projectItems)
             .values({
-              projectId: createdProject.id,
+              projectId: targetProject.id,
               itemId: updated.id,
               addedByUserId: me.id,
             })
@@ -2836,20 +2865,61 @@ export function createApp(ports: AppPorts) {
       }
 
       const totalCount = createdItems.length + updatedItems.length;
+      let responseProject: Record<string, unknown> | null = null;
+      if (targetProject) {
+        if (requestedProjectId) {
+          if (targetProject.ownerId !== me.id) {
+            await db
+              .insert(projectMembers)
+              .values({ projectId: targetProject.id, userId: me.id, role: 'contributor' })
+              .onConflictDoNothing();
+          }
+          await db
+            .update(projects)
+            .set({ updatedAt: new Date() })
+            .where(eq(projects.id, targetProject.id));
+
+          const [projLinks, ownerRow] = await Promise.all([
+            db
+              .select({ itemId: projectItems.itemId, ownerId: items.ownerId })
+              .from(projectItems)
+              .innerJoin(items, eq(items.id, projectItems.itemId))
+              .where(eq(projectItems.projectId, targetProject.id)),
+            targetProject.ownerId === me.id
+              ? Promise.resolve(null)
+              : db
+                  .select({ name: user.name })
+                  .from(user)
+                  .where(eq(user.id, targetProject.ownerId))
+                  .limit(1)
+                  .then((rows) => rows[0] ?? null),
+          ]);
+          const uniqueOwners = new Set(projLinks.map((r) => r.ownerId));
+          responseProject = {
+            ...targetProject,
+            ownerName: targetProject.ownerId === me.id ? me.name : (ownerRow?.name ?? 'Member'),
+            itemCount: projLinks.length,
+            uniqueOwnerCount: uniqueOwners.size,
+            createdAt: toIsoString(targetProject.createdAt)!,
+            updatedAt: toIsoString(new Date())!,
+          };
+        } else {
+          responseProject = {
+            ...targetProject,
+            ownerName: me.name,
+            itemCount: totalCount,
+            uniqueOwnerCount: 1,
+            createdAt: toIsoString(targetProject.createdAt)!,
+            updatedAt: toIsoString(targetProject.updatedAt)!,
+          };
+        }
+      }
+
       return c.json(
         {
           createdItems,
           updatedItems,
-          project: createdProject
-            ? {
-                ...createdProject,
-                ownerName: me.name,
-                itemCount: totalCount,
-                uniqueOwnerCount: 1,
-                createdAt: toIsoString(createdProject.createdAt)!,
-                updatedAt: toIsoString(createdProject.updatedAt)!,
-              }
-            : null,
+          project: responseProject,
         },
         createdItems.length > 0 ? 201 : 200
       );
