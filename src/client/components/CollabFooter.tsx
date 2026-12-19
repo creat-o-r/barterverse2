@@ -1,15 +1,4 @@
-import {
-  FlaskConical,
-  GitBranch,
-  HelpCircle,
-  Info,
-  Layers,
-  Network,
-  Repeat,
-  Sparkles,
-  Users,
-} from 'lucide-react';
-import type { HelpInfoTab } from '../features/HelpInfoModal';
+import { FlaskConical, GitBranch, HelpCircle, Network, Sparkles, Users } from 'lucide-react';
 import type { CollabTab } from '../features/OpenCollabModal';
 
 interface CollabFooterProps {
@@ -18,7 +7,7 @@ interface CollabFooterProps {
   experimentsMode: boolean;
   onToggleExperiments: (enabled: boolean) => void;
   onOpenCollab: (tab: CollabTab) => void;
-  onOpenInfo: (tab: HelpInfoTab) => void;
+  onOpenInfo: () => void;
 }
 
 export function CollabFooter({
@@ -45,48 +34,15 @@ export function CollabFooter({
             |
           </span>
 
-          <div
-            role="group"
-            aria-label="About and barter guide"
-            className="flex flex-wrap items-center gap-0.5"
+          <button
+            type="button"
+            data-testid="footer-info"
+            onClick={onOpenInfo}
+            className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
           >
-            <button
-              type="button"
-              data-testid="footer-info-about"
-              onClick={() => onOpenInfo('about')}
-              className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-            >
-              <Info className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>About</span>
-            </button>
-            <button
-              type="button"
-              data-testid="footer-info-matching"
-              onClick={() => onOpenInfo('matching')}
-              className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-            >
-              <Repeat className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>How Matching Works</span>
-            </button>
-            <button
-              type="button"
-              data-testid="footer-info-listing"
-              onClick={() => onOpenInfo('listing')}
-              className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-            >
-              <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>Listing Tips</span>
-            </button>
-            <button
-              type="button"
-              data-testid="footer-info-help"
-              onClick={() => onOpenInfo('faq')}
-              className="bv-btn bv-btn-ghost px-2 py-1 text-[11px]"
-            >
-              <HelpCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>Help &amp; FAQ</span>
-            </button>
-          </div>
+            <HelpCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>About &amp; Help</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
