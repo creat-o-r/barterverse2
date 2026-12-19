@@ -1405,9 +1405,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     }
   });
 
-  test('provides always-available About, How Matching Works, Listing Tips, and Help & FAQ guide from footer', async ({
-    page,
-  }) => {
+  test('provides always-available About & Help guide from footer', async ({ page }) => {
     const pageErrors: Error[] = [];
     page.on('pageerror', (err) => pageErrors.push(err));
 
@@ -1415,47 +1413,19 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.goto('/');
 
     await expect(page.locator('nav')).toHaveCount(1);
-    await expect(page.getByTestId('footer-info-about')).toBeVisible();
-    await expect(page.getByTestId('footer-info-matching')).toBeVisible();
-    await expect(page.getByTestId('footer-info-listing')).toBeVisible();
-    await expect(page.getByTestId('footer-info-help')).toBeVisible();
+    await expect(page.getByTestId('footer-info')).toBeVisible();
 
-    await page.getByTestId('footer-info-matching').click();
+    await page.getByTestId('footer-info').click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('heading', { name: 'About & Barter Guide' })).toBeVisible();
-    await expect(dialog.getByTestId('help-tab-matching')).toHaveAttribute('aria-selected', 'true');
-    await expect(
-      dialog
-        .getByRole('tabpanel', { name: 'How Matching Works' })
-        .getByText('3-Way Barter Loop', { exact: true })
-    ).toBeVisible();
-
-    // Keyboard navigation: ArrowRight selects List Many Wants & Offers
-    await dialog.getByTestId('help-tab-matching').press('ArrowRight');
-    await expect(dialog.getByTestId('help-tab-listing')).toHaveAttribute('aria-selected', 'true');
-    await expect(
-      dialog
-        .getByRole('tabpanel', { name: 'List Many Wants & Offers' })
-        .getByRole('heading', { name: /List Many Wants & Many Offers/i })
-    ).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'How BarterVerse Works' })).toBeVisible();
+    await expect(dialog.getByText(/List lots of wants & lots of offers/i)).toBeVisible();
+    await expect(dialog.getByText(/3-Way Loop/i)).toBeVisible();
     await expect(dialog.getByTestId('help-cta-quick-list')).toBeVisible();
 
-    // Switch to Help & FAQ and test Expand all / Collapse all
-    await dialog.getByTestId('help-tab-faq').click();
-    await expect(dialog.getByTestId('help-tab-faq')).toHaveAttribute('aria-selected', 'true');
-    const toggleAll = dialog.getByTestId('help-faq-toggle-all');
-    await expect(toggleAll).toHaveAttribute('aria-expanded', 'false');
-
-    await toggleAll.click();
-    await expect(toggleAll).toHaveAttribute('aria-expanded', 'true');
-    const openCount = await dialog.locator('details.bv-faq-item[open]').count();
-    const totalCount = await dialog.locator('details.bv-faq-item').count();
-    expect(totalCount).toBeGreaterThanOrEqual(7);
-    expect(openCount).toBe(totalCount);
-
-    await toggleAll.click();
-    await expect(toggleAll).toHaveAttribute('aria-expanded', 'false');
-    await expect(dialog.locator('details.bv-faq-item[open]')).toHaveCount(0);
+    const firstFaq = dialog.locator('details.bv-faq-item').first();
+    await expect(firstFaq).not.toHaveAttribute('open');
+    await firstFaq.locator('summary').getByText(/Why aren't I seeing many matches yet/i).click();
+    await expect(firstFaq).toHaveAttribute('open', '');
 
     // Zero currency symbols and zero value-tier leaks in modal text
     const dialogText = await dialog.innerText();
@@ -1468,9 +1438,9 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const mobileDialogOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(mobileDialogOverflow).toBeLessThanOrEqual(375);
 
-    await dialog.getByRole('button', { name: 'Close About & Barter Guide' }).click();
+    await dialog.getByRole('button', { name: 'Close How BarterVerse Works' }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByTestId('footer-info-about')).toBeVisible();
+    await expect(page.getByTestId('footer-info')).toBeVisible();
     const mobilePageOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(mobilePageOverflow).toBeLessThanOrEqual(375);
     expect(pageErrors).toEqual([]);
