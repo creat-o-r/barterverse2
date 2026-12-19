@@ -145,6 +145,7 @@ import {
   normalizeQuickListDraft,
   parseOrRefineQuickListHeuristic,
   reconcileQuickListResult,
+  type QuickListUserDefaults,
   type RawQuickListAiResponse,
 } from './quick-list';
 import {
@@ -2310,6 +2311,31 @@ export function createApp(ports: AppPorts) {
         normalizeQuickListDraft(d as unknown as Record<string, unknown>, '')
       );
 
+      const savedLocationRows = await db
+        .select()
+        .from(userLocations)
+        .where(eq(userLocations.userId, me.id))
+        .orderBy(desc(userLocations.isDefault));
+      const savedLocations: ItemLocationEntry[] = savedLocationRows.map((l) => ({
+        locationId: l.id,
+        label: l.label,
+        displayArea: l.displayArea,
+        lat: l.lat ?? null,
+        lng: l.lng ?? null,
+      }));
+      const userDefaults: QuickListUserDefaults = {
+        defaultDeliveryMethods: me.logisticsPreferences?.defaultDeliveryMethods,
+        locationSensitive: me.logisticsPreferences?.locationSensitive,
+        maxDistanceKm: me.logisticsPreferences?.maxDistanceKm,
+        locationNotes: me.logisticsPreferences?.locationNotes,
+        tradeTiming: me.preferences?.tradeTiming,
+        motivations: me.preferences?.motivations,
+        openToThirdParty: me.preferences?.openToThirdParty,
+        openToChainDelivery: me.preferences?.openToChainDelivery,
+        defaultLocation: savedLocations[0] ?? null,
+        savedLocations,
+      };
+
       if (ports.ai.isAvailable()) {
         const visionImages: MultimodalImageInput[] = [];
         const existingDraftImages: Array<{ index: number; cardNumber: number; url?: string }> = [];
@@ -2370,6 +2396,7 @@ export function createApp(ports: AppPorts) {
           ...(existingDraftImages.length > 0 ? { existingDraftImages } : {}),
           projectName: body.projectName,
           projectVisibility: body.projectVisibility,
+          userDefaults,
         });
 
         const tiers: Array<'fast' | 'frontier'> =
@@ -2383,7 +2410,13 @@ export function createApp(ports: AppPorts) {
             maxOutputTokens: 1600,
             ...(visionImages.length > 0 ? { images: visionImages } : {}),
           });
-          const reconciled = reconcileQuickListResult(currentDrafts, aiRes, body.text, body.images);
+          const reconciled = reconcileQuickListResult(
+            currentDrafts,
+            aiRes,
+            body.text,
+            body.images,
+            userDefaults
+          );
           if (reconciled) {
             return c.json(reconciled);
           }
@@ -2395,6 +2428,7 @@ export function createApp(ports: AppPorts) {
           projectName: body.projectName,
           projectVisibility: body.projectVisibility,
           attachedImages: body.images,
+          userDefaults,
         })
       );
     })
@@ -2431,10 +2465,34 @@ export function createApp(ports: AppPorts) {
         .where(eq(userLocations.userId, me.id))
         .orderBy(desc(userLocations.isDefault))
         .limit(1);
+      const defaultLocationEntry: ItemLocationEntry | null = defaultLoc
+        ? {
+            locationId: defaultLoc.id,
+            label: defaultLoc.label,
+            displayArea: defaultLoc.displayArea,
+            lat: defaultLoc.lat ?? null,
+            lng: defaultLoc.lng ?? null,
+          }
+        : null;
+      const defaultLogisticsNotes = me.logisticsPreferences?.locationNotes?.trim() || null;
 
       const prepared = [];
       for (const rawDraft of body.items) {
-        const draft = normalizeQuickListDraft(rawDraft as unknown as Record<string, unknown>, '');
+        const hasManualDelivery =
+          Array.isArray(rawDraft.deliveryMethods) && rawDraft.deliveryMethods.length > 0;
+        const commitDefaults: QuickListUserDefaults = {
+          ...(hasManualDelivery
+            ? {}
+            : { defaultDeliveryMethods: me.logisticsPreferences?.defaultDeliveryMethods }),
+          defaultLocation: defaultLocationEntry,
+          savedLocations: defaultLocationEntry ? [defaultLocationEntry] : [],
+        };
+        const draft = normalizeQuickListDraft(
+          rawDraft as unknown as Record<string, unknown>,
+          '',
+          undefined,
+          commitDefaults
+        );
         const existing = draft.existingItemId ? existingRowsMap.get(draft.existingItemId) : undefined;
         const input: CreateItemInput = {
           intent: draft.intent,
@@ -2463,6 +2521,7 @@ export function createApp(ports: AppPorts) {
               ? { locations: existing.locations }
               : {}),
           deliveryMethods: draft.deliveryMethods,
+          ...(existing ? {} : defaultLogisticsNotes ? { logisticsNotes: defaultLogisticsNotes } : {}),
           desiredCategories: draft.desiredCategories,
           desiredSummary: draft.desiredSummary ?? null,
           returnWants: draft.returnWants.map((w) => ({
