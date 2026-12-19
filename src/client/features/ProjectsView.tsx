@@ -546,16 +546,6 @@ export function ProjectsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {user && onOpenQuickList ? (
-            <button
-              type="button"
-              onClick={onOpenQuickList}
-              className="bv-btn bv-btn-secondary text-xs"
-            >
-              <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-              <span>Quick-List Bundle</span>
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={openCreateModal}

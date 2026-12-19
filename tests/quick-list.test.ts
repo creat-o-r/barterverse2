@@ -875,4 +875,141 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
       await heurEnv.close();
     }
   });
+
+  it('requires a real name for saveAsProject and supports attaching Quick-List items to an existing project', async () => {
+    const aliceCookie = await signInAndGetCookie(env.app, 'alice@barter.local', 'barter1234');
+    const benCookie = await signInAndGetCookie(env.app, 'ben@barter.local', 'barter1234');
+    const draft = parseQuickListHeuristic('Walnut guitar stand in good condition').extractedItems[0];
+
+    // 1. Rejects saveAsProject: true when projectName is missing or blank (never creates "Quick-List Bundle")
+    const missingNameRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          items: [draft],
+          saveAsProject: true,
+          projectName: '   ',
+          projectVisibility: 'private',
+        }),
+      })
+    );
+    expect(missingNameRes.status).toBe(400);
+
+    const projectsAfterReject = await env.app.fetch(
+      new Request('http://localhost/api/projects', { headers: { cookie: aliceCookie } })
+    );
+    const projectsJson = (await projectsAfterReject.json()) as {
+      projects: Array<{ name: string }>;
+    };
+    expect(projectsJson.projects.some((p) => p.name === 'Quick-List Bundle')).toBe(false);
+
+    // 2. Returns 404 for nonexistent projectId
+    const missingProjRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          items: [draft],
+          saveAsProject: false,
+          projectId: '00000000-0000-0000-0000-000000000000',
+        }),
+      })
+    );
+    expect(missingProjRes.status).toBe(404);
+
+    // 3. Returns 403 when another user tries to attach to Alice's private project
+    const createPrivRes = await env.app.fetch(
+      new Request('http://localhost/api/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          name: 'Alice Private Studio Plan',
+          description: 'Just for testing permissions',
+          visibility: 'private',
+        }),
+      })
+    );
+    expect(createPrivRes.status).toBe(201);
+    const privProj = ((await createPrivRes.json()) as { project: { id: string; name: string } })
+      .project;
+
+    const benForbiddenRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: benCookie },
+        body: JSON.stringify({
+          items: [draft],
+          saveAsProject: false,
+          projectId: privProj.id,
+        }),
+      })
+    );
+    expect(benForbiddenRes.status).toBe(403);
+
+    // 4. Attaches newly created item AND updated existing item to Alice's existing project
+    const createItemRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          items: [draft],
+          saveAsProject: false,
+          projectId: privProj.id,
+        }),
+      })
+    );
+    expect(createItemRes.status).toBe(201);
+    const createdBody = (await createItemRes.json()) as {
+      createdItems: Array<{ id: string }>;
+      project: { id: string; name: string; itemCount: number; uniqueOwnerCount: number } | null;
+    };
+    expect(createdBody.project?.id).toBe(privProj.id);
+    expect(createdBody.project?.itemCount).toBe(1);
+    expect(createdBody.project?.uniqueOwnerCount).toBe(1);
+
+    const existingUpdateRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          items: [
+            {
+              ...draft,
+              existingItemId: createdBody.createdItems[0].id,
+              name: 'Walnut Guitar Stand (Refined)',
+            },
+          ],
+          saveAsProject: false,
+          projectId: privProj.id,
+        }),
+      })
+    );
+    expect(existingUpdateRes.status).toBe(200);
+    const updatedBody = (await existingUpdateRes.json()) as {
+      updatedItems: Array<{ id: string; name: string }>;
+      project: { id: string; itemCount: number } | null;
+    };
+    expect(updatedBody.updatedItems[0].name).toBe('Walnut Guitar Stand (Refined)');
+    expect(updatedBody.project?.itemCount).toBe(1);
+
+    // Also attach a second new item to confirm itemCount increments accurately
+    const secondDraft = parseQuickListHeuristic('Maple capo in like new condition').extractedItems[0];
+    const attachSecondRes = await env.app.fetch(
+      new Request('http://localhost/api/quick-list/commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: aliceCookie },
+        body: JSON.stringify({
+          items: [secondDraft],
+          saveAsProject: false,
+          projectId: privProj.id,
+        }),
+      })
+    );
+    expect(attachSecondRes.status).toBe(201);
+    const secondBody = (await attachSecondRes.json()) as {
+      project: { id: string; itemCount: number } | null;
+    };
+    expect(secondBody.project?.itemCount).toBe(2);
+  });
 });

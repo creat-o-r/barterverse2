@@ -198,7 +198,8 @@ export function QuickListView({
   const [pendingImages, setPendingImages] = useState<PreparedListingImage[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [draggingPhotos, setDraggingPhotos] = useState(false);
-  const [saveAsProject, setSaveAsProject] = useState(false);
+  const [projectMode, setProjectMode] = useState<'none' | 'existing' | 'new'>('none');
+  const [selectedProjectId, setSelectedProjectId] = useState('');
   const [projectName, setProjectName] = useState('');
   const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>('private');
   const [useByoAi, setUseByoAi] = useState(false);
@@ -217,6 +218,8 @@ export function QuickListView({
   pendingImagesRef.current = pendingImages;
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
+  const projectModeRef = useRef(projectMode);
+  projectModeRef.current = projectMode;
   const projectNameRef = useRef(projectName);
   projectNameRef.current = projectName;
   const projectVisibilityRef = useRef(projectVisibility);
@@ -239,6 +242,19 @@ export function QuickListView({
       }),
     enabled: Boolean(user),
   });
+
+  const projectsQuery = useQuery({
+    queryKey: ['quick-list-projects', user?.id],
+    queryFn: () => api.listProjects(),
+    enabled: Boolean(user),
+  });
+  const eligibleProjects = (projectsQuery.data?.projects ?? []).filter(
+    (p) => p.visibility === 'shared' || p.ownerId === user?.id
+  );
+  const activeProjectId =
+    selectedProjectId && eligibleProjects.some((p) => p.id === selectedProjectId)
+      ? selectedProjectId
+      : eligibleProjects[0]?.id ?? '';
 
   useEffect(() => {
     const el = chatLogRef.current;
@@ -316,23 +332,18 @@ export function QuickListView({
       messagesRef.current = [...messagesRef.current, nextAssistantTurn];
       setMessages(messagesRef.current);
 
-      if (
-        res.suggestedProjectName &&
-        (!projectNameRef.current || res.suggestedProjectName !== projectNameRef.current)
-      ) {
-        projectNameRef.current = res.suggestedProjectName;
-        setProjectName(res.suggestedProjectName);
-      }
-      if (res.suggestedProjectVisibility) {
-        projectVisibilityRef.current = res.suggestedProjectVisibility;
-        setProjectVisibility(res.suggestedProjectVisibility);
-        setSaveAsProject(true);
-      } else if (
-        currentDrafts.length === 0 &&
-        nextList.length > 1 &&
-        nextList.every((d) => !d.existingItemId)
-      ) {
-        setSaveAsProject(true);
+      if (projectModeRef.current === 'new') {
+        if (
+          res.suggestedProjectName &&
+          (!projectNameRef.current || res.suggestedProjectName !== projectNameRef.current)
+        ) {
+          projectNameRef.current = res.suggestedProjectName;
+          setProjectName(res.suggestedProjectName);
+        }
+        if (res.suggestedProjectVisibility) {
+          projectVisibilityRef.current = res.suggestedProjectVisibility;
+          setProjectVisibility(res.suggestedProjectVisibility);
+        }
       }
     },
     [pushUndoSnapshot, user?.locations]
@@ -356,9 +367,6 @@ export function QuickListView({
         }
 
         const nextDraft = itemDtoToDraft(fullItem);
-        if (draftsRef.current.length === 0 && !projectNameRef.current) {
-          setSaveAsProject(false);
-        }
         const nextList = [...draftsRef.current, nextDraft];
         draftsRef.current = nextList;
         setDrafts(nextList);
@@ -456,8 +464,12 @@ export function QuickListView({
               history: nextHistory.map(({ role, content }) => ({ role, content })),
               currentDrafts: currentCoreDrafts,
               images: attachments,
-              projectName: projectNameRef.current.trim() || undefined,
-              projectVisibility: projectVisibilityRef.current,
+              projectName:
+                projectModeRef.current === 'new'
+                  ? projectNameRef.current.trim() || undefined
+                  : undefined,
+              projectVisibility:
+                projectModeRef.current === 'new' ? projectVisibilityRef.current : undefined,
               userDefaults,
             }),
             jsonSchema: QUICK_LIST_JSON_SCHEMA,
@@ -483,8 +495,12 @@ export function QuickListView({
               userDefaults
             ) ??
             parseOrRefineQuickListHeuristic(text, currentCoreDrafts, {
-              projectName: projectNameRef.current.trim() || undefined,
-              projectVisibility: projectVisibilityRef.current,
+              projectName:
+                projectModeRef.current === 'new'
+                  ? projectNameRef.current.trim() || undefined
+                  : undefined,
+              projectVisibility:
+                projectModeRef.current === 'new' ? projectVisibilityRef.current : undefined,
               attachedImages: attachments,
               userDefaults,
             });
@@ -493,8 +509,12 @@ export function QuickListView({
           const res = await api.parseQuickList(text, currentMessages, {
             currentDrafts,
             images: attachments.length > 0 ? attachments : undefined,
-            projectName: projectNameRef.current.trim() || undefined,
-            projectVisibility: projectVisibilityRef.current,
+            projectName:
+              projectModeRef.current === 'new'
+                ? projectNameRef.current.trim() || undefined
+                : undefined,
+            projectVisibility:
+              projectModeRef.current === 'new' ? projectVisibilityRef.current : undefined,
           });
           applyParseResult(res);
         }
@@ -686,14 +706,37 @@ export function QuickListView({
     }
     if (drafts.length === 0) return;
 
+    if (projectMode === 'new' && projectName.trim().length < 2) {
+      onNotify(
+        'info',
+        'Project name required',
+        'Enter a name for the new project, or uncheck "Add to a project".'
+      );
+      return;
+    }
+    if (projectMode === 'existing' && !activeProjectId) {
+      onNotify(
+        'info',
+        'Select a project',
+        'Pick an existing project, switch to New project, or uncheck "Add to a project".'
+      );
+      return;
+    }
+
     setCommitting(true);
     try {
-      const res = await api.commitQuickList({
-        items: drafts,
-        saveAsProject,
-        projectName: projectName.trim() || `Quick-List Bundle (${new Date().toLocaleDateString()})`,
-        projectVisibility,
-      });
+      const payload =
+        projectMode === 'existing'
+          ? { items: drafts, saveAsProject: false, projectId: activeProjectId }
+          : projectMode === 'new'
+            ? {
+                items: drafts,
+                saveAsProject: true,
+                projectName: projectName.trim(),
+                projectVisibility,
+              }
+            : { items: drafts, saveAsProject: false };
+      const res = await api.commitQuickList(payload);
       const createdCount = res.createdItems?.length ?? 0;
       const updatedCount = res.updatedItems?.length ?? 0;
       const summaryParts: string[] = [];
@@ -707,13 +750,17 @@ export function QuickListView({
       onNotify(
         'success',
         summaryParts.join(' & ') || 'Saved Quick-List',
-        res.project ? `Grouped into project "${res.project.name}"` : undefined
+        res.project ? `Added to project "${res.project.name}"` : undefined
       );
       draftsRef.current = [];
       setDrafts([]);
       setUndoStack([]);
       setCardChangeBadges({});
+      setProjectMode('none');
+      setProjectName('');
       void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
+      void qc.invalidateQueries({ queryKey: ['projects'] });
+      void qc.invalidateQueries({ queryKey: ['quick-list-projects'] });
       onCommitted();
     } catch (err) {
       onNotify('error', 'Failed to commit Quick-List', err instanceof Error ? err.message : undefined);
@@ -1553,39 +1600,103 @@ export function QuickListView({
               );
             })}
 
-            {/* Save Chat as Project */}
+            {/* Optional: Add listings to an existing or properly named project */}
             <div className="rounded-xl bg-[var(--bg-subtle)] p-3.5 space-y-2.5">
               <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)] cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={saveAsProject}
-                  onChange={(e) => setSaveAsProject(e.target.checked)}
+                  data-testid="quick-list-project-toggle"
+                  checked={projectMode !== 'none'}
+                  onChange={(e) => {
+                    if (!e.target.checked) {
+                      setProjectMode('none');
+                    } else {
+                      setProjectMode(eligibleProjects.length > 0 ? 'existing' : 'new');
+                    }
+                  }}
                 />
                 <FolderPlus className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>Save Chat as Project</span>
+                <span>Add to a project (optional)</span>
               </label>
 
-              {saveAsProject ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    aria-label="Project title"
-                    value={projectName}
-                    onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="Project title (e.g. Studio Desk Refresh)"
-                    className="bv-input sm:col-span-2 text-xs"
-                  />
-                  <select
-                    aria-label="Project visibility"
-                    value={projectVisibility}
-                    onChange={(e) =>
-                      setProjectVisibility(e.target.value as 'private' | 'shared')
-                    }
-                    className="bv-select text-xs"
-                  >
-                    <option value="private">Private Project</option>
-                    <option value="shared">Shared Community Project</option>
-                  </select>
+              {projectMode !== 'none' ? (
+                <div className="space-y-2">
+                  {eligibleProjects.length > 0 ? (
+                    <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+                      <button
+                        type="button"
+                        data-testid="quick-list-project-mode-existing"
+                        aria-pressed={projectMode === 'existing'}
+                        onClick={() => setProjectMode('existing')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                          projectMode === 'existing'
+                            ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Existing project
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="quick-list-project-mode-new"
+                        aria-pressed={projectMode === 'new'}
+                        onClick={() => setProjectMode('new')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                          projectMode === 'new'
+                            ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        New project
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {projectMode === 'existing' && eligibleProjects.length > 0 ? (
+                    <select
+                      aria-label="Select existing project"
+                      data-testid="quick-list-existing-project-select"
+                      value={activeProjectId}
+                      onChange={(e) => setSelectedProjectId(e.target.value)}
+                      className="bv-select text-xs w-full"
+                    >
+                      {eligibleProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.visibility === 'shared' ? 'Shared' : 'Private'})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          aria-label="Project title"
+                          data-testid="quick-list-new-project-name"
+                          value={projectName}
+                          onChange={(e) => setProjectName(e.target.value)}
+                          placeholder="Project name (required)"
+                          className="bv-input sm:col-span-2 text-xs"
+                        />
+                        <select
+                          aria-label="Project visibility"
+                          value={projectVisibility}
+                          onChange={(e) =>
+                            setProjectVisibility(e.target.value as 'private' | 'shared')
+                          }
+                          className="bv-select text-xs"
+                        >
+                          <option value="private">Private Project</option>
+                          <option value="shared">Shared Community Project</option>
+                        </select>
+                      </div>
+                      {projectName.trim().length < 2 ? (
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Enter at least 2 characters for the project name.
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -1593,7 +1704,7 @@ export function QuickListView({
             <div className="flex justify-end">
               <button
                 type="button"
-                disabled={committing}
+                disabled={committing || (projectMode === 'new' && projectName.trim().length < 2)}
                 onClick={handleCommit}
                 className="bv-btn bv-btn-primary"
               >
