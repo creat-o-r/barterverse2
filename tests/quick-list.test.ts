@@ -629,4 +629,250 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
       await retryEnv.close();
     }
   });
+
+  it('avoids bogus size specs on generic adjectives, infers canonical categories, strips bullets, and applies delivery overrides', () => {
+    const firewood = parseQuickListHeuristic(
+      '- A trailer loaded with large white bags of firewood or mulch'
+    );
+    expect(firewood.extractedItems).toHaveLength(1);
+    expect(firewood.extractedItems[0].name.startsWith('-')).toBe(false);
+    expect(firewood.extractedItems[0].category).toBe('Garden & Outdoors');
+    expect(firewood.extractedItems[0].specifications.size).toBeUndefined();
+
+    const produce = parseQuickListHeuristic(
+      '1. Wanting hazelnuts, fresh fruits, fresh vegetables'
+    );
+    expect(produce.extractedItems).toHaveLength(1);
+    expect(produce.extractedItems[0].intent).toBe('want');
+    expect(produce.extractedItems[0].category).toBe('Food & Grocery');
+    expect(produce.extractedItems[0].listingScope).toBe('general');
+
+    const jacket = parseQuickListHeuristic('Patagonia jacket size large');
+    expect(jacket.extractedItems[0].specifications).toMatchObject({
+      brand: 'Patagonia',
+      size: 'L',
+    });
+
+    const withDefaults = parseQuickListHeuristic('Ceramic pour-over kettle in good condition', {
+      defaultDeliveryMethods: ['local_delivery', 'ship'],
+      defaultLocation: {
+        locationId: 'loc-1',
+        label: 'Studio',
+        displayArea: 'Whangamata',
+        lat: -37.21,
+        lng: 175.87,
+      },
+      savedLocations: [
+        {
+          locationId: 'loc-1',
+          label: 'Studio',
+          displayArea: 'Whangamata',
+          lat: -37.21,
+          lng: 175.87,
+        },
+      ],
+    });
+    expect(withDefaults.extractedItems[0].deliveryMethods).toEqual(['local_delivery', 'ship']);
+    expect(withDefaults.extractedItems[0].locations).toEqual([
+      expect.objectContaining({ locationId: 'loc-1', displayArea: 'Whangamata' }),
+    ]);
+
+    const overridden = parseQuickListHeuristic('Ceramic pour-over kettle, pickup only', {
+      defaultDeliveryMethods: ['local_delivery', 'ship'],
+    });
+    expect(overridden.extractedItems[0].deliveryMethods).toEqual(['pickup']);
+
+    const promptJson = JSON.parse(
+      buildQuickListUserPrompt({
+        text: 'Ceramic kettle',
+        userDefaults: {
+          defaultDeliveryMethods: ['local_delivery', 'ship'],
+          tradeTiming: 'simultaneous',
+          locationSensitive: true,
+        },
+      })
+    ) as { userDefaultPreferences?: Record<string, unknown> };
+    expect(promptJson.userDefaultPreferences).toMatchObject({
+      defaultDeliveryMethods: ['local_delivery', 'ship'],
+      tradeTiming: 'simultaneous',
+      locationSensitive: true,
+    });
+  });
+
+  it('honors saved user default preferences in Quick-List parse (heuristic & AI) and commit without clobbering manual edits', async () => {
+    const calls: StructuredLLMRequest[] = [];
+    const mockAi: PlatformAIPort = {
+      providerName: 'mock-defaults',
+      isAvailable: () => true,
+      async embed(texts) {
+        return texts.map(embedTextDeterministic);
+      },
+      async completeJSON<T>(opts: StructuredLLMRequest) {
+        calls.push(opts);
+        const isPickupOnly = opts.prompt.toLowerCase().includes('pickup only');
+        return {
+          assistantReply: 'Drafted your listing.',
+          extractedItems: [
+            {
+              intent: 'offer_trade',
+              itemKind: 'physical',
+              flexibility: 'category',
+              condition: 'good',
+              category: 'Garden & Outdoors',
+              name: isPickupOnly ? 'Heavy Cast Iron Firepit' : 'Cedar Planter Box',
+              description: isPickupOnly
+                ? 'Heavy patio firepit, pickup only.'
+                : 'Handcrafted cedar planter box ready for herbs.',
+              specifications: {},
+              // Deliberately include ship+pickup so we verify explicit pickup only and default overrides
+              deliveryMethods: ['public_meetup', 'pickup', 'ship'],
+            },
+          ],
+        } as T;
+      },
+    };
+
+    const prefEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: true,
+      ai: mockAi,
+    });
+    try {
+      const cookie = await signInAndGetCookie(prefEnv.app, 'alice@barter.local', 'barter1234');
+
+      // Configure default delivery methods, locationNotes, and a saved default location
+      const patchRes = await prefEnv.app.fetch(
+        new Request('http://localhost/api/me', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            logisticsPreferences: {
+              locationSensitive: true,
+              maxDistanceKm: 40,
+              locationNotes: 'Weekdays after 5pm please',
+              defaultDeliveryMethods: ['local_delivery', 'ship'],
+            },
+          }),
+        })
+      );
+      expect(patchRes.status).toBe(200);
+
+      const locRes = await prefEnv.app.fetch(
+        new Request('http://localhost/api/me/locations', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            label: 'Workshop',
+            displayArea: 'Whangamata',
+            lat: -37.21,
+            lng: 175.87,
+            isDefault: true,
+          }),
+        })
+      );
+      expect([200, 201]).toContain(locRes.status);
+
+      // 1. AI parse without delivery mentions applies defaults and passes userDefaultPreferences in prompt
+      const parseDefaultRes = await prefEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ text: 'Cedar planter box in good shape' }),
+        })
+      );
+      expect(parseDefaultRes.status).toBe(200);
+      const parsedDefault = (await parseDefaultRes.json()) as {
+        extractedItems: Array<{
+          name: string;
+          deliveryMethods: string[];
+          locations?: Array<{ displayArea: string }>;
+        }>;
+      };
+      expect(parsedDefault.extractedItems[0].deliveryMethods).toEqual(['local_delivery', 'ship']);
+      expect(parsedDefault.extractedItems[0].locations?.[0]?.displayArea).toBe('Whangamata');
+      const promptPayload = JSON.parse(calls[0].prompt) as {
+        userDefaultPreferences?: { defaultDeliveryMethods?: string[] };
+      };
+      expect(promptPayload.userDefaultPreferences?.defaultDeliveryMethods).toEqual([
+        'local_delivery',
+        'ship',
+      ]);
+
+      // 2. Explicit "pickup only" overrides user default delivery methods
+      const parseOverrideRes = await prefEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ text: 'Heavy cast iron firepit, pickup only' }),
+        })
+      );
+      expect(parseOverrideRes.status).toBe(200);
+      const parsedOverride = (await parseOverrideRes.json()) as {
+        extractedItems: Array<{ deliveryMethods: string[] }>;
+      };
+      expect(parsedOverride.extractedItems[0].deliveryMethods).toEqual(['pickup']);
+
+      // 3. Commit preserves manual deliveryMethods edit AND applies default logisticsNotes for new items
+      const commitRes = await prefEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/commit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            items: [
+              {
+                ...parsedDefault.extractedItems[0],
+                deliveryMethods: ['public_meetup'],
+              },
+            ],
+            saveAsProject: false,
+          }),
+        })
+      );
+      expect([200, 201]).toContain(commitRes.status);
+      const committed = (await commitRes.json()) as {
+        createdItems: Array<{ deliveryMethods: string[]; logisticsNotes: string | null }>;
+      };
+      expect(committed.createdItems[0].deliveryMethods).toEqual(['public_meetup']);
+      expect(committed.createdItems[0].logisticsNotes).toBe('Weekdays after 5pm please');
+    } finally {
+      await prefEnv.close();
+    }
+
+    // 4. Heuristic mode (no AI) also honors defaults via API
+    const heurEnv = await createLocalTestEnvironment({
+      dataDir: ':memory:',
+      autoSeed: true,
+    });
+    try {
+      const cookie = await signInAndGetCookie(heurEnv.app, 'alice@barter.local', 'barter1234');
+      await heurEnv.app.fetch(
+        new Request('http://localhost/api/me', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            logisticsPreferences: {
+              locationSensitive: true,
+              maxDistanceKm: 30,
+              locationNotes: 'Curbside ok',
+              defaultDeliveryMethods: ['local_delivery', 'ship'],
+            },
+          }),
+        })
+      );
+      const heurRes = await heurEnv.app.fetch(
+        new Request('http://localhost/api/quick-list/parse', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ text: 'Handcrafted oak stool' }),
+        })
+      );
+      expect(heurRes.status).toBe(200);
+      const heurBody = (await heurRes.json()) as {
+        extractedItems: Array<{ deliveryMethods: string[] }>;
+      };
+      expect(heurBody.extractedItems[0].deliveryMethods).toEqual(['local_delivery', 'ship']);
+    } finally {
+      await heurEnv.close();
+    }
+  });
 });

@@ -37,6 +37,7 @@ import {
   parseOrRefineQuickListHeuristic,
   reconcileQuickListResult,
   type QuickListDraft,
+  type QuickListUserDefaults,
   type RawQuickListAiResponse,
 } from '../../core/quick-list';
 import { ListingImagePicker } from '../components/ListingImagePicker';
@@ -197,12 +198,13 @@ export function QuickListView({
   const [pendingImages, setPendingImages] = useState<PreparedListingImage[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [draggingPhotos, setDraggingPhotos] = useState(false);
-  const [saveAsProject, setSaveAsProject] = useState(true);
+  const [saveAsProject, setSaveAsProject] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectVisibility, setProjectVisibility] = useState<'private' | 'shared'>('private');
   const [useByoAi, setUseByoAi] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [showLoadExisting, setShowLoadExisting] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [loadingExisting, setLoadingExisting] = useState(false);
   const [newWantInputs, setNewWantInputs] = useState<Record<number, string>>({});
@@ -325,6 +327,12 @@ export function QuickListView({
         projectVisibilityRef.current = res.suggestedProjectVisibility;
         setProjectVisibility(res.suggestedProjectVisibility);
         setSaveAsProject(true);
+      } else if (
+        currentDrafts.length === 0 &&
+        nextList.length > 1 &&
+        nextList.every((d) => !d.existingItemId)
+      ) {
+        setSaveAsProject(true);
       }
     },
     [pushUndoSnapshot, user?.locations]
@@ -365,6 +373,7 @@ export function QuickListView({
         };
         messagesRef.current = [...messagesRef.current, infoTurn];
         setMessages(messagesRef.current);
+        setShowLoadExisting(false);
       } finally {
         setLoadingExisting(false);
       }
@@ -406,6 +415,37 @@ export function QuickListView({
         const currentCoreDrafts = currentDrafts.map(toCoreDraft);
 
         if (useByoAi && byoConnection) {
+          const savedLocations: ItemLocationEntry[] = (user?.locations ?? []).map((l) => ({
+            locationId: l.id,
+            label: l.label,
+            displayArea: l.displayArea,
+            lat: l.lat ?? null,
+            lng: l.lng ?? null,
+          }));
+          const defaultLocRow = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+          const defaultLocation: ItemLocationEntry | null = defaultLocRow
+            ? {
+                locationId: defaultLocRow.id,
+                label: defaultLocRow.label,
+                displayArea: defaultLocRow.displayArea,
+                lat: defaultLocRow.lat ?? null,
+                lng: defaultLocRow.lng ?? null,
+              }
+            : null;
+          const userDefaults: QuickListUserDefaults | undefined = user
+            ? {
+                defaultDeliveryMethods: user.logisticsPreferences?.defaultDeliveryMethods,
+                locationSensitive: user.logisticsPreferences?.locationSensitive,
+                maxDistanceKm: user.logisticsPreferences?.maxDistanceKm,
+                locationNotes: user.logisticsPreferences?.locationNotes,
+                tradeTiming: user.preferences?.tradeTiming,
+                motivations: user.preferences?.motivations,
+                openToThirdParty: user.preferences?.openToThirdParty,
+                openToChainDelivery: user.preferences?.openToChainDelivery,
+                defaultLocation,
+                savedLocations,
+              }
+            : undefined;
           const visionImages = imagesToSend
             .map((p) => p.visionImage)
             .filter((v): v is NonNullable<typeof v> => Boolean(v));
@@ -418,6 +458,7 @@ export function QuickListView({
               images: attachments,
               projectName: projectNameRef.current.trim() || undefined,
               projectVisibility: projectVisibilityRef.current,
+              userDefaults,
             }),
             jsonSchema: QUICK_LIST_JSON_SCHEMA,
             maxTokens: 1600,
@@ -434,11 +475,18 @@ export function QuickListView({
             },
           });
           const parsed =
-            reconcileQuickListResult(currentCoreDrafts, rawParsed, text, attachments) ??
+            reconcileQuickListResult(
+              currentCoreDrafts,
+              rawParsed,
+              text,
+              attachments,
+              userDefaults
+            ) ??
             parseOrRefineQuickListHeuristic(text, currentCoreDrafts, {
               projectName: projectNameRef.current.trim() || undefined,
               projectVisibility: projectVisibilityRef.current,
               attachedImages: attachments,
+              userDefaults,
             });
           applyParseResult(parsed);
         } else {
@@ -456,7 +504,7 @@ export function QuickListView({
         setParsing(false);
       }
     },
-    [applyParseResult, byoConnection, onNotify, useByoAi]
+    [applyParseResult, byoConnection, onNotify, useByoAi, user]
   );
 
   const handlePhotoFiles = useCallback(
@@ -520,8 +568,14 @@ export function QuickListView({
 
     lastConsumedPromptIdRef.current = initialPrompt.id;
     onConsumeInitialPrompt?.();
+    if (draftsRef.current.some((d) => Boolean(d.existingItemId))) {
+      pushUndoSnapshot(draftsRef.current);
+      draftsRef.current = [];
+      setDrafts([]);
+      setCardChangeBadges({});
+    }
     void runParse(trimmed);
-  }, [initialPrompt, onConsumeInitialPrompt, runParse]);
+  }, [initialPrompt, onConsumeInitialPrompt, pushUndoSnapshot, runParse]);
 
   useEffect(() => {
     if (!initialImages || initialImages.files.length === 0) return;
@@ -529,8 +583,14 @@ export function QuickListView({
 
     lastConsumedImagesIdRef.current = initialImages.id;
     onConsumeInitialImages?.();
+    if (draftsRef.current.some((d) => Boolean(d.existingItemId))) {
+      pushUndoSnapshot(draftsRef.current);
+      draftsRef.current = [];
+      setDrafts([]);
+      setCardChangeBadges({});
+    }
     void handlePhotoFiles(initialImages.files, initialImages.text ?? '');
-  }, [handlePhotoFiles, initialImages, onConsumeInitialImages]);
+  }, [handlePhotoFiles, initialImages, onConsumeInitialImages, pushUndoSnapshot]);
 
   useEffect(() => {
     if (!initialRefineItem) {
@@ -945,6 +1005,18 @@ export function QuickListView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {user && availableExistingItems.length > 0 ? (
+              <button
+                type="button"
+                data-testid="quick-list-toggle-load-existing"
+                aria-expanded={showLoadExisting}
+                onClick={() => setShowLoadExisting((prev) => !prev)}
+                className="bv-btn bv-btn-ghost text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Load existing</span>
+              </button>
+            ) : null}
             {undoStack.length > 0 ? (
               <button
                 type="button"
@@ -972,9 +1044,12 @@ export function QuickListView({
           </div>
         </div>
 
-        {/* Load existing listing into Quick-List */}
-        {user && availableExistingItems.length > 0 ? (
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-[var(--bg-subtle)] p-2.5">
+        {/* Collapsible existing listing loader (tucked away so new listings stay front-and-center) */}
+        {showLoadExisting && user && availableExistingItems.length > 0 ? (
+          <div
+            data-testid="quick-list-load-existing-panel"
+            className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-[var(--bg-subtle)] p-2.5"
+          >
             <label
               htmlFor="quick-list-load-existing"
               className="text-[11px] font-semibold text-[var(--text-secondary)] shrink-0"
@@ -1004,6 +1079,14 @@ export function QuickListView({
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{loadingExisting ? 'Loading…' : 'Load Listing'}</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Close load existing listing panel"
+              onClick={() => setShowLoadExisting(false)}
+              className="bv-btn bv-btn-ghost text-xs p-1.5 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         ) : null}

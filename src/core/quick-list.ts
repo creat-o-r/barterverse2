@@ -13,7 +13,22 @@ import {
   type ItemKind,
   type ItemLocationEntry,
   type ListingScope,
+  type Motivation,
+  type TradeTiming,
 } from './domain/types';
+
+export interface QuickListUserDefaults {
+  defaultDeliveryMethods?: DeliveryMethod[];
+  locationSensitive?: boolean;
+  maxDistanceKm?: number;
+  locationNotes?: string;
+  tradeTiming?: TradeTiming;
+  motivations?: Motivation[];
+  openToThirdParty?: boolean;
+  openToChainDelivery?: boolean;
+  defaultLocation?: ItemLocationEntry | null;
+  savedLocations?: ItemLocationEntry[];
+}
 
 export interface QuickListReturnWant {
   name: string;
@@ -106,13 +121,14 @@ Rules:
    - flexibility: "strict" | "category" | "any" (MUST be "any" when intent is "offer_gift")
    - condition: "new" | "like_new" | "good" | "fair" | "for_parts" | "not_applicable" (use "for_parts" for broken/damaged/non-working/needs-repair physical items; use "not_applicable" for service or digital items)
    - deliveryMethods: non-empty array from "pickup" | "ship" | "local_delivery" | "public_meetup" | "digital"
-4. Prefer canonical categories: "Sports & Outdoors", "Electronics", "Photography", "Music & Audio", "Home & Furniture", "Tools & DIY", "Services", "Digital", "Clothing & Gear", "General".
-5. Populate "specifications" as a flat key-value string map whenever details like brand, model, size, frameSize, mount, capacity, or color appear (for example, {"brand":"Trek","size":"XL"}).
+4. Prefer canonical categories: "Sports & Outdoors", "Electronics", "Photography", "Music & Audio", "Home & Furniture", "Tools & DIY", "Garden & Outdoors", "Food & Grocery", "Books & Media", "Vehicles & Parts", "Services", "Digital", "Clothing & Gear", "General".
+5. Keep "name" concise and clean (2–8 words, no leading "Offering a" / "Looking for" filler). Populate "specifications" as a flat key-value string map only with real item attributes like brand, model, clothing/frame size, mount, capacity, or color (for example, {"brand":"Trek","size":"XL"}). NEVER extract clothing sizes like "size":"L" from generic adjectives such as "large bags" or "small scratch".
 6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
 7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
 8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).
 9. When images are attached ("attachedImages" metadata and vision inputs) and currentDrafts is empty, ALWAYS visually inspect the photos and emit at least 1 concrete listing card in "extractedItems" — NEVER return an empty "extractedItems" array or action "no_change", even when userMessage has no extra notes. Always give each photographed item a specific, descriptive "name" and "description" based on what is visible (never generic placeholders like "Photographed Item"), along with brand, model, category, visible condition, specs (such as color, size, quantity, material, or mount), and accessories. If a detail is ambiguous (such as exact contents or container vs. contents), create the best-effort draft card anyway and ask a concise clarifying question in "assistantReply". When "existingDraftImages" is present during refinement of an existing card, use the vision inputs to inspect and update that card's details. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).
-10. When listingScope is "general" and the user mentions specific sub-items inside it, optionally include them in "subListings" (array of { name, category, description, condition }).`;
+10. When listingScope is "general" and the user mentions specific sub-items inside it, optionally include them in "subListings" (array of { name, category, description, condition }).
+11. When "userDefaultPreferences" is provided, default "deliveryMethods" to userDefaultPreferences.defaultDeliveryMethods for physical/service items unless the user explicitly specifies different delivery preferences in their message (always include "digital" for digital items). Respect their tradeTiming, locationSensitive, and savedLocations context without overriding explicit user instructions.`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
   type: 'object',
@@ -184,12 +200,52 @@ export const QUICK_LIST_JSON_SCHEMA = {
   required: ['assistantReply', 'extractedItems'],
 } as const;
 
+function serializeUserDefaultsForPrompt(
+  defaults?: QuickListUserDefaults
+): Record<string, unknown> | null {
+  if (!defaults) return null;
+  const out: Record<string, unknown> = {};
+  if (defaults.defaultDeliveryMethods?.length) {
+    out.defaultDeliveryMethods = defaults.defaultDeliveryMethods;
+  }
+  if (typeof defaults.locationSensitive === 'boolean') {
+    out.locationSensitive = defaults.locationSensitive;
+  }
+  if (typeof defaults.maxDistanceKm === 'number' && Number.isFinite(defaults.maxDistanceKm)) {
+    out.maxDistanceKm = defaults.maxDistanceKm;
+  }
+  if (defaults.locationNotes?.trim()) {
+    out.locationNotes = defaults.locationNotes.trim();
+  }
+  if (defaults.tradeTiming) {
+    out.tradeTiming = defaults.tradeTiming;
+  }
+  if (defaults.motivations?.length) {
+    out.motivations = defaults.motivations;
+  }
+  if (defaults.savedLocations?.length) {
+    out.savedLocations = defaults.savedLocations.map((loc) => ({
+      ...(loc.label ? { label: loc.label } : {}),
+      displayArea: loc.displayArea,
+    }));
+  } else if (defaults.defaultLocation) {
+    out.savedLocations = [
+      {
+        ...(defaults.defaultLocation.label ? { label: defaults.defaultLocation.label } : {}),
+        displayArea: defaults.defaultLocation.displayArea,
+      },
+    ];
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export function buildQuickListUserPrompt(input: {
   text: string;
   history?: QuickListChatTurn[];
   currentDrafts?: QuickListDraft[];
   images?: QuickListImageAttachment[];
   existingDraftImages?: Array<{ index: number; cardNumber: number; url?: string }>;
+  userDefaults?: QuickListUserDefaults;
   projectName?: string;
   projectVisibility?: 'private' | 'shared';
 }): string {
@@ -199,9 +255,11 @@ export function buildQuickListUserPrompt(input: {
     (input.images?.length && (input.currentDrafts?.length ?? 0) === 0
       ? 'Inspect the attached photo(s) and create concrete barter listing draft card(s) for the visible item(s).'
       : input.text);
+  const serializedDefaults = serializeUserDefaultsForPrompt(input.userDefaults);
 
   return JSON.stringify({
     userMessage: resolvedUserMessage,
+    ...(serializedDefaults ? { userDefaultPreferences: serializedDefaults } : {}),
     ...(input.images?.length
       ? {
           attachedImages: input.images.map((img, index) => ({
@@ -334,6 +392,32 @@ export function inferCategoryFromText(text: string): string {
   ) {
     return 'Sports & Outdoors';
   }
+  if (
+    /\b(produce|fruit|fruits|vegetable|vegetables|veggies|hazelnut|hazelnuts|nuts|berries|apples|tomatoes|eggs|honey|sourdough|jam|food|groceries|grocery|herbs|citrus|avocado|avocados)\b/.test(
+      t
+    )
+  ) {
+    return 'Food & Grocery';
+  }
+  if (
+    /\b(firewood|mulch|compost|soil|woodchips|wood\s+chips|logs|seedlings|seeds|plants|potting|garden|gardening|lawn\s*mower|hedger|planter|greenhouse|fertilizer)\b/.test(
+      t
+    )
+  ) {
+    return 'Garden & Outdoors';
+  }
+  if (
+    /\b(book|books|novel|textbook|comic|comics|manga|board\s+game|blu-?ray|dvd|audiobook)\b/.test(t)
+  ) {
+    return 'Books & Media';
+  }
+  if (
+    /\b(trailer|car\s+parts|auto\s+parts|motorcycle|scooter|moped|tire|tires|tyre|tyres|car\s+rack|roof\s+rack|tow\s+bar)\b/.test(
+      t
+    )
+  ) {
+    return 'Vehicles & Parts';
+  }
   if (/\b(jacket|coat|boots|shoes|helmet|gloves|backpack|apparel|clothing|hoodie|jeans)\b/.test(t)) {
     return 'Clothing & Gear';
   }
@@ -359,6 +443,10 @@ export function extractSpecificationsFromText(text: string): Record<string, stri
     }
   }
 
+  const hasSizeContext =
+    /\b(jacket|shirt|hoodie|coat|helmet|gloves|bike|bicycle|frame|jersey|pants|shorts|boots|shoes|vest|backpack|wetsuit|apparel|clothing|jeans|sweater)\b/i.test(
+      text
+    );
   const wheelOrFrameMatch = text.match(/\b(29er|27\.5\s*(?:"|in)?|5[0-9]\s*cm|6[0-2]\s*cm)\b/i);
   if (/\b(?:xx-?large|2xl|xxl)\b/i.test(text)) {
     specs.size = 'XXL';
@@ -366,11 +454,20 @@ export function extractSpecificationsFromText(text: string): Record<string, stri
     specs.size = 'XL';
   } else if (/\b(?:e?xtra[- ]?small|x-?small|xsmall|xs)\b/i.test(text)) {
     specs.size = 'XS';
-  } else if (/\b(?:size\s*[:=-]?\s*small|\bsmall\b)\b/i.test(text)) {
+  } else if (
+    /\bsize\s*[:=-]?\s*(?:small|s)\b/i.test(text) ||
+    (hasSizeContext && /\bsmall\b/i.test(text))
+  ) {
     specs.size = 'S';
-  } else if (/\b(?:size\s*[:=-]?\s*medium|\bmedium\b)\b/i.test(text)) {
+  } else if (
+    /\bsize\s*[:=-]?\s*(?:medium|m)\b/i.test(text) ||
+    (hasSizeContext && /\bmedium\b/i.test(text))
+  ) {
     specs.size = 'M';
-  } else if (/\b(?:size\s*[:=-]?\s*large|\blarge\b)\b/i.test(text)) {
+  } else if (
+    /\bsize\s*[:=-]?\s*(?:large|l)\b/i.test(text) ||
+    (hasSizeContext && /\blarge\b/i.test(text))
+  ) {
     specs.size = 'L';
   } else if (wheelOrFrameMatch) {
     specs.size = wheelOrFrameMatch[1].replace(/\s+/g, '');
@@ -419,7 +516,7 @@ function normalizeListingScopeValue(val: unknown): ListingScope | undefined {
 
 function inferListingScopeFromText(text: string): ListingScope {
   if (
-    /\b(general\s+listing|general\s+offer|general\s+want|gear\s+pool|various|assorted|ongoing\s+services?|open\s+to\s+partial)\b/i.test(
+    /\b(general\s+listing|general\s+offer|general\s+want|gear\s+pool|various|assorted|ongoing\s+services?|open\s+to\s+partial|bulk\b|selection\s+of|assortment\s+of|fresh\s+(?:produce|fruits?|vegetables?|veggies?|herbs?))\b/i.test(
       text
     )
   ) {
@@ -497,7 +594,91 @@ function normalizeConditionValue(val: unknown): ItemCondition | undefined {
   return undefined;
 }
 
-function normalizeDeliveryMethodsValue(val: unknown, itemKind: ItemKind): DeliveryMethod[] {
+/**
+ * Extracts explicitly requested delivery methods from free-form text, or null when unmentioned.
+ */
+export function extractExplicitDeliveryMethodsFromText(text: string): DeliveryMethod[] | null {
+  const lower = text.toLowerCase();
+  if (!lower.trim()) return null;
+
+  const methods: DeliveryMethod[] = [];
+  const shipNegated =
+    /\b(?:no\s+ship(?:ping)?|won'?t\s+ship|cannot\s+ship|can'?t\s+ship|pickup\s+only|pick\s+up\s+only|local\s+only)\b/i.test(
+      lower
+    );
+  const pickupOnly = /\b(?:pickup\s+only|pick[- ]?up\s+only)\b/i.test(lower);
+
+  if (/\b(?:pick[- ]?up|local\s+pick[- ]?up|collect|collection)\b/i.test(lower)) {
+    methods.push('pickup');
+  }
+  if (
+    !shipNegated &&
+    /\b(?:ship|shipping|shippable|mail|postage|courier|can\s+ship|will\s+ship)\b/i.test(lower)
+  ) {
+    methods.push('ship');
+  }
+  if (/\b(?:local\s+delivery|can\s+deliver|will\s+deliver|drop[- ]?off)\b/i.test(lower)) {
+    methods.push('local_delivery');
+  }
+  if (/\b(?:meet[- ]?up|public\s+meet|in[- ]?person)\b/i.test(lower)) {
+    methods.push('public_meetup');
+  }
+  if (
+    /\b(?:digital\s+delivery|online\s+only|remote\s+only|download|email\s+delivery)\b/i.test(lower)
+  ) {
+    methods.push('digital');
+  }
+
+  if (pickupOnly && methods.every((m) => m === 'pickup')) {
+    return ['pickup'];
+  }
+  const deduped = Array.from(new Set(methods));
+  return deduped.length > 0 ? deduped : null;
+}
+
+function resolveValidatedDefaultDeliveryMethods(
+  defaults?: QuickListUserDefaults
+): DeliveryMethod[] | undefined {
+  if (!defaults?.defaultDeliveryMethods?.length) return undefined;
+  const valid = Array.from(
+    new Set(defaults.defaultDeliveryMethods.filter((m) => isEnumValue(DELIVERY_METHODS, m)))
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
+function resolveLocationsFromDefaults(
+  sourceText: string,
+  itemKind: ItemKind,
+  userDefaults?: QuickListUserDefaults
+): ItemLocationEntry[] | undefined {
+  if (itemKind === 'digital' || !userDefaults) return undefined;
+  const lower = sourceText.toLowerCase();
+  const saved = userDefaults.savedLocations ?? [];
+  if (lower.trim() && saved.length > 0) {
+    const matched = saved
+      .filter((loc) => {
+        const area = loc.displayArea?.trim().toLowerCase() ?? '';
+        const label = loc.label?.trim().toLowerCase() ?? '';
+        return (
+          (area.length >= 3 && lower.includes(area)) ||
+          (label.length >= 3 && lower.includes(label))
+        );
+      })
+      .slice(0, 5)
+      .map((loc) => ({ ...loc }));
+    if (matched.length > 0) return matched;
+  }
+  if (userDefaults.defaultLocation) {
+    return [{ ...userDefaults.defaultLocation }];
+  }
+  return undefined;
+}
+
+function normalizeDeliveryMethodsValue(
+  val: unknown,
+  itemKind: ItemKind,
+  defaultMethods?: DeliveryMethod[]
+): DeliveryMethod[] {
   const mapped: DeliveryMethod[] = [];
   if (Array.isArray(val)) {
     for (const rawEntry of val) {
@@ -526,7 +707,14 @@ function normalizeDeliveryMethodsValue(val: unknown, itemKind: ItemKind): Delive
     if (!deduped.includes('digital')) deduped.unshift('digital');
     return deduped;
   }
-  return deduped.length > 0 ? deduped : ['public_meetup', 'pickup'];
+  if (deduped.length > 0) return deduped;
+  if (defaultMethods?.length) {
+    const validDefaults = Array.from(
+      new Set(defaultMethods.filter((m) => isEnumValue(DELIVERY_METHODS, m)))
+    );
+    if (validDefaults.length > 0) return validDefaults;
+  }
+  return ['public_meetup', 'pickup'];
 }
 
 function clampTier(val: unknown): number | null {
@@ -551,7 +739,8 @@ function cleanTypoPhrase(input: string): string {
 export function normalizeQuickListDraft(
   raw: Record<string, unknown>,
   sourceText = '',
-  fallbackDraft?: QuickListDraft
+  fallbackDraft?: QuickListDraft,
+  userDefaults?: QuickListUserDefaults
 ): QuickListDraft {
   const rawName = typeof raw.name === 'string' ? cleanTypoPhrase(raw.name) : '';
   const rawDesc = typeof raw.description === 'string' ? cleanTypoPhrase(raw.description) : '';
@@ -654,12 +843,33 @@ export function normalizeQuickListDraft(
     estimatedValueTier = Math.max(1, estimatedValueTier - 1);
   }
 
-  const deliveryMethods =
-    Array.isArray(raw.deliveryMethods) && raw.deliveryMethods.length > 0
-      ? normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind)
-      : fallbackDraft?.deliveryMethods?.length
-        ? normalizeDeliveryMethodsValue(fallbackDraft.deliveryMethods, itemKind)
-        : normalizeDeliveryMethodsValue(undefined, itemKind);
+  const defaultMethods = resolveValidatedDefaultDeliveryMethods(userDefaults);
+  const explicitTextDelivery = !fallbackDraft
+    ? extractExplicitDeliveryMethodsFromText(sourceText)
+    : null;
+  let deliveryMethods: DeliveryMethod[];
+  if (!fallbackDraft) {
+    if (itemKind === 'digital') {
+      deliveryMethods = normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind, defaultMethods);
+    } else if (explicitTextDelivery) {
+      deliveryMethods = normalizeDeliveryMethodsValue(
+        explicitTextDelivery,
+        itemKind,
+        defaultMethods
+      );
+    } else if (defaultMethods?.length) {
+      deliveryMethods = normalizeDeliveryMethodsValue(defaultMethods, itemKind, defaultMethods);
+    } else {
+      deliveryMethods = normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind);
+    }
+  } else {
+    deliveryMethods =
+      Array.isArray(raw.deliveryMethods) && raw.deliveryMethods.length > 0
+        ? normalizeDeliveryMethodsValue(raw.deliveryMethods, itemKind, defaultMethods)
+        : fallbackDraft.deliveryMethods?.length
+          ? normalizeDeliveryMethodsValue(fallbackDraft.deliveryMethods, itemKind, defaultMethods)
+          : normalizeDeliveryMethodsValue(undefined, itemKind, defaultMethods);
+  }
 
   const desiredCategories =
     intent === 'offer_gift'
@@ -731,7 +941,7 @@ export function normalizeQuickListDraft(
       ? [...fallbackDraft.imageUrls]
       : undefined;
 
-  const locations: ItemLocationEntry[] | undefined = Array.isArray(raw.locations)
+  const parsedLocations: ItemLocationEntry[] | undefined = Array.isArray(raw.locations)
     ? raw.locations
         .filter((loc): loc is Record<string, unknown> => Boolean(loc && typeof loc === 'object'))
         .map((loc) => {
@@ -754,6 +964,10 @@ export function normalizeQuickListDraft(
     : fallbackDraft?.locations
       ? fallbackDraft.locations.map((loc) => ({ ...loc }))
       : undefined;
+  const locations =
+    !fallbackDraft && itemKind !== 'digital' && (!parsedLocations || parsedLocations.length === 0)
+      ? resolveLocationsFromDefaults(sourceText, itemKind, userDefaults) ?? parsedLocations
+      : parsedLocations;
 
   const subListings: QuickListSubListing[] = [];
   if (listingScope === 'general') {
@@ -867,7 +1081,8 @@ export function buildFollowUpReply(
  */
 export function normalizeQuickListResponse(
   raw: RawQuickListAiResponse | null | undefined,
-  sourceText: string
+  sourceText: string,
+  userDefaults?: QuickListUserDefaults
 ): QuickListParseResult | null {
   if (!raw || !Array.isArray(raw.extractedItems) || raw.extractedItems.length === 0) {
     return null;
@@ -876,7 +1091,7 @@ export function normalizeQuickListResponse(
   const extractedItems = raw.extractedItems
     .slice(0, 6)
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item) => normalizeQuickListDraft(item, sourceText));
+    .map((item) => normalizeQuickListDraft(item, sourceText, undefined, userDefaults));
 
   if (extractedItems.length === 0) {
     return null;
@@ -904,7 +1119,7 @@ function buildCleanedHeuristicListing(
 ): { name: string; description: string } {
   const withoutLead = mainPart
     .replace(
-      /^(?:also\s+)?(?:i\s+have|offering|trading|gifting|giving\s+away|donating|looking\s+for|seeking|need|want)\s+/i,
+      /^(?:also\s+)?(?:i['’]?ve\s+got|i\s+have\s+got|i['’]?m\s+offering|im\s+offering|looking\s+to\s+trade|want\s+to\s+swap|free\s*:|for\s+free|i\s+have|offering|trading|gifting|giving\s+away|donating|looking\s+for|in\s+search\s+of|wanting|seeking|need|want|wtb|iso)\s+/i,
       ''
     )
     .replace(/^(?:a|an|the)\s+/i, '')
@@ -972,10 +1187,20 @@ function buildCleanedHeuristicListing(
 /**
  * Typo-tolerant deterministic parser used when platform/BYO AI is unavailable or fails.
  */
-export function parseQuickListHeuristic(text: string): QuickListParseResult {
+export function parseQuickListHeuristic(
+  text: string,
+  userDefaults?: QuickListUserDefaults
+): QuickListParseResult {
+  const defaultMethods = resolveValidatedDefaultDeliveryMethods(userDefaults);
   const segments = text
     .split(/\n|;|(?:\s+and\s+also\s+)|(?:\.\s+also\s+)/i)
-    .map((s) => s.trim().replace(/\.+$/, '').trim())
+    .map((s) =>
+      s
+        .trim()
+        .replace(/^(?:[-*•]+|\d+[.)])\s+/, '')
+        .replace(/\.+$/, '')
+        .trim()
+    )
     .filter((s) => s.length >= 3);
 
   const rawChunks = segments.length > 0 ? segments : [text.trim()];
@@ -984,9 +1209,14 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
   for (const chunk of rawChunks.slice(0, 6)) {
     const lower = chunk.toLowerCase();
     let intent: ItemIntent = 'offer_trade';
-    if (/\b(giving\s+away|gift|gifting|free\s+to\s+good\s+home|donating|offer_gift)\b/i.test(lower)) {
+    if (
+      /\b(giving\s+away|gift|gifting|free\s+to\s+good\s+home|for\s+free|donating|offer_gift)\b/i.test(
+        lower
+      ) ||
+      /^\s*free\s*:/i.test(lower)
+    ) {
       intent = 'offer_gift';
-    } else if (/^\s*(want|looking\s+for|seeking|need|wtb|iso)\b/i.test(lower)) {
+    } else if (/^\s*(want|wanting|looking\s+for|in\s+search\s+of|seeking|need|wtb|iso)\b/i.test(lower)) {
       intent = 'want';
     }
 
@@ -1045,8 +1275,16 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
       }
     }
 
+    const explicitDelivery = extractExplicitDeliveryMethodsFromText(chunk);
     const deliveryMethods: DeliveryMethod[] =
-      itemKind === 'digital' ? ['digital'] : ['public_meetup', 'pickup'];
+      itemKind === 'digital'
+        ? ['digital']
+        : explicitDelivery
+          ? explicitDelivery
+          : defaultMethods?.length
+            ? [...defaultMethods]
+            : ['public_meetup', 'pickup'];
+    const locations = resolveLocationsFromDefaults(chunk, itemKind, userDefaults);
 
     const estimatedValueTier = inferEstimatedValueTier({
       name,
@@ -1067,6 +1305,7 @@ export function parseQuickListHeuristic(text: string): QuickListParseResult {
       category,
       name,
       description,
+      ...(locations ? { locations } : {}),
       estimatedValueTier,
       deliveryMethods,
       specifications,
@@ -1271,8 +1510,16 @@ export function attachUploadedImagesToDrafts(
   });
 }
 
-function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): QuickListDraft[] {
+function buildDraftsFromImagesHeuristic(
+  images: QuickListImageAttachment[],
+  userDefaults?: QuickListUserDefaults
+): QuickListDraft[] {
   if (images.length === 0) return [];
+  const defaultMethods = resolveValidatedDefaultDeliveryMethods(userDefaults) ?? [
+    'public_meetup',
+    'pickup',
+  ];
+  const defaultLocations = resolveLocationsFromDefaults('', 'physical', userDefaults);
   const hints = images.map((img) => extractMeaningfulImageHint(img.name));
   const distinctHints = Array.from(
     new Set(hints.filter((h): h is string => Boolean(h)).map((h) => h.toLowerCase()))
@@ -1284,7 +1531,7 @@ function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): Qui
     return images.slice(0, 6).map((img, idx) => {
       const hint = hints[idx];
       if (hint) {
-        const parsed = parseQuickListHeuristic(hint).extractedItems[0];
+        const parsed = parseQuickListHeuristic(hint, userDefaults).extractedItems[0];
         if (parsed) {
           return {
             ...parsed,
@@ -1304,8 +1551,9 @@ function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): Qui
         name,
         description: 'Item shown in uploaded photo. Add title, condition, and what you would trade for.',
         imageUrls: [img.url],
+        ...(defaultLocations ? { locations: defaultLocations.map((l) => ({ ...l })) } : {}),
         estimatedValueTier: 3,
-        deliveryMethods: ['public_meetup', 'pickup'],
+        deliveryMethods: [...defaultMethods],
         specifications: {},
         desiredCategories: [],
         returnWants: [],
@@ -1316,7 +1564,7 @@ function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): Qui
   const primaryHint = hints.find((h): h is string => Boolean(h)) ?? null;
   const imageUrls = Array.from(new Set(images.map((i) => i.url))).slice(0, 5);
   if (primaryHint) {
-    const parsed = parseQuickListHeuristic(primaryHint).extractedItems[0];
+    const parsed = parseQuickListHeuristic(primaryHint, userDefaults).extractedItems[0];
     if (parsed) {
       return [
         {
@@ -1339,8 +1587,9 @@ function buildDraftsFromImagesHeuristic(images: QuickListImageAttachment[]): Qui
       name: 'Photographed Item',
       description: `Item shown in uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add the item title, condition, and preferred return items.`,
       imageUrls,
+      ...(defaultLocations ? { locations: defaultLocations.map((l) => ({ ...l })) } : {}),
       estimatedValueTier: 3,
-      deliveryMethods: ['public_meetup', 'pickup'],
+      deliveryMethods: [...defaultMethods],
       specifications: {},
       desiredCategories: [],
       returnWants: [],
@@ -1356,14 +1605,15 @@ export function reconcileQuickListResult(
   currentDrafts: QuickListDraft[],
   rawAiResponse: RawQuickListAiResponse | null | undefined,
   userText: string,
-  attachedImages?: QuickListImageAttachment[]
+  attachedImages?: QuickListImageAttachment[],
+  userDefaults?: QuickListUserDefaults
 ): QuickListParseResult | null {
   const normalizedCurrent = currentDrafts.map((d) =>
     normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
   );
 
   if (normalizedCurrent.length === 0) {
-    const initial = normalizeQuickListResponse(rawAiResponse, userText);
+    const initial = normalizeQuickListResponse(rawAiResponse, userText, userDefaults);
     if (!initial) return null;
     const rawList = Array.isArray(rawAiResponse?.extractedItems)
       ? rawAiResponse.extractedItems.filter(
@@ -1425,7 +1675,7 @@ export function reconcileQuickListResult(
     const merged = [...normalizedCurrent];
     for (const rawItem of rawItems) {
       const fallback = matchFallback(rawItem);
-      const normalized = normalizeQuickListDraft(rawItem, userText, fallback);
+      const normalized = normalizeQuickListDraft(rawItem, userText, fallback, userDefaults);
       const existingIdx = merged.findIndex(
         (d) =>
           d.clientId === normalized.clientId ||
@@ -1440,7 +1690,9 @@ export function reconcileQuickListResult(
     finalItems = merged.slice(0, 10);
   } else {
     const normalizedOutput = rawItems
-      .map((rawItem) => normalizeQuickListDraft(rawItem, userText, matchFallback(rawItem)))
+      .map((rawItem) =>
+        normalizeQuickListDraft(rawItem, userText, matchFallback(rawItem), userDefaults)
+      )
       .slice(0, 10);
 
     anyMatchedExisting = normalizedOutput.some(
@@ -1623,8 +1875,10 @@ export function parseOrRefineQuickListHeuristic(
     projectName?: string;
     projectVisibility?: 'private' | 'shared';
     attachedImages?: QuickListImageAttachment[];
+    userDefaults?: QuickListUserDefaults;
   }
 ): QuickListParseResult {
+  const userDefaults = opts?.userDefaults;
   const normalizedCurrent = currentDrafts.map((d) =>
     normalizeQuickListDraft(d as unknown as Record<string, unknown>, '', d)
   );
@@ -1633,7 +1887,7 @@ export function parseOrRefineQuickListHeuristic(
 
   if (normalizedCurrent.length === 0) {
     if (!trimmedText && attachedImages?.length) {
-      const fromImages = buildDraftsFromImagesHeuristic(attachedImages);
+      const fromImages = buildDraftsFromImagesHeuristic(attachedImages, userDefaults);
       return {
         assistantReply:
           fromImages.length > 1
@@ -1645,7 +1899,7 @@ export function parseOrRefineQuickListHeuristic(
       };
     }
 
-    const initial = parseQuickListHeuristic(text);
+    const initial = parseQuickListHeuristic(text, userDefaults);
     const withImages = attachUploadedImagesToDrafts(
       initial.extractedItems,
       undefined,
@@ -1660,7 +1914,7 @@ export function parseOrRefineQuickListHeuristic(
   }
 
   if (!trimmedText && attachedImages?.length) {
-    const addedFromImages = buildDraftsFromImagesHeuristic(attachedImages);
+    const addedFromImages = buildDraftsFromImagesHeuristic(attachedImages, userDefaults);
     const nextList = [...normalizedCurrent, ...addedFromImages].slice(0, 10);
     const changes = diffQuickListDrafts(normalizedCurrent, nextList);
     return {
@@ -1964,7 +2218,7 @@ export function parseOrRefineQuickListHeuristic(
     !EDIT_COMMAND_VERB_RE.test(text) &&
     /\b(offering|trading|gifting|giving\s+away|looking\s+for|i\s+have|want|seeking)\b/i.test(text)
   ) {
-    const appended = parseQuickListHeuristic(text).extractedItems;
+    const appended = parseQuickListHeuristic(text, userDefaults).extractedItems;
     working = [...working, ...appended].slice(0, 10);
     anyMatchedRule = true;
   }

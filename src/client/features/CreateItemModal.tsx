@@ -96,7 +96,19 @@ export function CreateItemForm({
   const [category, setCategory] = useState('Electronics');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(['public_meetup']);
+  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethod[]>(() =>
+    user?.logisticsPreferences?.defaultDeliveryMethods?.length
+      ? [...user.logisticsPreferences.defaultDeliveryMethods]
+      : ['public_meetup']
+  );
+  const deliveryTouchedRef = useRef(false);
+  useEffect(() => {
+    if (deliveryTouchedRef.current) return;
+    const defaults = user?.logisticsPreferences?.defaultDeliveryMethods;
+    if (defaults?.length) {
+      setDeliveryMethods([...defaults]);
+    }
+  }, [user?.logisticsPreferences?.defaultDeliveryMethods]);
   const [locations, setLocations] = useState<ItemLocationEntry[]>(() => {
     const def = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
     return def
@@ -127,7 +139,17 @@ export function CreateItemForm({
       ]);
     }
   }, [user?.locations, locations.length]);
-  const [logisticsNotes, setLogisticsNotes] = useState('');
+  const [logisticsNotes, setLogisticsNotes] = useState(
+    () => user?.logisticsPreferences?.locationNotes ?? ''
+  );
+  const logisticsNotesTouchedRef = useRef(false);
+  useEffect(() => {
+    if (logisticsNotesTouchedRef.current || logisticsNotes) return;
+    const defaultNote = user?.logisticsPreferences?.locationNotes;
+    if (defaultNote) {
+      setLogisticsNotes(defaultNote);
+    }
+  }, [user?.logisticsPreferences?.locationNotes, logisticsNotes]);
   const [availableFrom, setAvailableFrom] = useState('');
   const [availableUntil, setAvailableUntil] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
@@ -189,6 +211,7 @@ export function CreateItemForm({
       setItemKind(first.itemKind);
       setCondition(first.condition);
       if (first.deliveryMethods?.length) {
+        deliveryTouchedRef.current = true;
         setDeliveryMethods(first.deliveryMethods);
       }
       const specEntries = Object.entries(first.specifications ?? {}).map(([key, val]) => ({
@@ -211,6 +234,7 @@ export function CreateItemForm({
   }
 
   function toggleDelivery(method: DeliveryMethod) {
+    deliveryTouchedRef.current = true;
     setDeliveryMethods((prev) =>
       prev.includes(method)
         ? prev.length > 1
@@ -573,7 +597,10 @@ export function CreateItemForm({
             id="logistics-notes"
             type="text"
             value={logisticsNotes}
-            onChange={(e) => setLogisticsNotes(e.target.value)}
+            onChange={(e) => {
+              logisticsNotesTouchedRef.current = true;
+              setLogisticsNotes(e.target.value);
+            }}
             placeholder="Weekends preferred"
             className="bv-input text-xs"
           />

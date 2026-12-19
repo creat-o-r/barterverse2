@@ -581,6 +581,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await signInAsDemo(page, 'Alice');
 
     await openQuickList(page);
+    await expect(page.locator('#quick-list-load-existing')).toBeHidden();
+    const loadExistingToggle = page.getByTestId('quick-list-toggle-load-existing');
+    await expect(loadExistingToggle).toBeVisible();
+    await loadExistingToggle.click();
+    await expect(page.locator('#quick-list-load-existing')).toBeVisible();
+    await page.getByRole('button', { name: 'Close load existing listing panel' }).click();
+    await expect(page.locator('#quick-list-load-existing')).toBeHidden();
     await page.getByRole('button', { name: /Fill Example/i }).click();
     await page.getByRole('button', { name: /Extract Cards/i }).click();
 
