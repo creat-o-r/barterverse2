@@ -709,8 +709,8 @@ export function QuickListView({
     if (projectMode === 'new' && projectName.trim().length < 2) {
       onNotify(
         'info',
-        'Project name required',
-        'Enter a name for the new project, or uncheck "Add to a project".'
+        'Project required',
+        'Enter a title for the new project, or uncheck "Add to a project".'
       );
       return;
     }
@@ -985,7 +985,7 @@ export function QuickListView({
             onKeyDown={handleTextareaKeyDown}
             placeholder={
               drafts.length > 0
-                ? 'Refine cards in chat (e.g. "Rename #1 to Keychron Q1 Pro, add shipping, remove #2")…'
+                ? 'Refine cards in chat (e.g. "Change #1 to Keychron Q1 Pro, add shipping, remove #2")…'
                 : "Describe items, or drop/pick a photo to auto-list…"
             }
             className="bv-textarea text-xs"
@@ -1246,7 +1246,7 @@ export function QuickListView({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       type="text"
-                      aria-label={`Card #${idx + 1} name`}
+                      aria-label={`Card #${idx + 1} item`}
                       value={card.name}
                       onChange={(e) =>
                         setDrafts((p) =>
@@ -1254,7 +1254,7 @@ export function QuickListView({
                         )
                       }
                       className="bv-input sm:col-span-2 text-xs font-semibold"
-                      placeholder="Item name"
+                      placeholder="Item"
                     />
                     <select
                       aria-label={`Card #${idx + 1} intent`}
@@ -1675,7 +1675,7 @@ export function QuickListView({
                           data-testid="quick-list-new-project-name"
                           value={projectName}
                           onChange={(e) => setProjectName(e.target.value)}
-                          placeholder="Project name (required)"
+                          placeholder="Project (required)"
                           className="bv-input sm:col-span-2 text-xs"
                         />
                         <select
@@ -1692,7 +1692,7 @@ export function QuickListView({
                       </div>
                       {projectName.trim().length < 2 ? (
                         <p className="text-[11px] text-[var(--text-muted)]">
-                          Enter at least 2 characters for the project name.
+                          Enter at least 2 characters for the project.
                         </p>
                       ) : null}
                     </div>

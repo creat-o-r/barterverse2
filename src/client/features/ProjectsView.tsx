@@ -117,6 +117,7 @@ export function ProjectsView({
   const addItemsSearchId = useId();
 
   const formNameInputRef = useRef<HTMLInputElement>(null);
+  const activeWorkspaceRef = useRef<HTMLDivElement>(null);
 
   const [selectedId, setSelectedId] = useState<string>(() => initialProjectId ?? '');
   const [projectSearch, setProjectSearch] = useState('');
@@ -321,11 +322,26 @@ export function ProjectsView({
     );
   }, [eligibleMyItems, addItemSearch]);
 
-  function selectProject(id: string) {
+  function selectProject(id: string, opts?: { scrollToDetail?: boolean }) {
     setSelectedId(id);
     setItemSearch('');
     setIntentFilter('all');
     onSelectProject?.(id || null);
+
+    if (
+      opts?.scrollToDetail &&
+      id &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(max-width: 63.999rem)').matches
+    ) {
+      const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.requestAnimationFrame(() => {
+        activeWorkspaceRef.current?.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      });
+    }
   }
 
   function openCreateModal() {
@@ -353,8 +369,8 @@ export function ProjectsView({
 
   function validateProjectName(value: string): string | null {
     const trimmed = value.trim();
-    if (!trimmed) return 'Please enter a project name.';
-    if (trimmed.length > 120) return 'Project name must be 120 characters or fewer.';
+    if (!trimmed) return 'Please enter a project.';
+    if (trimmed.length > 120) return 'Project must be 120 characters or fewer.';
     return null;
   }
 
@@ -561,7 +577,7 @@ export function ProjectsView({
       {/* Main 2-column workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Searchable & filterable project directory */}
-        <aside aria-label="Project directory" className="lg:col-span-4 bv-card p-4 space-y-3">
+        <aside aria-label="Project directory" className="lg:col-span-4 bv-card p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[var(--text-primary)]">
               Directory ({projects.length})
@@ -593,7 +609,7 @@ export function ProjectsView({
                   type="search"
                   value={projectSearch}
                   onChange={(e) => setProjectSearch(e.target.value)}
-                  placeholder="Filter pools by name or owner…"
+                  placeholder="Filter pools by title or alias…"
                   autoCorrect="off"
                   spellCheck={false}
                   data-testid="projects-search-input"
@@ -683,7 +699,7 @@ export function ProjectsView({
                   <li key={p.id}>
                     <button
                       type="button"
-                      onClick={() => selectProject(p.id)}
+                      onClick={() => selectProject(p.id, { scrollToDetail: true })}
                       aria-current={selected ? 'true' : undefined}
                       data-testid={`project-nav-item-${p.id}`}
                       className={`w-full text-left rounded-xl px-3 py-2.5 border transition cursor-pointer flex items-start justify-between gap-2.5 ${
@@ -774,7 +790,10 @@ export function ProjectsView({
         </aside>
 
         {/* Right: Active Project Workspace */}
-        <div className="lg:col-span-8 bv-card p-4 sm:p-5 space-y-4 min-w-0">
+        <div
+          ref={activeWorkspaceRef}
+          className="lg:col-span-8 bv-card p-4 sm:p-5 space-y-4 min-w-0 scroll-mt-20"
+        >
           {!activeProject ? (
             <div className="py-12 px-4 text-center space-y-3">
               <FolderKanban
@@ -804,7 +823,7 @@ export function ProjectsView({
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-default)] pb-4">
                 <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl font-extrabold text-[var(--text-primary)] m-0">
+                    <h2 className="text-xl font-extrabold text-[var(--text-primary)] m-0 break-words min-w-0">
                       {activeProject.name}
                     </h2>
                     <span
@@ -1521,7 +1540,7 @@ export function ProjectsView({
               htmlFor={formNameId}
               className="block text-xs font-bold text-[var(--text-primary)]"
             >
-              Project name <span aria-hidden="true">*</span>
+              Project <span aria-hidden="true">*</span>
             </label>
             <input
               ref={formNameInputRef}
@@ -1759,7 +1778,7 @@ export function ProjectsView({
                   type="search"
                   value={addItemSearch}
                   onChange={(e) => setAddItemSearch(e.target.value)}
-                  placeholder="Filter your listings by name or category…"
+                  placeholder="Filter your listings by title or category…"
                   autoCorrect="off"
                   spellCheck={false}
                   className="bv-input text-xs"

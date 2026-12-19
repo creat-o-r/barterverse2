@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import * as schema from '../db/schema';
@@ -9,6 +9,57 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_MAXMEM = 32 * 1024 * 1024;
+
+const ALIAS_ADJECTIVES = [
+  'Cedar',
+  'River',
+  'Moss',
+  'Ember',
+  'Pine',
+  'Harbor',
+  'Summit',
+  'Willow',
+  'Meadow',
+  'Canyon',
+  'Pebble',
+  'Solstice',
+  'Bramble',
+  'Cobalt',
+  'Linden',
+  'Quartz',
+] as const;
+
+const ALIAS_NOUNS = [
+  'Fox',
+  'Owl',
+  'Wren',
+  'Hawk',
+  'Otter',
+  'Lark',
+  'Finch',
+  'Badger',
+  'Heron',
+  'Kestrel',
+  'Lynx',
+  'Robin',
+  'Sparrow',
+  'Swift',
+  'Crane',
+  'Elk',
+] as const;
+
+/**
+ * Generates a pseudonymous trader alias (e.g. `CedarFox-42`) without using
+ * real names, email addresses, or personal identifiers.
+ */
+export function generateTraderAlias(seed?: string): string {
+  const input = seed && seed.trim().length > 0 ? seed.trim() : randomBytes(8).toString('hex');
+  const digest = createHash('sha256').update(input).digest();
+  const adj = ALIAS_ADJECTIVES[digest[0]! % ALIAS_ADJECTIVES.length]!;
+  const noun = ALIAS_NOUNS[digest[1]! % ALIAS_NOUNS.length]!;
+  const num = 10 + (digest[2]! % 90);
+  return `${adj}${noun}-${num}`;
+}
 
 /**
  * Hashes a password with native C++ scryptSync (N=16384, r=8, p=1) in `${saltHex}:${keyHex}`
@@ -138,6 +189,10 @@ export function createAuth(ports: AppPorts) {
           before: async (u) => ({
             data: {
               ...u,
+              name:
+                typeof u.name === 'string' && u.name.trim().length > 0
+                  ? u.name.trim()
+                  : generateTraderAlias(u.id || u.email),
               emailVerified:
                 Boolean(u.emailVerified) ||
                 (!ports.isDev && !ports.emailDeliveryConfigured),
@@ -152,6 +207,12 @@ export function createAuth(ports: AppPorts) {
             google: {
               clientId: ports.googleClientId!,
               clientSecret: ports.googleClientSecret!,
+              disableDefaultScope: true,
+              scope: ['openid', 'email'],
+              mapProfileToUser: (profile) => ({
+                name: generateTraderAlias(profile.sub),
+                image: undefined,
+              }),
             },
           },
         }

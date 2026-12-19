@@ -599,7 +599,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await chatInput.press('Enter');
 
     await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
-    await expect(page.getByLabel('Card #1 name')).toHaveValue('Keychron Q1 Pro');
+    await expect(page.getByLabel('Card #1 item')).toHaveValue('Keychron Q1 Pro');
     await expect(page.getByRole('button', { name: 'ship', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -627,7 +627,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       .fill(`Rename card #1 to ${uniqueTitle} and set condition to brand new`);
     await page.getByRole('button', { name: /Refine Cards/i }).click();
 
-    await expect(page.getByLabel('Card #1 name')).toHaveValue(uniqueTitle);
+    await expect(page.getByLabel('Card #1 item')).toHaveValue(uniqueTitle);
     await expect(page.locator('#draft-condition-0')).toHaveValue('new');
 
     await page.getByRole('button', { name: /Save Updates to 1 Listing/i }).click();
@@ -772,13 +772,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     });
 
     await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
-    await expect(page.getByLabel('Card #1 name')).toHaveValue(/Sony A7 Camera/i);
+    await expect(page.getByLabel('Card #1 item')).toHaveValue(/Sony A7 Camera/i);
     await expect(
       page.getByTestId('quick-list-card-0-image-picker').locator('img[src^="/api/uploads/"]')
     ).toHaveCount(1);
 
     const uniquePhotoTitle = `Auto Photo Sony ${Date.now()}`;
-    await page.getByLabel('Card #1 name').fill(uniquePhotoTitle);
+    await page.getByLabel('Card #1 item').fill(uniquePhotoTitle);
     await page.getByRole('button', { name: /Publish 1 Item/i }).click();
 
     const publishedCard = page.locator('main article', { hasText: uniquePhotoTitle }).first();
@@ -1049,7 +1049,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByTestId('new-project-button').click();
     const formDialog = page.getByRole('dialog');
     await expect(formDialog.getByTestId('project-form-modal')).toBeVisible();
-    await formDialog.getByLabel(/Project name/i).fill(projectName);
+    await formDialog.getByLabel(/^Project\b/i).fill(projectName);
     await formDialog.getByLabel(/Goal or description/i).fill('Curated gear bundle for weekend trade.');
     await formDialog.getByRole('radio', { name: /Private/i }).check();
     await formDialog.getByTestId('project-form-submit').click();
@@ -1088,7 +1088,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const renamedProject = `${projectName} Updated`;
     await page.getByTestId('project-edit-button').click();
     const editDialog = page.getByRole('dialog');
-    await editDialog.getByLabel(/Project name/i).fill(renamedProject);
+    await editDialog.getByLabel(/^Project\b/i).fill(renamedProject);
     await editDialog.getByLabel(/Goal or description/i).fill('Updated swap goals.');
     await editDialog.getByTestId('project-form-submit').click();
 
@@ -1099,6 +1099,30 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     // Zero currency symbols on Projects page
     const bodyText = await page.locator('body').innerText();
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+
+    // Mobile scroll check: directory list must not trap vertical scroll on narrow viewports
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.locator('header.bv-header')).not.toHaveClass(/is-wide/);
+    const mobileListStyles = await page.evaluate(() => {
+      const el = document.querySelector('.bv-project-list-scroll');
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        overflowY: cs.overflowY,
+        overscrollBehaviorY: cs.overscrollBehaviorY,
+        docScrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    expect(mobileListStyles).not.toBeNull();
+    expect(mobileListStyles?.overflowY).toBe('visible');
+    expect(mobileListStyles?.overscrollBehaviorY).not.toBe('contain');
+    expect(mobileListStyles?.docScrollWidth ?? 999).toBeLessThanOrEqual(375);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const scrolledY = await page.evaluate(() => window.scrollY);
+    expect(scrolledY).toBeGreaterThan(0);
+    await expect(page.getByRole('heading', { name: /Listings in this project/i })).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // Delete project via confirmation modal
     await page.getByTestId('project-delete-button').click();
@@ -1379,5 +1403,128 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       await aliceCtx.close();
       await diegoCtx.close();
     }
+  });
+
+  test('provides always-available About, How Matching Works, Listing Tips, and Help & FAQ guide from footer', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    await expect(page.locator('nav')).toHaveCount(1);
+    await expect(page.getByTestId('footer-info-about')).toBeVisible();
+    await expect(page.getByTestId('footer-info-matching')).toBeVisible();
+    await expect(page.getByTestId('footer-info-listing')).toBeVisible();
+    await expect(page.getByTestId('footer-info-help')).toBeVisible();
+
+    await page.getByTestId('footer-info-matching').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'About & Barter Guide' })).toBeVisible();
+    await expect(dialog.getByTestId('help-tab-matching')).toHaveAttribute('aria-selected', 'true');
+    await expect(
+      dialog
+        .getByRole('tabpanel', { name: 'How Matching Works' })
+        .getByText('3-Way Barter Loop', { exact: true })
+    ).toBeVisible();
+
+    // Keyboard navigation: ArrowRight selects List Many Wants & Offers
+    await dialog.getByTestId('help-tab-matching').press('ArrowRight');
+    await expect(dialog.getByTestId('help-tab-listing')).toHaveAttribute('aria-selected', 'true');
+    await expect(
+      dialog
+        .getByRole('tabpanel', { name: 'List Many Wants & Offers' })
+        .getByRole('heading', { name: /List Many Wants & Many Offers/i })
+    ).toBeVisible();
+    await expect(dialog.getByTestId('help-cta-quick-list')).toBeVisible();
+
+    // Switch to Help & FAQ and test Expand all / Collapse all
+    await dialog.getByTestId('help-tab-faq').click();
+    await expect(dialog.getByTestId('help-tab-faq')).toHaveAttribute('aria-selected', 'true');
+    const toggleAll = dialog.getByTestId('help-faq-toggle-all');
+    await expect(toggleAll).toHaveAttribute('aria-expanded', 'false');
+
+    await toggleAll.click();
+    await expect(toggleAll).toHaveAttribute('aria-expanded', 'true');
+    const openCount = await dialog.locator('details.bv-faq-item[open]').count();
+    const totalCount = await dialog.locator('details.bv-faq-item').count();
+    expect(totalCount).toBeGreaterThanOrEqual(7);
+    expect(openCount).toBe(totalCount);
+
+    await toggleAll.click();
+    await expect(toggleAll).toHaveAttribute('aria-expanded', 'false');
+    await expect(dialog.locator('details.bv-faq-item[open]')).toHaveCount(0);
+
+    // Zero currency symbols and zero value-tier leaks in modal text
+    const dialogText = await dialog.innerText();
+    expect(dialogText).not.toMatch(/\$\d+|\${2,}/);
+    expect(dialogText).not.toMatch(/Swap Tier|Estimated Value Tier/i);
+
+    // Mobile 375px zero-overflow check (open dialog and closed page footer)
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.locator('header.bv-header')).not.toHaveClass(/is-wide/);
+    const mobileDialogOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobileDialogOverflow).toBeLessThanOrEqual(375);
+
+    await dialog.getByRole('button', { name: 'Close About & Barter Guide' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('footer-info-about')).toBeVisible();
+    const mobilePageOverflow = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(mobilePageOverflow).toBeLessThanOrEqual(375);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('uses Alias instead of real name during signup and profile editing', async ({
+    page,
+  }) => {
+    const uniqueEmail = `alias-${Date.now()}@example.com`;
+    const initialAlias = 'CedarFox-88';
+    const updatedAlias = 'MossOwl-99';
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    // Open Sign In modal and switch to Create Account
+    await page.getByRole('button', { name: 'Sign In' }).first().click();
+    const authDialog = page.getByRole('dialog');
+    await authDialog.getByRole('button', { name: 'Create Account' }).click();
+
+    const aliasInput = authDialog.getByLabel('Alias');
+    await expect(aliasInput).toBeVisible();
+    await expect(aliasInput).toHaveAttribute('autocomplete', 'nickname');
+    await expect(aliasInput).toHaveAttribute('name', 'alias');
+    await expect(authDialog.getByText(/Full name|Callsign/i)).toHaveCount(0);
+    await expect(authDialog.locator('input[placeholder*="Ada Lovelace"]')).toHaveCount(0);
+
+    // Sign up with an alias
+    await aliasInput.fill(initialAlias);
+    await authDialog.getByLabel('Email').fill(uniqueEmail);
+    await authDialog.getByLabel('Password', { exact: true }).fill('securepass123');
+    await authDialog.locator('form button[type="submit"]').click();
+    await expect(authDialog).toBeHidden();
+
+    // Open Account menu -> Profile & Settings
+    await page.getByTestId('account-menu-button').click();
+    await expect(page.getByTestId('account-menu-popover').getByText(initialAlias)).toBeVisible();
+    await page.getByTestId('account-profile-button').click();
+
+    const profDialog = page.getByRole('dialog');
+    const profAliasInput = profDialog.getByLabel('Alias');
+    await expect(profAliasInput).toBeVisible();
+    await expect(profAliasInput).toHaveAttribute('autocomplete', 'nickname');
+    await expect(profAliasInput).toHaveValue(initialAlias);
+    await expect(profDialog.getByText(/Display Name|Callsign/i)).toHaveCount(0);
+
+    // Update alias and save
+    await profAliasInput.fill(updatedAlias);
+    await profDialog.getByRole('button', { name: /Save Preferences/i }).click();
+    await expect(profDialog).toBeHidden();
+
+    // Reload and verify updated alias persists in account menu
+    await page.reload();
+    await page.getByTestId('account-menu-button').click();
+    await expect(page.getByTestId('account-menu-popover').getByText(updatedAlias)).toBeVisible();
   });
 });

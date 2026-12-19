@@ -21,7 +21,7 @@ const DEMO_TRADERS = [
 
 export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModalProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [name, setName] = useState('');
+  const [alias, setAlias] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -65,13 +65,13 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
       if (mode === 'signin') {
         await api.signInEmail(email.trim(), password);
       } else {
-        await api.signUpEmail(name.trim(), email.trim(), password);
+        await api.signUpEmail(alias.trim(), email.trim(), password);
       }
       await onAuthenticated();
       onNotify(
         'success',
         mode === 'signin' ? 'Signed in' : 'Account created',
-        `Welcome to BarterVerse v2, ${email.trim()}`
+        `Welcome to BarterVerse v2, ${mode === 'signup' ? alias.trim() : email.trim()}`
       );
       onClose();
     } catch (err) {
@@ -185,6 +185,9 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
               </svg>
               <span>{googleLoading ? 'Redirecting to Google…' : 'Continue with Google'}</span>
             </button>
+            <p className="text-[11px] text-center text-[var(--text-muted)]">
+              Uses your Google email only — assigns an alias you can edit anytime.
+            </p>
             <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
               <span className="h-px flex-1 bg-[var(--border-default)]" />
               <span>or</span>
@@ -197,23 +200,30 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
           {mode === 'signup' ? (
             <div>
               <label
-                htmlFor="auth-name"
+                htmlFor="auth-alias"
                 className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
               >
-                Full name
+                Alias
               </label>
               <input
-                id="auth-name"
-                name="name"
+                id="auth-alias"
+                name="alias"
                 type="text"
-                autoComplete="name"
+                autoComplete="nickname"
                 required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Ada Lovelace"
+                value={alias}
+                onChange={(e) => setAlias(e.target.value)}
+                placeholder="e.g. cedar-fox or Maker42"
+                aria-describedby="auth-alias-hint"
                 className="bv-input"
                 enterKeyHint="next"
               />
+              <p
+                id="auth-alias-hint"
+                className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]"
+              >
+                Public alias shown to other traders. Pick any handle you like.
+              </p>
             </div>
           ) : null}
 
@@ -234,7 +244,7 @@ export function AuthModal({ open, onClose, onAuthenticated, onNotify }: AuthModa
               autoFocus={mode === 'signin'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="alice@barter.local"
+              placeholder="trader@example.com"
               className="bv-input"
               enterKeyHint="next"
             />

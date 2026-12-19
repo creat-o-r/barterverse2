@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { createLocalTestEnvironment } from '../src/adapters/local';
+import { createAuth, generateTraderAlias } from '../src/core/auth';
 import { matchEdges, matchImpressions, matchOutcomes, userMatchOverrides } from '../src/db/schema';
 
 async function signInAndGetCookie(
@@ -307,5 +308,88 @@ describe('Auth, OG Injection, BYO-AI Override Isolation, & 3-Loop Learning Engin
     } finally {
       await prodEnv.close();
     }
+  });
+
+  it('generates pseudonymous trader aliases and blocks real names/avatars in Google OAuth', () => {
+    const aliasPattern = /^[A-Z][a-z]+[A-Z][a-z]+-\d{2}$/;
+
+    const a1 = generateTraderAlias('google-sub-123');
+    const a2 = generateTraderAlias('google-sub-123');
+    const b1 = generateTraderAlias('google-sub-456');
+    const randomAlias = generateTraderAlias();
+
+    expect(a1).toMatch(aliasPattern);
+    expect(a1).toBe(a2);
+    expect(b1).toMatch(aliasPattern);
+    expect(b1).not.toBe(a1);
+    expect(randomAlias).toMatch(aliasPattern);
+
+    const mockAuth = createAuth({
+      ...env.ports,
+      googleClientId: 'mock-client-id',
+      googleClientSecret: 'mock-client-secret',
+    });
+
+    const googleConfig = mockAuth.options.socialProviders?.google;
+    expect(googleConfig).toBeDefined();
+    expect(googleConfig?.disableDefaultScope).toBe(true);
+    expect(googleConfig?.scope).toEqual(['openid', 'email']);
+
+    const mapped = googleConfig?.mapProfileToUser?.({
+      sub: 'google-sub-123',
+      name: 'Jane Realname',
+      given_name: 'Jane',
+      family_name: 'Realname',
+      email: 'jane@example.com',
+      email_verified: true,
+      picture: 'https://example.com/pic.jpg',
+      aud: '',
+      azp: '',
+      exp: 0,
+      iat: 0,
+      iss: '',
+      jti: '',
+    });
+
+    expect(mapped).toBeDefined();
+    const mappedRecord = mapped as { name?: string; image?: string };
+    expect(mappedRecord.name).toMatch(aliasPattern);
+    expect(mappedRecord.name).not.toContain('Jane');
+    expect(mappedRecord.name).not.toContain('Realname');
+    expect(mappedRecord.image).toBeUndefined();
+  });
+
+  it('accepts alias updates via PATCH /api/me and reflects them on GET /api/me', async () => {
+    const signupRes = await env.app.fetch(
+      new Request('http://localhost/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'InitialAlias-11',
+          email: 'aliasupdate@barter.local',
+          password: 'securepassword123',
+        }),
+      })
+    );
+    expect(signupRes.status).toBe(200);
+    const cookie = (signupRes.headers.get('set-cookie') ?? '').split(';')[0];
+
+    const patchRes = await env.app.fetch(
+      new Request('http://localhost/api/me', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ alias: 'CedarFox-77' }),
+      })
+    );
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as { user: { name: string } };
+    expect(patchBody.user.name).toBe('CedarFox-77');
+
+    const meRes = await env.app.fetch(
+      new Request('http://localhost/api/me', { headers: { cookie } })
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as { user: { name: string } };
+    expect(meBody.user.name).toBe('CedarFox-77');
   });
 });

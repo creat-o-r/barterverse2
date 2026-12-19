@@ -640,10 +640,10 @@ export const api = {
       body: JSON.stringify({ provider: 'google', callbackURL }),
     });
   },
-  signUpEmail(name: string, email: string, password: string) {
+  signUpEmail(alias: string, email: string, password: string) {
     return request<{ user?: UserProfileDTO; token?: string }>('/api/auth/sign-up/email', {
       method: 'POST',
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name: alias, email, password }),
     });
   },
   signOut() {
@@ -667,6 +667,7 @@ export const api = {
     }
   },
   updateMe(payload: {
+    alias?: string;
     name?: string;
     bio?: string;
     privacy?: UserPrivacy;

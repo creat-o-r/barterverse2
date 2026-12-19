@@ -531,7 +531,7 @@ export function CreateItemForm({
           <div key={idx} className="grid grid-cols-12 gap-2">
             <input
               type="text"
-              placeholder="Spec name (e.g. mount)"
+              placeholder="Spec (e.g. mount)"
               value={row.key}
               onChange={(e) =>
                 setSpecs((p) =>

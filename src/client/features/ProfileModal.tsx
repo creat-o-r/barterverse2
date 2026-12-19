@@ -139,7 +139,7 @@ export function ProfileModal({
   const aiSectionRef = useRef<HTMLDivElement>(null);
   const [showByoConfig, setShowByoConfig] = useState(false);
 
-  const [name, setName] = useState('');
+  const [alias, setAlias] = useState('');
   const [bio, setBio] = useState('');
   const [privacy, setPrivacy] = useState<UserPrivacy>('public');
   const [motivations, setMotivations] = useState<Motivation[]>([]);
@@ -178,7 +178,7 @@ export function ProfileModal({
 
   useEffect(() => {
     if (!user || !open) return;
-    setName(user.name);
+    setAlias(user.name);
     setBio(user.bio ?? '');
     setPrivacy(user.privacy);
     setMotivations(user.preferences.motivations ?? []);
@@ -291,7 +291,7 @@ export function ProfileModal({
     setSaving(true);
     try {
       await api.updateMe({
-        name: name.trim(),
+        alias: alias.trim(),
         bio: bio.trim(),
         privacy,
         preferences: {
@@ -497,7 +497,7 @@ export function ProfileModal({
       return;
     }
     if (!displayArea) {
-      setLocError('Enter or search a neighborhood / city name.');
+      setLocError('Enter or search a neighborhood or city.');
       return;
     }
     const lat = Number(locLat);
@@ -680,16 +680,29 @@ export function ProfileModal({
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label htmlFor="prof-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                Display Name
+              <label
+                htmlFor="prof-alias"
+                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+              >
+                Alias
               </label>
               <input
-                id="prof-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                id="prof-alias"
+                name="alias"
+                autoComplete="nickname"
+                placeholder="e.g. cedar-fox or Maker42"
+                aria-describedby="prof-alias-help"
+                value={alias}
+                onChange={(e) => setAlias(e.target.value)}
                 required
                 className="bv-input text-xs"
               />
+              <p
+                id="prof-alias-help"
+                className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]"
+              >
+                Public alias shown on your listings, projects, and trade chats.
+              </p>
             </div>
             <div>
               <label htmlFor="prof-privacy" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
@@ -1177,7 +1190,7 @@ export function ProfileModal({
                   htmlFor="loc-area"
                   className="block text-[11px] font-semibold text-[var(--text-secondary)]"
                 >
-                  Public Neighborhood / City Name
+                  Public Neighborhood / City
                 </label>
                 <input
                   id="loc-area"
