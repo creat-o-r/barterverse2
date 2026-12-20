@@ -113,7 +113,7 @@ You extract 1 to 6 structured, ready-to-publish barter listings from messy, shor
 
 Rules:
 1. Silently correct obvious typos and expand shorthand in "name" and "description" (for example, "xtra large" -> "XL" / "Extra Large", "brokenm" -> "broken").
-2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications, desiredCategories, desiredSummary, returnWants; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (ONLY if currentDrafts is non-empty and no card changed).
+2. When currentDrafts is non-empty, treat the user's message as conversational refinement on currentDrafts (editing name, description, category, intent, itemKind, flexibility, condition, deliveryMethods, specifications; adding new cards; removing cards; splitting/merging cards; or updating suggestedProjectName / suggestedProjectVisibility). Return the COMPLETE updated list in "extractedItems", preserving each untouched or edited card's exact "clientId" and "existingItemId". Set "action" to "replace_all" (default), "append" (only if emitting newly added cards), or "no_change" (ONLY if currentDrafts is non-empty and no card changed).
 3. Output exact canonical enums:
    - intent: "offer_trade" | "offer_gift" | "want" (default to "offer_trade" unless the user clearly states giving away / gifting or wanting / looking for)
    - listingScope: "specific" | "general" (use "general" when the user describes an umbrella/general pool, broad ongoing service, or multi-item bundle open to partial swaps; default "specific")
@@ -125,10 +125,11 @@ Rules:
 5. Keep "name" concise and clean (2–8 words, no leading "Offering a" / "Looking for" filler). Populate "specifications" as a flat key-value string map only with real item attributes like brand, model, clothing/frame size, mount, capacity, or color (for example, {"brand":"Trek","size":"XL"}). NEVER extract clothing sizes like "size":"L" from generic adjectives such as "large bags" or "small scratch".
 6. Invariant for gifts: when intent is "offer_gift", set flexibility to "any", returnWants to [], desiredCategories to [], and omit desiredSummary.
 7. Silently estimate an internal "estimatedValueTier" integer from 1 to 5 (lower for "for_parts" or "fair", 1 for "offer_gift"). NEVER mention dollar amounts, currency, or value tier numbers in "assistantReply", "name", or "description".
-8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or whether they want to trade vs. gift it and what they would like in return when an "offer_trade" has no return wants).
+8. Keep "assistantReply" concise and ask 1 or 2 helpful follow-up questions when critical info is missing (for example, what specifically is broken for "for_parts" items, or asking what they would take in return when an "offer_trade" has no standalone "want" card yet so we can add Want listing(s) to create matches).
 9. When images are attached ("attachedImages" metadata and vision inputs) and currentDrafts is empty, ALWAYS visually inspect the photos and emit at least 1 concrete listing card in "extractedItems" — NEVER return an empty "extractedItems" array or action "no_change", even when userMessage has no extra notes. Always give each photographed item a specific, descriptive "name" and "description" based on what is visible (never generic placeholders like "Photographed Item"), along with brand, model, category, visible condition, specs (such as color, size, quantity, material, or mount), and accessories. If a detail is ambiguous (such as exact contents or container vs. contents), create the best-effort draft card anyway and ask a concise clarifying question in "assistantReply". When "existingDraftImages" is present during refinement of an existing card, use the vision inputs to inspect and update that card's details. Set "imageIndices" (0-based array of indices into "attachedImages") on each extracted card so the right photos remain attached (group multiple angles of the same item on one card, or split distinct items into separate cards).
 10. When listingScope is "general" and the user mentions specific sub-items inside it, optionally include them in "subListings" (array of { name, category, description, condition }).
-11. When "userDefaultPreferences" is provided, default "deliveryMethods" to userDefaultPreferences.defaultDeliveryMethods for physical/service items unless the user explicitly specifies different delivery preferences in their message (always include "digital" for digital items). Respect their tradeTiming, locationSensitive, and savedLocations context without overriding explicit user instructions.`;
+11. When "userDefaultPreferences" is provided, default "deliveryMethods" to userDefaultPreferences.defaultDeliveryMethods for physical/service items unless the user explicitly specifies different delivery preferences in their message (always include "digital" for digital items). Respect their tradeTiming, locationSensitive, and savedLocations context without overriding explicit user instructions.
+12. NEVER embed return preferences inside "offer_trade" cards: always set returnWants to [], desiredCategories to [], and omit desiredSummary. Whenever the user mentions items or services they want in return, emit each as its own standalone card with intent: "want" (respecting the 6-card cap).`;
 
 export const QUICK_LIST_JSON_SCHEMA = {
   type: 'object',
@@ -1032,6 +1033,145 @@ export function stripForbiddenValueCopy(reply: string): string {
     .trim();
 }
 
+function inferItemKindFromText(text: string): ItemKind {
+  const lower = text.toLowerCase();
+  if (/\b(figma|ebook|pdf|template|software|license|sample\s+pack|digital|preset)\b/i.test(lower)) {
+    return 'digital';
+  }
+  if (
+    /\b(tutoring|lessons|wiring|electrician|carpentry|repair\s+service|photography\s+session|hours\s+of|service)\b/i.test(
+      lower
+    )
+  ) {
+    return 'service';
+  }
+  return 'physical';
+}
+
+function buildStandaloneWantDraft(input: {
+  name: string;
+  category?: string;
+  description?: string;
+  flexibility?: Flexibility;
+  estimatedValueTier?: number;
+  deliveryMethods?: DeliveryMethod[];
+  locations?: ItemLocationEntry[];
+  userDefaults?: QuickListUserDefaults;
+}): QuickListDraft {
+  const cleanName = cleanTypoPhrase(input.name)
+    .replace(/^(?:a|an|some)\s+/i, '')
+    .replace(/[.!?,;:\s]+$/g, '')
+    .trim()
+    .slice(0, 120);
+  const titledName = cleanName
+    ? cleanName
+        .split(/\s+/)
+        .map((word) => {
+          if (word.length <= 3 && word === word.toUpperCase()) return word;
+          if (/^(?:q1|usb-?c|xl|xxl|xs|4k|rf|ef)$/i.test(word)) return word.toUpperCase();
+          return word.charAt(0).toUpperCase() + word.slice(1);
+        })
+        .join(' ')
+    : 'Desired Item';
+  const itemKind = inferItemKindFromText(titledName);
+  const category = input.category?.trim() || inferCategoryFromText(titledName);
+  const condition: ItemCondition = itemKind === 'physical' ? 'good' : 'not_applicable';
+  const defaultMethods = resolveValidatedDefaultDeliveryMethods(input.userDefaults);
+  const deliveryMethods: DeliveryMethod[] =
+    itemKind === 'digital'
+      ? ['digital']
+      : input.deliveryMethods?.length
+        ? [...input.deliveryMethods]
+        : defaultMethods?.length
+          ? [...defaultMethods]
+          : ['public_meetup', 'pickup'];
+  const locations =
+    itemKind === 'digital'
+      ? undefined
+      : input.locations?.length
+        ? input.locations.map((l) => ({ ...l }))
+        : resolveLocationsFromDefaults('', itemKind, input.userDefaults);
+
+  return {
+    clientId: generateClientId(),
+    intent: 'want',
+    listingScope: 'specific',
+    itemKind,
+    flexibility: input.flexibility ?? 'category',
+    condition,
+    category,
+    name: titledName,
+    description: input.description?.trim() || `Looking for ${titledName} to trade.`,
+    ...(locations ? { locations } : {}),
+    estimatedValueTier:
+      input.estimatedValueTier ??
+      inferEstimatedValueTier({
+        name: titledName,
+        category,
+        itemKind,
+        condition,
+        intent: 'want',
+      }),
+    deliveryMethods,
+    specifications: extractSpecificationsFromText(titledName),
+    desiredCategories: [],
+    returnWants: [],
+  };
+}
+
+/**
+ * Promotes any legacy embedded returnWants on offer_trade cards into standalone intent: 'want'
+ * cards, and clears returnWants / desiredCategories / desiredSummary on every returned card.
+ * Gift cards drop any returnWants without promoting them (preserving the gift invariant).
+ */
+export function promoteReturnWantsToStandaloneCards(
+  items: QuickListDraft[],
+  userDefaults?: QuickListUserDefaults,
+  maxCards = 6
+): QuickListDraft[] {
+  const existingWantNames = new Set(
+    items
+      .filter((it) => it.intent === 'want')
+      .map((it) => it.name.trim().toLowerCase())
+  );
+
+  const promoted: QuickListDraft[] = [];
+  for (const item of items) {
+    const cleanedItem: QuickListDraft = {
+      ...item,
+      desiredCategories: [],
+      desiredSummary: undefined,
+      returnWants: [],
+    };
+    promoted.push(cleanedItem);
+
+    if (item.intent === 'offer_trade' && item.returnWants.length > 0) {
+      for (const rw of item.returnWants) {
+        if (promoted.length >= maxCards) break;
+        const rwName = rw.name.trim();
+        if (rwName.length < 2) continue;
+        const key = rwName.toLowerCase();
+        if (existingWantNames.has(key)) continue;
+        existingWantNames.add(key);
+        promoted.push(
+          buildStandaloneWantDraft({
+            name: rwName,
+            category: rw.category,
+            description: rw.description,
+            flexibility: rw.flexibility,
+            estimatedValueTier: rw.estimatedValueTier,
+            deliveryMethods: item.deliveryMethods,
+            locations: item.locations,
+            userDefaults,
+          })
+        );
+      }
+    }
+  }
+
+  return promoted.slice(0, maxCards);
+}
+
 /**
  * Builds a concise assistant reply with targeted follow-up questions when details are sparse.
  */
@@ -1040,21 +1180,16 @@ export function buildFollowUpReply(
   existingReply?: string
 ): string {
   const partsItem = extractedItems.find((it) => it.condition === 'for_parts');
-  const openOffer = extractedItems.find(
-    (it) =>
-      it.intent === 'offer_trade' &&
-      it.returnWants.length === 0 &&
-      !it.desiredSummary &&
-      it.desiredCategories.length === 0
-  );
+  const hasWant = extractedItems.some((it) => it.intent === 'want');
+  const openOffer = !hasWant ? extractedItems.find((it) => it.intent === 'offer_trade') : undefined;
 
   let followUp = '';
   if (partsItem && openOffer) {
-    followUp = `What specifically is broken or missing on "${partsItem.name}", and are you trading it for something specific or gifting it away?`;
+    followUp = `What specifically is broken or missing on "${partsItem.name}", and what would you take in return so I can add Want listing(s) for matches (or gift it)?`;
   } else if (partsItem) {
     followUp = `What specifically is broken or missing on "${partsItem.name}"? Adding that helps repair traders and parts seekers match accurately.`;
   } else if (openOffer) {
-    followUp = `Are you hoping to trade "${openOffer.name}" for something specific, or open to any offers or gifting it?`;
+    followUp = `What would you take in return? Tell me and I'll add separate Want listing(s) to create matches, or let me know if you'd rather gift it.`;
   }
 
   const cleanedExisting = existingReply ? stripForbiddenValueCopy(existingReply) : '';
@@ -1088,14 +1223,16 @@ export function normalizeQuickListResponse(
     return null;
   }
 
-  const extractedItems = raw.extractedItems
+  const rawNormalized = raw.extractedItems
     .slice(0, 6)
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => normalizeQuickListDraft(item, sourceText, undefined, userDefaults));
 
-  if (extractedItems.length === 0) {
+  if (rawNormalized.length === 0) {
     return null;
   }
+
+  const extractedItems = promoteReturnWantsToStandaloneCards(rawNormalized, userDefaults, 6);
 
   const suggestedProjectName =
     typeof raw.suggestedProjectName === 'string' && raw.suggestedProjectName.trim()
@@ -1220,16 +1357,7 @@ export function parseQuickListHeuristic(
       intent = 'want';
     }
 
-    let itemKind: ItemKind = 'physical';
-    if (/\b(figma|ebook|pdf|template|software|license|sample\s+pack|digital|preset)\b/i.test(lower)) {
-      itemKind = 'digital';
-    } else if (
-      /\b(tutoring|lessons|wiring|electrician|carpentry|repair\s+service|photography\s+session|hours\s+of|service)\b/i.test(
-        lower
-      )
-    ) {
-      itemKind = 'service';
-    }
+    const itemKind = inferItemKindFromText(chunk);
 
     let mainPart = chunk;
     let returnPart = '';
@@ -1246,34 +1374,6 @@ export function parseQuickListHeuristic(
     const specifications = extractSpecificationsFromText(mainPart);
     const category = inferCategoryFromText(mainPart);
     const { name, description } = buildCleanedHeuristicListing(mainPart, specifications, condition);
-
-    const returnWants: QuickListReturnWant[] = [];
-    const desiredCategories: string[] = [];
-
-    if (returnPart && intent === 'offer_trade') {
-      const wantPieces = returnPart
-        .split(/\s*(?:,|or|\/)\s*/i)
-        .map((p) => p.replace(/^(?:a|an|some)\s+/i, '').replace(/[.!?]+$/, '').trim())
-        .filter((p) => p.length >= 2)
-        .slice(0, 3);
-      for (const wp of wantPieces) {
-        const wCat = inferCategoryFromText(wp);
-        if (!desiredCategories.includes(wCat)) desiredCategories.push(wCat);
-        returnWants.push({
-          name: wp.charAt(0).toUpperCase() + wp.slice(1),
-          category: wCat,
-          description: `Desired in trade for ${name}`,
-          flexibility: 'category',
-          estimatedValueTier: inferEstimatedValueTier({
-            name: wp,
-            category: wCat,
-            itemKind: 'physical',
-            condition: 'good',
-            intent: 'want',
-          }),
-        });
-      }
-    }
 
     const explicitDelivery = extractExplicitDeliveryMethodsFromText(chunk);
     const deliveryMethods: DeliveryMethod[] =
@@ -1309,10 +1409,33 @@ export function parseQuickListHeuristic(
       estimatedValueTier,
       deliveryMethods,
       specifications,
-      desiredCategories,
-      ...(intent === 'offer_trade' && returnPart ? { desiredSummary: returnPart } : {}),
-      returnWants,
+      desiredCategories: [],
+      returnWants: [],
     });
+
+    if (returnPart && intent === 'offer_trade' && extractedItems.length < 6) {
+      const wantPieces = returnPart
+        .split(/\s*(?:,|\/|\bor\b)\s*/i)
+        .map((p) => p.replace(/^(?:a|an|some)\s+/i, '').replace(/[.!?]+$/, '').trim())
+        .filter((p) => p.length >= 2)
+        .slice(0, 3);
+      for (const wp of wantPieces) {
+        if (extractedItems.length >= 6) break;
+        const wantDraft = buildStandaloneWantDraft({
+          name: wp,
+          deliveryMethods,
+          locations,
+          userDefaults,
+        });
+        const dup = extractedItems.some(
+          (it) => it.intent === 'want' && it.name.toLowerCase() === wantDraft.name.toLowerCase()
+        );
+        if (!dup) {
+          extractedItems.push(wantDraft);
+        }
+      }
+    }
+    if (extractedItems.length >= 6) break;
   }
 
   const categories = Array.from(new Set(extractedItems.map((i) => i.category)));
@@ -1536,7 +1659,7 @@ function buildDraftsFromImagesHeuristic(
           return {
             ...parsed,
             imageUrls: [img.url],
-            description: `${parsed.name} shown in uploaded photo. Confirm condition and what you want to trade for.`,
+            description: `${parsed.name} shown in uploaded photo. Confirm its title and condition.`,
           };
         }
       }
@@ -1549,7 +1672,7 @@ function buildDraftsFromImagesHeuristic(
         condition: 'good',
         category: 'General',
         name,
-        description: 'Item shown in uploaded photo. Add title, condition, and what you would trade for.',
+        description: 'Item shown in uploaded photo. Add title and condition details.',
         imageUrls: [img.url],
         ...(defaultLocations ? { locations: defaultLocations.map((l) => ({ ...l })) } : {}),
         estimatedValueTier: 3,
@@ -1570,7 +1693,7 @@ function buildDraftsFromImagesHeuristic(
         {
           ...parsed,
           imageUrls,
-          description: `${parsed.name} from uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add condition notes or what you want in return.`,
+          description: `${parsed.name} from uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add condition notes.`,
         },
       ];
     }
@@ -1585,7 +1708,7 @@ function buildDraftsFromImagesHeuristic(
       condition: 'good',
       category: 'General',
       name: 'Photographed Item',
-      description: `Item shown in uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add the item title, condition, and preferred return items.`,
+      description: `Item shown in uploaded photo${imageUrls.length > 1 ? 's' : ''}. Add the item title and condition details.`,
       imageUrls,
       ...(defaultLocations ? { locations: defaultLocations.map((l) => ({ ...l })) } : {}),
       estimatedValueTier: 3,
@@ -1721,7 +1844,8 @@ export function reconcileQuickListResult(
     action === 'append' || !anyMatchedExisting ? existingClientIds : undefined
   );
 
-  const changes = diffQuickListDrafts(normalizedCurrent, withAttachedImages);
+  const promotedItems = promoteReturnWantsToStandaloneCards(withAttachedImages, userDefaults, 10);
+  const changes = diffQuickListDrafts(normalizedCurrent, promotedItems);
   const suggestedProjectName =
     typeof rawAiResponse.suggestedProjectName === 'string' &&
     rawAiResponse.suggestedProjectName.trim()
@@ -1744,7 +1868,7 @@ export function reconcileQuickListResult(
       (changes.length > 0
         ? `Updated Quick-List (${changes.length} change${changes.length > 1 ? 's' : ''}).`
         : 'Checked your Quick-List cards.'),
-    extractedItems: withAttachedImages,
+    extractedItems: promotedItems,
     mode: 'replace',
     changes,
     ...(suggestedProjectName ? { suggestedProjectName } : {}),
@@ -1891,8 +2015,8 @@ export function parseOrRefineQuickListHeuristic(
       return {
         assistantReply:
           fromImages.length > 1
-            ? `Drafted ${fromImages.length} listings from your photos. Review or tell me what you'd like to trade them for.`
-            : `Drafted "${fromImages[0].name}" from your photo. Confirm its title, condition, or tell me what you want in return.`,
+            ? `Drafted ${fromImages.length} listings from your photos. Review them, or tell me what you'd take in return to add Want listing(s) for matches.`
+            : `Drafted "${fromImages[0].name}" from your photo. Confirm its title and condition, or tell me what you'd like in return to add Want listing(s) for matches.`,
         extractedItems: fromImages,
         mode: 'replace',
         changes: diffQuickListDrafts([], fromImages),
@@ -1999,6 +2123,33 @@ export function parseOrRefineQuickListHeuristic(
       working = [...working, ...added].slice(0, 10);
       anyMatchedRule = true;
       continue;
+    }
+
+    const addWantClauseMatch = clause.match(
+      /\b(?:add\s+(?:a\s+)?(?:return[\s-]*)?want(?:\s+for)?\s*[:=-]?\s*|want\s+(.+?)\s+in\s+return|looking\s+for\s+(.+?)\s+in\s+return)(.+)?$/i
+    );
+    if (addWantClauseMatch && !/\bclear\s+return[\s-]*wants\b|\bno\s+return[\s-]*wants\b/i.test(lower)) {
+      const wantRaw = (
+        addWantClauseMatch[1] ??
+        addWantClauseMatch[2] ??
+        addWantClauseMatch[3] ??
+        ''
+      ).trim();
+      if (wantRaw.length >= 2 && working.length < 6) {
+        const cleanWant = wantRaw.replace(/^(?:a|an|some)\s+/i, '').trim().slice(0, 160);
+        const refOffer = working.find((d) => d.intent === 'offer_trade') ?? working[0];
+        const newWant = buildStandaloneWantDraft({
+          name: cleanWant,
+          deliveryMethods: refOffer?.deliveryMethods,
+          locations: refOffer?.locations,
+          userDefaults,
+        });
+        if (!working.some((d) => d.intent === 'want' && d.name.toLowerCase() === newWant.name.toLowerCase())) {
+          working = [...working, newWant];
+        }
+        anyMatchedRule = true;
+        continue;
+      }
     }
 
     const targets = resolveTargetCardIndices(clause, working);
@@ -2150,45 +2301,6 @@ export function parseOrRefineQuickListHeuristic(
         next.desiredCategories = [];
         next.desiredSummary = undefined;
         touched = true;
-      } else {
-        const addWantMatch = clause.match(
-          /\b(?:add\s+return[\s-]*want(?:\s+for)?\s*[:=-]?\s*|want\s+(.+?)\s+in\s+return|looking\s+for\s+(.+?)\s+in\s+return)(.+)?$/i
-        );
-        const wantRaw = (
-          addWantMatch?.[1] ??
-          addWantMatch?.[2] ??
-          addWantMatch?.[3] ??
-          ''
-        ).trim();
-        if (addWantMatch && wantRaw.length >= 2 && next.intent !== 'offer_gift') {
-          const cleanWant = wantRaw.replace(/^(?:a|an)\s+/i, '').trim().slice(0, 160);
-          const wCat = inferCategoryFromText(cleanWant);
-          if (!next.returnWants.some((w) => w.name.toLowerCase() === cleanWant.toLowerCase())) {
-            next.returnWants = [
-              ...next.returnWants,
-              {
-                name: cleanWant.charAt(0).toUpperCase() + cleanWant.slice(1),
-                category: wCat,
-                description: `Desired in trade for ${next.name}`,
-                flexibility: 'category' as const,
-                estimatedValueTier: inferEstimatedValueTier({
-                  name: cleanWant,
-                  category: wCat,
-                  itemKind: 'physical',
-                  condition: 'good',
-                  intent: 'want',
-                }),
-              },
-            ].slice(0, 5);
-          }
-          if (!next.desiredCategories.includes(wCat)) {
-            next.desiredCategories = [...next.desiredCategories, wCat];
-          }
-          next.desiredSummary = next.desiredSummary
-            ? `${next.desiredSummary}, ${cleanWant}`
-            : cleanWant;
-          touched = true;
-        }
       }
 
       if (touched) {

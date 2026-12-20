@@ -67,23 +67,83 @@ describe('Quick-List parsing, normalization, and API round-trip', () => {
     expect(res.extractedItems[0].condition).toBe('good');
   });
 
-  it('splits multi-item conversational prompts into structured offers, return-wants, and gifts', () => {
+  it('splits multi-item conversational prompts into standalone offers, wants, and gifts', () => {
     const res = parseQuickListHeuristic(
       'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse or USB-C audio interface. Also gifting an old desk lamp.'
     );
-    expect(res.extractedItems).toHaveLength(2);
+    expect(res.extractedItems).toHaveLength(4);
 
     const offer = res.extractedItems[0];
     expect(offer.intent).toBe('offer_trade');
     expect(offer.condition).toBe('like_new');
     expect(offer.specifications.brand).toBe('Keychron');
-    expect(offer.returnWants).toHaveLength(2);
+    expect(offer.returnWants).toEqual([]);
+    expect(offer.desiredCategories).toEqual([]);
+    expect(offer.desiredSummary).toBeUndefined();
 
-    const gift = res.extractedItems[1];
+    const want1 = res.extractedItems[1];
+    expect(want1.intent).toBe('want');
+    expect(want1.name.toLowerCase()).toContain('ergonomic mouse');
+    expect(want1.returnWants).toEqual([]);
+
+    const want2 = res.extractedItems[2];
+    expect(want2.intent).toBe('want');
+    expect(want2.name.toLowerCase()).toContain('audio interface');
+    expect(want2.returnWants).toEqual([]);
+
+    const gift = res.extractedItems[3];
     expect(gift.intent).toBe('offer_gift');
     expect(gift.flexibility).toBe('any');
     expect(gift.returnWants).toEqual([]);
     expect(gift.estimatedValueTier).toBe(1);
+  });
+
+  it('promotes LLM-returned offer_trade returnWants into standalone want cards while stripping gift returnWants', () => {
+    const normalized = normalizeQuickListResponse(
+      {
+        assistantReply: 'Drafted your keyboard offer.',
+        extractedItems: [
+          {
+            intent: 'offer_trade',
+            category: 'Electronics',
+            name: 'Keychron Q1 Keyboard',
+            description: 'Tactile mechanical keyboard in like-new condition.',
+            returnWants: [
+              { name: 'Studio monitors', category: 'Music & Audio' },
+              { name: 'Gravel bike', category: 'Sports & Outdoors' },
+            ],
+            desiredCategories: ['Music & Audio'],
+            desiredSummary: 'Studio monitors or gravel bike',
+          },
+          {
+            intent: 'offer_gift',
+            category: 'Home & Furniture',
+            name: 'Desk Lamp',
+            description: 'Working LED desk lamp.',
+            returnWants: [{ name: 'Should never be promoted', category: 'General' }],
+          },
+        ],
+      },
+      'Offering Keychron Q1 for studio monitors or gravel bike, also gifting desk lamp'
+    );
+
+    expect(normalized).not.toBeNull();
+    expect(normalized!.extractedItems).toHaveLength(4);
+    expect(normalized!.extractedItems[0].intent).toBe('offer_trade');
+    expect(normalized!.extractedItems[0].returnWants).toEqual([]);
+    expect(normalized!.extractedItems[0].desiredCategories).toEqual([]);
+    expect(normalized!.extractedItems[0].desiredSummary).toBeUndefined();
+
+    const wants = normalized!.extractedItems.filter((it) => it.intent === 'want');
+    expect(wants.map((w) => w.name.toLowerCase())).toEqual(['studio monitors', 'gravel bike']);
+    expect(wants.every((w) => w.returnWants.length === 0)).toBe(true);
+
+    const gift = normalized!.extractedItems.find((it) => it.intent === 'offer_gift');
+    expect(gift).toBeDefined();
+    expect(gift!.returnWants).toEqual([]);
+    expect(
+      normalized!.extractedItems.some((it) => it.name.toLowerCase().includes('never be promoted'))
+    ).toBe(false);
   });
 
   it('normalizes messy LLM JSON outputs and enforces gift & non-physical invariants', () => {

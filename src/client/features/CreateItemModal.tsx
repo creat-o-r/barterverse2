@@ -15,7 +15,6 @@ import {
   type ItemKind,
   type ItemLocationEntry,
   type ListingScope,
-  type ReturnWantDraft,
   type SubListingDraft,
 } from '../../core/domain/types';
 import { GeneralListingImageGenerator } from '../components/GeneralListingImageGenerator';
@@ -37,9 +36,11 @@ export interface CreateItemFormProps {
   byoConnection?: ByoAiConnection | null;
   initialDraftItem?: ItemDTO | null;
   onConsumeInitialDraftItem?: () => void;
+  initialIntentRequest?: { id: number; intent: ItemIntent } | null;
+  onConsumeInitialIntentRequest?: () => void;
   onUserUpdated?: () => Promise<void> | void;
   onSavedDraft?: () => void;
-  onCreated: () => void;
+  onCreated: (createdItem?: ItemDTO) => void;
   onCancel?: () => void;
   onOpenLocations?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -92,6 +93,8 @@ export function CreateItemForm({
   byoConnection: _byoConnection,
   initialDraftItem,
   onConsumeInitialDraftItem,
+  initialIntentRequest,
+  onConsumeInitialIntentRequest,
   onUserUpdated,
   onSavedDraft,
   onCreated,
@@ -186,17 +189,6 @@ export function CreateItemForm({
     () => restoredRef.current?.specs ?? []
   );
 
-  // Inline Linked Return-Wants ("What would you take in return?")
-  const [desiredSummary, setDesiredSummary] = useState(() => restoredRef.current?.desiredSummary ?? '');
-  const [desiredCategories, setDesiredCategories] = useState<string[]>(
-    () => restoredRef.current?.desiredCategories ?? []
-  );
-  const [returnWants, setReturnWants] = useState<ReturnWantDraft[]>(() =>
-    restoredRef.current?.returnWants?.length
-      ? restoredRef.current.returnWants
-      : [{ name: '', category: 'Electronics', flexibility: 'category' }]
-  );
-
   const [submittingMode, setSubmittingMode] = useState<'publish' | 'draft' | null>(null);
   const [autoFilling, setAutoFilling] = useState(false);
   const [hasAutosaved, setHasAutosaved] = useState(() => Boolean(restoredRef.current));
@@ -222,9 +214,6 @@ export function CreateItemForm({
     availableUntil,
     imageUrls,
     specs,
-    desiredSummary,
-    desiredCategories,
-    returnWants,
   });
   formSnapshotRef.current = {
     editingDraftId,
@@ -245,9 +234,6 @@ export function CreateItemForm({
     availableUntil,
     imageUrls,
     specs,
-    desiredSummary,
-    desiredCategories,
-    returnWants,
   };
 
   const resetFormState = useCallback(() => {
@@ -258,9 +244,6 @@ export function CreateItemForm({
     setIntent('offer_trade');
     setName('');
     setDescription('');
-    setDesiredSummary('');
-    setDesiredCategories([]);
-    setReturnWants([{ name: '', category: 'Electronics', flexibility: 'category' }]);
     setSubListings([]);
     setParentItemId('');
     setListingScope('specific');
@@ -318,9 +301,6 @@ export function CreateItemForm({
       availableUntil,
       imageUrls,
       specs,
-      desiredSummary,
-      desiredCategories,
-      returnWants,
     };
     const timer = window.setTimeout(() => {
       const meaningful = hasMeaningfulSingleItemDraft(snapshot);
@@ -348,9 +328,6 @@ export function CreateItemForm({
     availableUntil,
     imageUrls,
     specs,
-    desiredSummary,
-    desiredCategories,
-    returnWants,
   ]);
 
   // Synchronous flush on unmount so switching between Quick-List & Single Item never loses data
@@ -421,19 +398,6 @@ export function CreateItemForm({
       setAvailableUntil(it.availableUntil ? it.availableUntil.slice(0, 10) : '');
       setImageUrls([...(it.imageUrls ?? [])]);
       setSpecs(Object.entries(it.specifications ?? {}).map(([key, val]) => ({ key, val })));
-      setDesiredSummary(it.desiredSummary ?? '');
-      setDesiredCategories([...(it.desiredCategories ?? [])]);
-      setReturnWants(
-        it.linkedReturnWants && it.linkedReturnWants.length > 0
-          ? it.linkedReturnWants.map((w) => ({
-              name: w.name,
-              category: mapCanonicalCategoryToCreateForm(w.category),
-              description: w.description,
-              flexibility: w.flexibility,
-              estimatedValueTier: w.estimatedValueTier,
-            }))
-          : [{ name: '', category: 'Electronics', flexibility: 'category' }]
-      );
     };
 
     applyDraft(initialDraftItem);
@@ -446,6 +410,21 @@ export function CreateItemForm({
         // Fallback to list DTO already applied
       });
   }, [initialDraftItem, onConsumeInitialDraftItem]);
+
+  // Pre-select intent (e.g., when user clicks "Add Want Listing" from a post-publish prompt, detail modal, or Matches)
+  const lastConsumedIntentReqIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialIntentRequest) return;
+    if (lastConsumedIntentReqIdRef.current === initialIntentRequest.id) return;
+    lastConsumedIntentReqIdRef.current = initialIntentRequest.id;
+    onConsumeInitialIntentRequest?.();
+    setEditingDraftId(null);
+    setIntent(initialIntentRequest.intent);
+    setFlexibility(initialIntentRequest.intent === 'offer_gift' ? 'any' : 'category');
+    window.requestAnimationFrame(() => {
+      document.getElementById('item-name')?.focus();
+    });
+  }, [initialIntentRequest, onConsumeInitialIntentRequest]);
 
   const myGeneralQuery = useQuery({
     queryKey: ['my-general-listings', user?.id],
@@ -523,12 +502,6 @@ export function CreateItemForm({
     );
   }
 
-  function toggleDesiredCategory(cat: string) {
-    setDesiredCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
-  }
-
   async function submitItem(targetStatus: 'draft' | 'available') {
     if (!user) return;
     const trimmedName = name.trim();
@@ -548,11 +521,6 @@ export function CreateItemForm({
           specMap[s.key.trim()] = s.val.trim();
         }
       }
-
-      const validReturnWants =
-        intent === 'offer_trade'
-          ? returnWants.filter((w) => w.name.trim().length >= 2)
-          : [];
 
       const validSubListings =
         listingScope === 'general'
@@ -589,9 +557,9 @@ export function CreateItemForm({
         availableUntil: availableUntil ? new Date(availableUntil).toISOString() : null,
         fixedDate: null,
         logisticsNotes: logisticsNotes.trim() || null,
-        desiredCategories: intent === 'offer_trade' ? desiredCategories : [],
-        desiredSummary: intent === 'offer_trade' ? desiredSummary.trim() || null : null,
-        returnWants: validReturnWants,
+        desiredCategories: [],
+        desiredSummary: null,
+        returnWants: [],
         subListings: validSubListings,
         projectId: null,
       };
@@ -608,7 +576,7 @@ export function CreateItemForm({
         } else {
           onNotify('success', 'Listing published!', updated.item.name);
           resetFormState();
-          onCreated();
+          onCreated(updated.item);
         }
         return;
       }
@@ -625,16 +593,14 @@ export function CreateItemForm({
         return;
       }
 
-      const rwCount = created.createdReturnWants?.length ?? validReturnWants.length;
       const subCount = created.createdSubListings?.length ?? validSubListings.length;
       const detailParts = [
         created.item.name,
         subCount > 0 ? `+ ${subCount} sub-listing(s)` : '',
-        rwCount > 0 ? `+ ${rwCount} return-want(s)` : '',
       ].filter(Boolean);
       onNotify('success', 'Listing published!', detailParts.join(' '));
       resetFormState();
-      onCreated();
+      onCreated(created.item);
     } catch (err) {
       onNotify(
         'error',
@@ -650,123 +616,6 @@ export function CreateItemForm({
     e.preventDefault();
     void submitItem('available');
   }
-
-  const returnWantsSection =
-    intent === 'offer_trade' ? (
-      <div
-        className="rounded-xl p-4 border space-y-3"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-strong)',
-        }}
-      >
-        <div>
-          <h2 className="text-sm font-bold text-[var(--text-primary)]">
-            What would you take in return?
-          </h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Automatically spawns linked &ldquo;want&rdquo; nodes so 2-way swaps and 3-way cycles never starve.
-          </p>
-        </div>
-
-        <div>
-          <label htmlFor="desired-summary" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-            Return Preference Summary
-          </label>
-          <input
-            id="desired-summary"
-            type="text"
-            value={desiredSummary}
-            onChange={(e) => setDesiredSummary(e.target.value)}
-            placeholder="e.g. Gravel bike, studio monitors, or mechanical keyboard"
-            className="bv-input text-xs"
-          />
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => toggleDesiredCategory(c)}
-              className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer ${
-                desiredCategories.includes(c)
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] font-semibold'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[var(--text-secondary)]">
-              Linked Return-Want Cards ({returnWants.length}/5)
-            </span>
-            {returnWants.length < 5 ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setReturnWants((p) => [
-                    ...p,
-                    {
-                      name: '',
-                      category: 'Electronics',
-                      flexibility: 'category',
-                    },
-                  ])
-                }
-                className="bv-btn bv-btn-secondary text-xs py-1 px-2"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Return Want
-              </button>
-            ) : null}
-          </div>
-          {returnWants.map((rw, idx) => (
-            <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-              <input
-                type="text"
-                placeholder="Item wanted (e.g. Shure SM7B mic)"
-                value={rw.name}
-                onChange={(e) =>
-                  setReturnWants((p) =>
-                    p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
-                  )
-                }
-                className="bv-input sm:col-span-6 text-xs"
-              />
-              <select
-                aria-label="Return want category"
-                value={rw.category}
-                onChange={(e) =>
-                  setReturnWants((p) =>
-                    p.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x))
-                  )
-                }
-                className="bv-select sm:col-span-4 text-xs"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setReturnWants((p) => p.filter((_, i) => i !== idx))}
-                aria-label="Remove return want"
-                className="bv-btn bv-btn-ghost sm:col-span-2 text-xs py-1"
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
-    ) : null;
 
   const secondaryDetailsFields = (
     <div className="space-y-4">
@@ -978,6 +827,8 @@ export function CreateItemForm({
                 <button
                   key={val}
                   type="button"
+                  data-testid={`intent-${val}`}
+                  aria-pressed={intent === val}
                   onClick={() => {
                     setIntent(val);
                     setParentItemId('');
@@ -1286,20 +1137,14 @@ export function CreateItemForm({
         </div>
 
         {experimentsMode ? (
-          <>
-            {returnWantsSection}
-            <details className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 p-3">
-              <summary className="text-xs font-semibold text-[var(--text-secondary)] cursor-pointer select-none">
-                Optional details (location, delivery, specs &amp; dates)
-              </summary>
-              <div className="pt-3">{secondaryDetailsFields}</div>
-            </details>
-          </>
+          <details className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 p-3">
+            <summary className="text-xs font-semibold text-[var(--text-secondary)] cursor-pointer select-none">
+              Optional details (location, delivery, specs &amp; dates)
+            </summary>
+            <div className="pt-3">{secondaryDetailsFields}</div>
+          </details>
         ) : (
-          <>
-            {secondaryDetailsFields}
-            {returnWantsSection}
-          </>
+          secondaryDetailsFields
         )}
 
         <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-default)]">

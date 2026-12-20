@@ -114,7 +114,7 @@ interface QuickListViewProps {
   initialRefineItem?: ItemDTO | null;
   onConsumeInitialRefineItem?: () => void;
   onSavedDraft?: () => void;
-  onCommitted: () => void;
+  onCommitted: (committedItems?: ItemDTO[]) => void;
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -160,15 +160,9 @@ function itemDtoToDraft(item: ItemDTO): QuickListDraftItem {
     estimatedValueTier: item.estimatedValueTier,
     deliveryMethods: item.deliveryMethods?.length ? [...item.deliveryMethods] : ['public_meetup'],
     specifications: { ...(item.specifications ?? {}) },
-    desiredCategories: [...(item.desiredCategories ?? [])],
-    desiredSummary: item.desiredSummary ?? undefined,
-    returnWants: (item.linkedReturnWants ?? []).map((w) => ({
-      name: w.name,
-      category: w.category,
-      description: w.description,
-      flexibility: w.flexibility,
-      estimatedValueTier: w.estimatedValueTier,
-    })),
+    desiredCategories: [],
+    desiredSummary: undefined,
+    returnWants: [],
     subListings: (item.subListings ?? []).map((s) => ({
       name: s.name,
       category: s.category,
@@ -246,7 +240,7 @@ export function QuickListView({
   const [showLoadExisting, setShowLoadExisting] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [loadingExisting, setLoadingExisting] = useState(false);
-  const [newWantInputs, setNewWantInputs] = useState<Record<number, string>>({});
+  const [standaloneWantName, setStandaloneWantName] = useState('');
 
   const committing = committingMode !== null;
 
@@ -795,31 +789,81 @@ export function QuickListView({
     );
   }
 
-  function handleAddReturnWant(cardIndex: number) {
-    const raw = (newWantInputs[cardIndex] ?? '').trim();
+  function handleAddStandaloneWantCard() {
+    const raw = standaloneWantName.trim();
     if (raw.length < 2) return;
-    setDrafts((prev) =>
-      prev.map((card, i) => {
-        if (i !== cardIndex || card.intent === 'offer_gift') return card;
-        if (card.returnWants.some((w) => w.name.toLowerCase() === raw.toLowerCase())) {
-          return card;
-        }
-        return {
-          ...card,
-          returnWants: [
-            ...card.returnWants,
+    if (drafts.length >= 6) {
+      onNotify('info', 'Maximum 6 draft cards at once', 'Publish or remove a card to add another Want.');
+      return;
+    }
+    const refOffer = drafts.find((d) => d.intent === 'offer_trade') ?? drafts[0];
+    const cleanName = raw.charAt(0).toUpperCase() + raw.slice(1);
+    const lowerName = cleanName.toLowerCase();
+    if (drafts.some((d) => d.intent === 'want' && d.name.trim().toLowerCase() === lowerName)) {
+      onNotify('info', 'Already in your Want cards', cleanName);
+      setStandaloneWantName('');
+      return;
+    }
+    const inferredCategory = (() => {
+      const l = lowerName;
+      if (/\b(lens|camera|tripod|fuji|sony|canon|nikon)\b/.test(l)) return 'Photography';
+      if (/\b(mic|microphone|headphone|monitor|synth|guitar|speaker|audio|interface)\b/.test(l)) {
+        return 'Music & Audio';
+      }
+      if (/\b(bike|bicycle|gravel|tent|kayak|camp|ski|board|backpack)\b/.test(l)) {
+        return 'Sports & Outdoors';
+      }
+      if (/\b(drill|saw|wrench|tool|sander|workbench)\b/.test(l)) return 'Tools & DIY';
+      if (/\b(lamp|desk|chair|table|espresso|coffee|sofa|blender)\b/.test(l)) {
+        return 'Home & Furniture';
+      }
+      if (/\b(laptop|macbook|keyboard|mouse|iphone|ipad|tablet|usb|ssd|gpu|monitor)\b/.test(l)) {
+        return 'Electronics';
+      }
+      return refOffer?.category || 'General';
+    })();
+    const defaultMethods = user?.logisticsPreferences?.defaultDeliveryMethods;
+    const deliveryMethods: DeliveryMethod[] = refOffer?.deliveryMethods?.length
+      ? [...refOffer.deliveryMethods]
+      : defaultMethods?.length
+        ? [...defaultMethods]
+        : ['public_meetup'];
+    const defLoc = user?.locations?.find((l) => l.isDefault) ?? user?.locations?.[0];
+    const locations = refOffer?.locations?.length
+      ? refOffer.locations.map((l) => ({ ...l }))
+      : defLoc
+        ? [
             {
-              name: raw,
-              category: card.category || 'General',
-              description: `Desired in trade for ${card.name}`,
-              flexibility: 'category' as const,
-              estimatedValueTier: card.estimatedValueTier,
+              locationId: defLoc.id,
+              label: defLoc.label,
+              displayArea: defLoc.displayArea,
+              lat: defLoc.lat ?? null,
+              lng: defLoc.lng ?? null,
             },
-          ].slice(0, 5),
-        };
-      })
-    );
-    setNewWantInputs((prev) => ({ ...prev, [cardIndex]: '' }));
+          ]
+        : undefined;
+    const newClientId = crypto.randomUUID();
+    const newCard: QuickListDraftItem = {
+      clientId: newClientId,
+      intent: 'want',
+      listingScope: 'specific',
+      itemKind: 'physical',
+      flexibility: 'category',
+      condition: 'good',
+      category: inferredCategory,
+      name: cleanName,
+      description: `Looking for ${cleanName} to trade.`,
+      ...(locations ? { locations } : {}),
+      estimatedValueTier: 3,
+      deliveryMethods,
+      specifications: {},
+      desiredCategories: [],
+      returnWants: [],
+    };
+    pushUndoSnapshot(drafts);
+    setDrafts((prev) => [...prev, newCard]);
+    setCardChangeBadges((prev) => ({ ...prev, [newClientId]: 'added' }));
+    setStandaloneWantName('');
   }
 
   async function handleCommit(publishMode: 'publish' | 'draft' = 'publish') {
@@ -936,7 +980,7 @@ export function QuickListView({
       if (publishMode === 'draft') {
         onSavedDraft?.();
       } else {
-        onCommitted();
+        onCommitted([...(res.createdItems ?? []), ...(res.updatedItems ?? [])]);
       }
     } catch (err) {
       onNotify(
@@ -1754,78 +1798,58 @@ export function QuickListView({
                       ))}
                     </div>
                   ) : null}
-
-                  {card.intent === 'offer_trade' ? (
-                    <div className="space-y-1.5 pt-1 border-t border-[var(--border-default)]">
-                      <span className="block text-[10px] font-semibold text-[var(--text-muted)]">
-                        Linked Return-Wants
-                      </span>
-                      {card.returnWants.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {card.returnWants.map((w, wIdx) => (
-                            <span
-                              key={`${w.name}-${wIdx}`}
-                              className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]"
-                            >
-                              <span>{w.name}</span>
-                              <button
-                                type="button"
-                                aria-label={`Remove return-want ${w.name}`}
-                                onClick={() =>
-                                  setDrafts((p) =>
-                                    p.map((x, i) =>
-                                      i === idx
-                                        ? {
-                                            ...x,
-                                            returnWants: x.returnWants.filter(
-                                              (_, wi) => wi !== wIdx
-                                            ),
-                                          }
-                                        : x
-                                    )
-                                  )
-                                }
-                                className="bg-transparent border-0 p-0 text-[var(--text-muted)] hover:text-[var(--accent-rose)] cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          aria-label={`Add return-want for Card #${idx + 1}`}
-                          value={newWantInputs[idx] ?? ''}
-                          onChange={(e) =>
-                            setNewWantInputs((prev) => ({ ...prev, [idx]: e.target.value }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              if (!e.nativeEvent.isComposing && e.keyCode !== 229) {
-                                handleAddReturnWant(idx);
-                              }
-                            }
-                          }}
-                          placeholder="Add return-want (e.g. Studio headphones)"
-                          className="bv-input text-xs py-1"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleAddReturnWant(idx)}
-                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5 shrink-0"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Add
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
                 </div>
               );
             })}
+
+            {/* Standalone Want-Listing prompt when offers have no separate Want card yet */}
+            {drafts.some((d) => d.intent === 'offer_trade') && !drafts.some((d) => d.intent === 'want') ? (
+              <div
+                data-testid="quick-list-want-prompt"
+                className="rounded-xl border p-3.5 space-y-2"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-indigo-soft) 45%, var(--bg-surface))',
+                  borderColor: 'color-mix(in srgb, var(--accent-indigo) 30%, var(--border-default))',
+                }}
+              >
+                <div className="space-y-0.5">
+                  <h3 className="text-xs font-extrabold text-[var(--text-primary)] m-0">
+                    What would you take in return?
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-secondary)] m-0">
+                    Add separate Want listing(s) so BarterVerse can match your offers into direct swaps &amp; 3-way loops.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    data-testid="quick-list-add-want-input"
+                    aria-label="Add standalone want listing"
+                    value={standaloneWantName}
+                    onChange={(e) => setStandaloneWantName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!e.nativeEvent.isComposing && e.keyCode !== 229) {
+                          handleAddStandaloneWantCard();
+                        }
+                      }
+                    }}
+                    placeholder="e.g. Studio headphones, gravel bike…"
+                    className="bv-input text-xs py-1.5"
+                  />
+                  <button
+                    type="button"
+                    data-testid="quick-list-add-want-btn"
+                    onClick={handleAddStandaloneWantCard}
+                    className="bv-btn bv-btn-secondary text-xs py-1.5 px-3 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add Want Card</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             {/* Optional: Add listings to an existing or properly named project */}
             <div className="rounded-xl bg-[var(--bg-subtle)] p-3.5 space-y-2.5">

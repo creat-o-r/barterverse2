@@ -6,7 +6,6 @@ import type {
   ItemKind,
   ItemLocationEntry,
   ListingScope,
-  ReturnWantDraft,
   SubListingDraft,
 } from '../../core/domain/types';
 import type { QuickListChangeDTO, QuickListDraftItem } from './api';
@@ -48,9 +47,6 @@ export interface StoredSingleItemDraft {
   availableUntil: string;
   imageUrls: string[];
   specs: Array<{ key: string; val: string }>;
-  desiredSummary: string;
-  desiredCategories: string[];
-  returnWants: ReturnWantDraft[];
   savedAt: string;
 }
 
@@ -149,15 +145,10 @@ export function hasMeaningfulSingleItemDraft(
   if (state.name.trim().length > 0) return true;
   if (state.description.trim().length > 0) return true;
   if (state.imageUrls.length > 0) return true;
-  if (state.desiredSummary.trim().length > 0) return true;
-  if (state.desiredCategories.length > 0) return true;
   if (state.subListings.some((s) => s.name.trim().length > 0 || (s.description ?? '').trim().length > 0)) {
     return true;
   }
   if (state.specs.some((s) => s.key.trim().length > 0 || s.val.trim().length > 0)) {
-    return true;
-  }
-  if (state.returnWants.some((rw) => rw.name.trim().length > 0)) {
     return true;
   }
   if (state.availableFrom.trim().length > 0 || state.availableUntil.trim().length > 0) {
@@ -215,9 +206,6 @@ export function loadSingleItemDraft(userId: string | null | undefined): StoredSi
       availableUntil: typeof parsed.availableUntil === 'string' ? parsed.availableUntil : '',
       imageUrls: Array.isArray(parsed.imageUrls) ? parsed.imageUrls : [],
       specs: Array.isArray(parsed.specs) ? parsed.specs : [],
-      desiredSummary: typeof parsed.desiredSummary === 'string' ? parsed.desiredSummary : '',
-      desiredCategories: Array.isArray(parsed.desiredCategories) ? parsed.desiredCategories : [],
-      returnWants: Array.isArray(parsed.returnWants) ? parsed.returnWants : [],
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
     };
     if (!hasMeaningfulSingleItemDraft(draft)) return null;
