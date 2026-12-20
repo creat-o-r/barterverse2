@@ -1,7 +1,7 @@
 const EXPERIMENTS_STORAGE_KEY = 'bv2_ui_experiments';
 const OFFER_LABEL_EXPERIMENT_KEY = 'bv2_exp_offer_labels';
 
-export type OfferLabelExperiment = 'for_trade' | 'offering_swap' | 'minimal';
+export type OfferLabelExperiment = 'offer_proposal' | 'for_trade' | 'offering_swap' | 'minimal';
 
 export const OFFER_LABEL_EXPERIMENTS: ReadonlyArray<{
   id: OfferLabelExperiment;
@@ -10,10 +10,16 @@ export const OFFER_LABEL_EXPERIMENTS: ReadonlyArray<{
   description: string;
 }> = [
   {
+    id: 'offer_proposal',
+    label: 'Offer + Make Proposal',
+    shortLabel: 'Offer · Proposal',
+    description: 'Offer / Wanted / Free Gift badges paired with Make Proposal / Claim.',
+  },
+  {
     id: 'for_trade',
     label: 'For Trade + Make Offer',
     shortLabel: 'For Trade',
-    description: 'State badges (For Trade, Wanted, Free Gift) paired with Make Offer / Claim.',
+    description: 'For Trade / Wanted / Free Gift badges paired with Make Offer / Claim.',
   },
   {
     id: 'offering_swap',
@@ -23,18 +29,23 @@ export const OFFER_LABEL_EXPERIMENTS: ReadonlyArray<{
   },
   {
     id: 'minimal',
-    label: 'Minimal (No Trade Badge)',
+    label: 'Minimal (No Offer Badge)',
     shortLabel: 'Minimal',
-    description: 'Hide the badge on default trade cards in Browse so Make Offer is the sole focal button.',
+    description: 'Hide the badge on default Offer cards in Browse so Make Proposal is the sole focal button.',
   },
 ];
 
 function isValidOfferLabelExperiment(value: string | null): value is OfferLabelExperiment {
-  return value === 'for_trade' || value === 'offering_swap' || value === 'minimal';
+  return (
+    value === 'offer_proposal' ||
+    value === 'for_trade' ||
+    value === 'offering_swap' ||
+    value === 'minimal'
+  );
 }
 
 export function getStoredOfferLabelExperiment(): OfferLabelExperiment {
-  if (typeof window === 'undefined') return 'for_trade';
+  if (typeof window === 'undefined') return 'offer_proposal';
   try {
     const params = new URLSearchParams(window.location.search);
     const paramVal = params.get('offerLabels');
@@ -43,9 +54,9 @@ export function getStoredOfferLabelExperiment(): OfferLabelExperiment {
       return paramVal;
     }
     const stored = window.localStorage.getItem(OFFER_LABEL_EXPERIMENT_KEY);
-    return isValidOfferLabelExperiment(stored) ? stored : 'for_trade';
+    return isValidOfferLabelExperiment(stored) ? stored : 'offer_proposal';
   } catch {
-    return 'for_trade';
+    return 'offer_proposal';
   }
 }
 

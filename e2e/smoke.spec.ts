@@ -1919,7 +1919,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('defaults to For Trade + Make Offer and exposes Offering/Minimal variants in Experiments', async ({
+  test('defaults to Offer + Make Proposal and exposes For Trade/Offering/Minimal variants in Experiments', async ({
     page,
   }) => {
     const pageErrors: Error[] = [];
@@ -1941,12 +1941,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       .first();
     await expect(tradeCard).toBeVisible();
 
-    // 1. Regular UI: For Trade + Make Offer (icon-only with tooltip/aria-label, no Offer Trade), switcher hidden
+    // 1. Regular UI: Offer + Make Proposal (icon-only with tooltip/aria-label, no Offer Trade/For Trade), switcher hidden
     await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
-    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByText('Offer', { exact: true })).toBeVisible();
     await expect(tradeCard.getByText('Offer Trade', { exact: true })).toHaveCount(0);
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'Make Offer');
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toHaveCount(0);
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Proposal');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'Make Proposal');
     await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveText('');
 
     // 2. Switch to Experiments UI -> switcher visible
@@ -1954,7 +1955,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const switcher = page.getByTestId('exp-offer-label-switcher');
     await expect(switcher).toBeVisible();
 
-    // 2a. Offering + Propose Swap variant (and Looking For + I Have This on Want cards)
+    // 2a. For Trade + Make Offer variant
+    await switcher.getByTestId('exp-offer-label-for_trade').click();
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'Make Offer');
+
+    // 2b. Offering + Propose Swap variant (and Looking For + I Have This on Want cards)
     await switcher.getByTestId('exp-offer-label-offering_swap').click();
     await expect(tradeCard.getByText('Offering', { exact: true })).toBeVisible();
     await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Propose Swap');
@@ -1975,25 +1982,26 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(wantCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'I Have This');
     await expect(wantCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'I Have This');
 
-    // 2b. Minimal variant hides For Trade badge on standard trade cards while keeping Make Offer
+    // 2c. Minimal variant hides Offer badge on standard trade cards while keeping Make Proposal
     await page.getByRole('searchbox').fill('Wiring Service');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(tradeCard).toBeVisible();
     await switcher.getByTestId('exp-offer-label-minimal').click();
+    await expect(tradeCard.getByText('Offer', { exact: true })).toHaveCount(0);
     await expect(tradeCard.getByText('For Trade', { exact: true })).toHaveCount(0);
     await expect(tradeCard.getByText('Offering', { exact: true })).toHaveCount(0);
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Proposal');
 
-    // 2c. For Trade variant restores badge + Make Offer
-    await switcher.getByTestId('exp-offer-label-for_trade').click();
-    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
+    // 2d. Offer + Make Proposal variant restores badge + Make Proposal
+    await switcher.getByTestId('exp-offer-label-offer_proposal').click();
+    await expect(tradeCard.getByText('Offer', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Proposal');
 
-    // 3. Switch back to Regular UI -> switcher hidden, For Trade + Make Offer active
+    // 3. Switch back to Regular UI -> switcher hidden, Offer + Make Proposal active
     await page.getByTestId('ui-mode-regular').click();
     await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
-    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
+    await expect(tradeCard.getByText('Offer', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Proposal');
 
     expect(pageErrors).toEqual([]);
   });

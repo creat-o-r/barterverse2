@@ -24,7 +24,7 @@ export function MakeOfferModal({
 }: MakeOfferModalProps) {
   if (!item || !user) {
     return (
-      <ModalDialog open={false} onClose={onClose} title="Make an Offer" size="lg">
+      <ModalDialog open={false} onClose={onClose} title="Make a Proposal" size="lg">
         <div />
       </ModalDialog>
     );
@@ -35,14 +35,14 @@ export function MakeOfferModal({
     item.intent === 'offer_gift'
       ? 'Request This Gift'
       : item.listingScope === 'general'
-        ? 'Propose Partial / Sub-Offer'
+        ? 'Send Partial Proposal'
         : item.intent === 'want'
-          ? 'Offer Something They Want'
-          : 'Make an Offer';
+          ? 'Propose for This Want'
+          : 'Make a Proposal';
   const subtitle =
     item.intent === 'offer_gift'
       ? `Send a pickup note to ${item.ownerName}.`
-      : `Offer one of your existing listings or create a new offer for ${item.ownerName}.`;
+      : `Pick one of your existing offers or create a new offer to propose to ${item.ownerName}.`;
 
   return (
     <ModalDialog
