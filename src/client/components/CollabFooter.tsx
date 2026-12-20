@@ -22,17 +22,21 @@ export function CollabFooter({
     <footer className="bv-app-footer border-t border-[var(--border-default)]/70 bg-[var(--bg-canvas)]/80">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-[var(--text-muted)] sm:px-6">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span>all rights reserved</span>
-            <span aria-hidden="true">·</span>
-            <span>Node: {nodeName || 'BarterVerse Community Node'}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono text-[10px]">barterverse/0.1</span>
-          </div>
+          {experimentsMode ? (
+            <>
+              <div data-testid="footer-node-meta" className="flex flex-wrap items-center gap-1.5">
+                <span>all rights reserved</span>
+                <span aria-hidden="true">·</span>
+                <span>Node: {nodeName || 'BarterVerse Community Node'}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[10px]">barterverse/0.1</span>
+              </div>
 
-          <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
-            |
-          </span>
+              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                |
+              </span>
+            </>
+          ) : null}
 
           <button
             type="button"

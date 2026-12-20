@@ -214,15 +214,18 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await signInAsDemo(page, 'Alice');
 
-    // All collaborative UI (Co-Design, Roles, Test Lab, Network, QA on) stays hidden in Regular mode
+    // All collaborative UI (Co-Design, Roles, Test Lab, Network, QA on) and node metadata stay hidden in Regular mode
+    await expect(page.getByTestId('footer-node-meta')).toHaveCount(0);
+    await expect(page.locator('footer')).not.toContainText(/all rights reserved|barterverse\/0\.1/i);
     await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
     await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
     await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
     await expect(page.getByTestId('footer-collab-network')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Co-Design' })).toHaveCount(0);
 
-    // Switch to Experiments mode to reveal Open Lab & Network footer tools
+    // Switch to Experiments mode to reveal Open Lab & Network footer tools and node metadata
     await page.getByTestId('ui-mode-experiments').click();
+    await expect(page.getByTestId('footer-node-meta')).toBeVisible();
     await expect(page.getByTestId('footer-collab-design')).toBeVisible();
 
     await page.getByRole('button', { name: 'Co-Design' }).click();
@@ -303,8 +306,10 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(dialog.getByTestId('growth-pulse-strip')).toBeVisible();
     await dialog.getByRole('button', { name: 'Close Open Lab & Network' }).click();
 
-    // Switching back to Regular mode hides all collab footer tools and QA pill again
+    // Switching back to Regular mode hides all collab footer tools, node metadata, and QA pill again
     await page.getByTestId('ui-mode-regular').click();
+    await expect(page.getByTestId('footer-node-meta')).toHaveCount(0);
+    await expect(page.locator('footer')).not.toContainText(/all rights reserved|barterverse\/0\.1/i);
     await expect(page.getByTestId('footer-collab-design')).toHaveCount(0);
     await expect(page.getByTestId('footer-collab-growth')).toHaveCount(0);
     await expect(page.getByTestId('footer-collab-test')).toHaveCount(0);
