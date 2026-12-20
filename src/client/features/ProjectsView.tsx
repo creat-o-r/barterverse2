@@ -42,6 +42,7 @@ interface ProjectsViewProps {
   onSelectProject?: (projectId: string | null) => void;
   onSelectTrader?: (trader: TraderFilterRef) => void;
   onSelectItem?: (item: ItemDTO) => void;
+  onMakeOffer?: (item: ItemDTO) => void;
   onOpenItem?: (itemId: string) => void;
   onOpenTrade?: (tradeOfferId: string) => void;
   onFindMatches?: (item: ItemDTO) => void;
@@ -97,6 +98,7 @@ export function ProjectsView({
   onSelectProject,
   onSelectTrader,
   onSelectItem,
+  onMakeOffer,
   onOpenItem,
   onOpenTrade,
   onFindMatches,
@@ -1319,7 +1321,7 @@ export function ProjectsView({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
                             {onSelectItem ? (
                               <button
                                 type="button"
@@ -1328,6 +1330,17 @@ export function ProjectsView({
                                 className="bv-btn bv-btn-secondary text-[11px] py-1 px-2"
                               >
                                 Details
+                              </button>
+                            ) : null}
+                            {!isOwnItem && item.status === 'available' && onMakeOffer ? (
+                              <button
+                                type="button"
+                                data-testid="project-card-make-offer-button"
+                                onClick={() => onMakeOffer(item)}
+                                aria-label={`${item.intent === 'offer_gift' ? 'Claim' : 'Make offer on'} ${item.name}`}
+                                className="bv-btn bv-btn-primary text-[11px] py-1 px-2"
+                              >
+                                {item.intent === 'offer_gift' ? 'Claim' : 'Offer'}
                               </button>
                             ) : null}
                             {isOwnItem && item.status === 'available' && onFindMatches ? (

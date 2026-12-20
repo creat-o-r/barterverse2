@@ -23,6 +23,7 @@ import {
   type QuickListSessionState,
 } from './features/ListView';
 import { MatchesView } from './features/MatchesView';
+import { MakeOfferModal } from './features/MakeOfferModal';
 import {
   OpenCollabModal,
   type CollabTab,
@@ -79,6 +80,8 @@ export function App() {
   const [profileSection, setProfileSection] = useState<ProfileSection>('profile');
   const [selectedItem, setSelectedItem] = useState<ItemDTO | null>(null);
   const [selectedItemEditMode, setSelectedItemEditMode] = useState(false);
+  const [offerTargetItem, setOfferTargetItem] = useState<ItemDTO | null>(null);
+  const [pendingOfferItem, setPendingOfferItem] = useState<ItemDTO | null>(null);
   const [selectedTrader, setSelectedTrader] = useState<TraderFilterRef | null>(() => {
     const id = new URLSearchParams(window.location.search).get('trader')?.trim();
     return id ? { id } : null;
@@ -260,6 +263,30 @@ export function App() {
   });
 
   const user = meQuery.data ?? null;
+
+  useEffect(() => {
+    if (!user || !pendingOfferItem) return;
+    if (pendingOfferItem.ownerId !== user.id) {
+      setOfferTargetItem(pendingOfferItem);
+    }
+    setPendingOfferItem(null);
+  }, [user, pendingOfferItem]);
+
+  const handleOpenMakeOffer = useCallback(
+    (item: ItemDTO) => {
+      if (!user) {
+        setPendingOfferItem(item);
+        setAuthOpen(true);
+        return;
+      }
+      if (user.id === item.ownerId) {
+        openItemDetail(item);
+        return;
+      }
+      setOfferTargetItem(item);
+    },
+    [user, openItemDetail]
+  );
 
   const tradesQuery = useQuery({
     queryKey: ['trades', user?.id],
@@ -744,6 +771,7 @@ export function App() {
             onClearTrader={handleClearTrader}
             onSelectItem={(item) => openItemDetail(item)}
             onEditItem={(item) => openItemDetail(item, { edit: true })}
+            onMakeOffer={handleOpenMakeOffer}
             onAskItem={(item) => openCommsRoom('item', item.id, `Q&A: ${item.name}`)}
             onMessageRemoteItem={(remote) => void startFederatedChat(remote.id, remote.name)}
             onFindMatches={(item) => {
@@ -857,6 +885,7 @@ export function App() {
             onSelectProject={syncProjectUrl}
             onSelectTrader={handleSelectTrader}
             onSelectItem={(item) => openItemDetail(item)}
+            onMakeOffer={handleOpenMakeOffer}
             onOpenItem={(itemId) => {
               void api.getItem(itemId).then((r) => openItemDetail(r.item)).catch(() => undefined);
             }}
@@ -915,7 +944,12 @@ export function App() {
       {/* Modals using native <dialog> */}
       <AuthModal
         open={authOpen}
-        onClose={() => setAuthOpen(false)}
+        onClose={() => {
+          setAuthOpen(false);
+          if (!qc.getQueryData(['me'])) {
+            setPendingOfferItem(null);
+          }
+        }}
         onAuthenticated={refreshUserAndData}
         onNotify={notify}
       />
@@ -951,8 +985,10 @@ export function App() {
           setListMode('quick');
           setActiveTab('list');
         }}
-        onProposeTradeSuccess={() => {
+        onProposeTradeSuccess={(tradeId) => {
           void qc.invalidateQueries({ queryKey: ['trades'] });
+          void qc.invalidateQueries({ queryKey: ['items'] });
+          if (tradeId) setSelectedTradeId(tradeId);
           setActiveTab('trades');
         }}
         onItemUpdated={(updated) => {
@@ -987,6 +1023,23 @@ export function App() {
         onOpenTrade={(tradeOfferId) => {
           closeItemDetail();
           setSelectedTradeId(tradeOfferId);
+          setActiveTab('trades');
+        }}
+        onNotify={notify}
+      />
+
+      <MakeOfferModal
+        item={offerTargetItem}
+        user={user}
+        onClose={() => setOfferTargetItem(null)}
+        onViewDetails={(it) => {
+          setOfferTargetItem(null);
+          openItemDetail(it);
+        }}
+        onOfferSuccess={(tradeId) => {
+          void qc.invalidateQueries({ queryKey: ['trades'] });
+          void qc.invalidateQueries({ queryKey: ['items'] });
+          if (tradeId) setSelectedTradeId(tradeId);
           setActiveTab('trades');
         }}
         onNotify={notify}

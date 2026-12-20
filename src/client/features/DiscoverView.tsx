@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeftRight,
   ArrowRight,
   Camera,
   ExternalLink,
@@ -58,6 +59,7 @@ interface DiscoverViewProps {
   onClearTrader?: () => void;
   onSelectItem: (item: ItemDTO) => void;
   onEditItem?: (item: ItemDTO) => void;
+  onMakeOffer?: (item: ItemDTO) => void;
   onAskItem?: (item: ItemDTO) => void;
   onMessageRemoteItem?: (remote: RemoteItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
@@ -132,6 +134,7 @@ export function DiscoverView({
   onClearTrader,
   onSelectItem,
   onEditItem,
+  onMakeOffer,
   onAskItem,
   onMessageRemoteItem,
   onFindMatches,
@@ -1972,7 +1975,7 @@ export function DiscoverView({
                   </div>
                 </div>
 
-                <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2">
+                <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     data-testid="card-trader-button"
@@ -2056,20 +2059,30 @@ export function DiscoverView({
                         <button
                           type="button"
                           onClick={() => onSelectItem(item)}
-                          className={`bv-btn text-xs py-1 px-2.5 ${
-                            experimentsMode && !isOwn && (item.intent === 'want' || item.intent === 'offer_gift')
-                              ? 'bv-btn-primary'
-                              : 'bv-btn-secondary'
-                          }`}
+                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
                         >
-                          {experimentsMode && !isOwn
-                            ? item.intent === 'want'
-                              ? 'I have this'
-                              : item.intent === 'offer_gift'
-                                ? 'Claim'
-                                : 'Details'
-                            : 'Details'}
+                          Details
                         </button>
+                        {!isOwn && item.status === 'available' && onMakeOffer ? (
+                          <button
+                            type="button"
+                            data-testid="card-make-offer-button"
+                            onClick={() => onMakeOffer(item)}
+                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                          >
+                            {item.intent === 'offer_gift' ? (
+                              <>
+                                <Gift className="w-3 h-3" aria-hidden="true" />
+                                <span>Claim</span>
+                              </>
+                            ) : (
+                              <>
+                                <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                                <span>Make Offer</span>
+                              </>
+                            )}
+                          </button>
+                        ) : null}
                         {isOwn ? (
                           <>
                             <button
@@ -2242,7 +2255,7 @@ export function DiscoverView({
                       </div>
                     </div>
 
-                    <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2">
+                    <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
                           {remote.ownerHandle}
