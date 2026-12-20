@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  Package,
   Plus,
   Shield,
   Sparkles,
@@ -56,6 +57,7 @@ interface NavShellProps {
   onOpenAiActivityTarget?: (kind: AiActivityKind) => void;
   onOpenConnectAi: () => void;
   onOpenProfile: (section?: ProfileSection) => void;
+  onOpenMyListings: () => void;
   experimentsMode?: boolean;
   pendingTradesCount: number;
   unreadCommsCount: number;
@@ -166,6 +168,7 @@ export function NavShell({
   onOpenAiActivityTarget,
   onOpenConnectAi,
   onOpenProfile,
+  onOpenMyListings,
   experimentsMode = false,
   pendingTradesCount,
   unreadCommsCount,
@@ -839,6 +842,19 @@ export function NavShell({
 
                         {/* Account actions */}
                         <div className="space-y-1">
+                          <button
+                            type="button"
+                            data-testid="account-my-listings-button"
+                            onClick={() => {
+                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                              onOpenMyListings();
+                            }}
+                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                          >
+                            <Package className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>My Listings</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {

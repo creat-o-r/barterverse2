@@ -424,6 +424,16 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await accountBtn.click();
     await expect(accountPopover).toBeVisible();
+    await accountPopover.getByTestId('account-my-listings-button').click();
+    await expect(page.getByRole('heading', { name: /^My Listings$/i })).toBeVisible();
+    await expect(page).toHaveURL(/trader=user_alice/);
+    await header.getByRole('button', { name: /Discover/i }).click();
+    await expect(
+      page.getByRole('heading', { name: /Discover Barter Inventory/i })
+    ).toBeVisible();
+
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
     await accountPopover.getByRole('button', { name: /Profile & Locations/i }).click();
     const profileDialog = page.getByRole('dialog');
     await expect(profileDialog).toBeVisible();

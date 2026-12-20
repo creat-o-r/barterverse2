@@ -469,9 +469,22 @@ export function App() {
 
   function handleSelectTab(tab: AppTab) {
     setActiveTab(tab);
+    if (tab === 'discover' && selectedTrader && user && selectedTrader.id === user.id) {
+      handleClearTrader();
+    }
     if (tab !== 'projects' && new URLSearchParams(window.location.search).has('project')) {
       syncProjectUrl(null);
     }
+  }
+
+  function handleOpenMyListings() {
+    if (!user) return;
+    handleSelectTrader({
+      id: user.id,
+      name: user.name,
+      ratingAvg: user.ratingAvg,
+      tradesCompleted: user.tradesCompleted,
+    });
   }
 
   function handleSelectTrader(trader: TraderFilterRef) {
@@ -650,6 +663,7 @@ export function App() {
         onOpenAiActivityTarget={handleOpenAiActivityTarget}
         onOpenConnectAi={openAiSettings}
         onOpenProfile={openProfile}
+        onOpenMyListings={handleOpenMyListings}
         experimentsMode={experimentsMode}
         pendingTradesCount={pendingTradesCount}
         unreadCommsCount={unreadCommsCount}
