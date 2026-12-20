@@ -49,11 +49,17 @@ import {
   type TraderFilterRef,
   type UserProfileDTO,
 } from '../lib/api';
+import {
+  OFFER_LABEL_EXPERIMENTS,
+  type OfferLabelExperiment,
+} from '../lib/experiments';
 import type { ProfileSection } from './ProfileModal';
 
 interface DiscoverViewProps {
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
+  offerLabelVariant?: OfferLabelExperiment;
+  onChangeOfferLabelVariant?: (variant: OfferLabelExperiment) => void;
   selectedTrader?: TraderFilterRef | null;
   onSelectTrader?: (trader: TraderFilterRef) => void;
   onClearTrader?: () => void;
@@ -93,7 +99,7 @@ const MIN_SCORE_PRESETS = [
 export function intentBadge(intent: ItemIntent) {
   if (intent === 'offer_gift') {
     return {
-      label: 'Gift It Forward',
+      label: 'Free Gift',
       bg: 'var(--accent-emerald-soft)',
       fg: 'var(--accent-emerald)',
       Icon: Gift,
@@ -108,7 +114,7 @@ export function intentBadge(intent: ItemIntent) {
     };
   }
   return {
-    label: 'Offer Trade',
+    label: 'For Trade',
     bg: 'var(--brand-soft)',
     fg: 'var(--brand-soft-fg)',
     Icon: Package,
@@ -129,6 +135,8 @@ function traderInitials(name: string): string {
 export function DiscoverView({
   user,
   experimentsMode = false,
+  offerLabelVariant = 'for_trade',
+  onChangeOfferLabelVariant,
   selectedTrader = null,
   onSelectTrader,
   onClearTrader,
@@ -389,17 +397,18 @@ export function DiscoverView({
         : filters.sort === 'highest_rated'
           ? 'Highest Rated'
           : 'Newest';
+  const activeLabelVariant: OfferLabelExperiment = experimentsMode
+    ? offerLabelVariant
+    : 'for_trade';
   const mobileIntentLabel =
     filters.intent === 'offer_trade'
-      ? experimentsMode
+      ? activeLabelVariant === 'offering_swap'
         ? 'Offering'
-        : 'Offer Trade'
+        : 'For Trade'
       : filters.intent === 'offer_gift'
-        ? experimentsMode
-          ? 'Free Gift'
-          : 'Gift It Forward'
+        ? 'Free Gift'
         : filters.intent === 'want'
-          ? experimentsMode
+          ? activeLabelVariant === 'offering_swap'
             ? 'Looking For'
             : 'Wants'
           : '';
@@ -629,6 +638,45 @@ export function DiscoverView({
             Search
           </button>
         </form>
+
+        {/* Experiments Card Badge & Offer CTA Variant Switcher */}
+        {experimentsMode && onChangeOfferLabelVariant ? (
+          <div
+            data-testid="exp-offer-label-switcher"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-3 py-2 text-xs"
+          >
+            <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-secondary)] shrink-0">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+              <span>Card labels (Exp):</span>
+            </span>
+            <div
+              role="group"
+              aria-label="Card label experiment"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {OFFER_LABEL_EXPERIMENTS.map((opt) => {
+                const active = offerLabelVariant === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`exp-offer-label-${opt.id}`}
+                    aria-pressed={active}
+                    title={opt.description}
+                    onClick={() => onChangeOfferLabelVariant(opt.id)}
+                    className={`bv-btn text-[11px] py-1 px-2.5 rounded-full ${
+                      active
+                        ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                        : 'bv-btn-secondary'
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {/* Experiments Search -> AI Quick-List Bridge */}
         {experimentsMode && (isDraftConversational || (Boolean(filters.q) && items.length > 0)) ? (
@@ -938,14 +986,12 @@ export function DiscoverView({
               {ITEM_INTENTS.map((intent) => {
                 const label =
                   intent === 'offer_trade'
-                    ? experimentsMode
+                    ? activeLabelVariant === 'offering_swap'
                       ? 'Offering'
-                      : 'Offer Trade'
+                      : 'For Trade'
                     : intent === 'offer_gift'
-                      ? experimentsMode
-                        ? 'Free Gift'
-                        : 'Gift It Forward'
-                      : experimentsMode
+                      ? 'Free Gift'
+                      : activeLabelVariant === 'offering_swap'
                         ? 'Looking For'
                         : 'Wants';
                 return (
@@ -1765,13 +1811,18 @@ export function DiscoverView({
             const badge = intentBadge(item.intent);
             const BadgeIcon = badge.Icon;
             const isOwn = user?.id === item.ownerId;
-            const badgeText = experimentsMode
-              ? item.intent === 'want'
-                ? 'Looking For'
-                : item.intent === 'offer_gift'
-                  ? 'Free Gift'
-                  : 'Offering'
-              : badge.label;
+            const badgeText =
+              activeLabelVariant === 'offering_swap'
+                ? item.intent === 'want'
+                  ? 'Looking For'
+                  : item.intent === 'offer_gift'
+                    ? 'Free Gift'
+                    : 'Offering'
+                : badge.label;
+            const hideTradeBadge =
+              activeLabelVariant === 'minimal' &&
+              !isMyListings &&
+              item.intent === 'offer_trade';
             const cardAccentClass = experimentsMode
               ? item.intent === 'want'
                 ? 'border-dashed border-[var(--accent-indigo)]/60'
@@ -1800,20 +1851,22 @@ export function DiscoverView({
                         className="w-full h-full object-cover transition-transform duration-200 hover:scale-[1.02]"
                         loading="lazy"
                       />
-                      {experimentsMode ? (
+                      {experimentsMode && (!hideTradeBadge || (isOwn && !isMyListings)) ? (
                         <>
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/60 via-black/15 to-transparent"
                           />
                           <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 flex-wrap">
-                            <span
-                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm"
-                              style={{ backgroundColor: badge.bg, color: badge.fg }}
-                            >
-                              <BadgeIcon className="w-3 h-3" />
-                              {badgeText}
-                            </span>
+                            {!hideTradeBadge ? (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm"
+                                style={{ backgroundColor: badge.bg, color: badge.fg }}
+                              >
+                                <BadgeIcon className="w-3 h-3" />
+                                {badgeText}
+                              </span>
+                            ) : null}
                             {isOwn && !isMyListings ? (
                               <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-black/70 text-white">
                                 Yours
@@ -1839,13 +1892,15 @@ export function DiscoverView({
                     {!(experimentsMode && item.imageUrls[0]) ? (
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                            style={{ backgroundColor: badge.bg, color: badge.fg }}
-                          >
-                            <BadgeIcon className="w-3 h-3" />
-                            {badgeText}
-                          </span>
+                          {!hideTradeBadge ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                              style={{ backgroundColor: badge.bg, color: badge.fg }}
+                            >
+                              <BadgeIcon className="w-3 h-3" />
+                              {badgeText}
+                            </span>
+                          ) : null}
                           {item.listingScope === 'general' ? (
                             <span
                               className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
@@ -2078,7 +2133,13 @@ export function DiscoverView({
                             ) : (
                               <>
                                 <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
-                                <span>Make Offer</span>
+                                <span>
+                                  {activeLabelVariant === 'offering_swap'
+                                    ? item.intent === 'want'
+                                      ? 'I Have This'
+                                      : 'Propose Swap'
+                                    : 'Make Offer'}
+                                </span>
                               </>
                             )}
                           </button>

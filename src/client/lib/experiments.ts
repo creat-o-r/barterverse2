@@ -1,4 +1,62 @@
 const EXPERIMENTS_STORAGE_KEY = 'bv2_ui_experiments';
+const OFFER_LABEL_EXPERIMENT_KEY = 'bv2_exp_offer_labels';
+
+export type OfferLabelExperiment = 'for_trade' | 'offering_swap' | 'minimal';
+
+export const OFFER_LABEL_EXPERIMENTS: ReadonlyArray<{
+  id: OfferLabelExperiment;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'for_trade',
+    label: 'For Trade + Make Offer',
+    shortLabel: 'For Trade',
+    description: 'State badges (For Trade, Wanted, Free Gift) paired with Make Offer / Claim.',
+  },
+  {
+    id: 'offering_swap',
+    label: 'Offering + Propose Swap',
+    shortLabel: 'Offering · Swap',
+    description: 'Offering / Looking For / Free Gift badges paired with Propose Swap / I Have This / Claim.',
+  },
+  {
+    id: 'minimal',
+    label: 'Minimal (No Trade Badge)',
+    shortLabel: 'Minimal',
+    description: 'Hide the badge on default trade cards in Browse so Make Offer is the sole focal button.',
+  },
+];
+
+function isValidOfferLabelExperiment(value: string | null): value is OfferLabelExperiment {
+  return value === 'for_trade' || value === 'offering_swap' || value === 'minimal';
+}
+
+export function getStoredOfferLabelExperiment(): OfferLabelExperiment {
+  if (typeof window === 'undefined') return 'for_trade';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramVal = params.get('offerLabels');
+    if (isValidOfferLabelExperiment(paramVal)) {
+      window.localStorage.setItem(OFFER_LABEL_EXPERIMENT_KEY, paramVal);
+      return paramVal;
+    }
+    const stored = window.localStorage.getItem(OFFER_LABEL_EXPERIMENT_KEY);
+    return isValidOfferLabelExperiment(stored) ? stored : 'for_trade';
+  } catch {
+    return 'for_trade';
+  }
+}
+
+export function saveOfferLabelExperiment(variant: OfferLabelExperiment): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(OFFER_LABEL_EXPERIMENT_KEY, variant);
+  } catch {
+    // Ignore storage failures
+  }
+}
 
 export function getStoredExperimentsMode(): boolean {
   if (typeof window === 'undefined') return false;

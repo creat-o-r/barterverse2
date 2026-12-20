@@ -1905,4 +1905,79 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
     expect(pageErrors).toEqual([]);
   });
+
+  test('defaults to For Trade + Make Offer and exposes Offering/Minimal variants in Experiments', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await signInAsDemo(page, 'Alice');
+
+    // Search for Ben Alvarez's trade listing
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const tradeCard = page
+      .locator('main article', {
+        has: page.getByRole('heading', {
+          name: 'Licensed Electrician Wiring Service (4h)',
+          exact: true,
+        }),
+      })
+      .first();
+    await expect(tradeCard).toBeVisible();
+
+    // 1. Regular UI: For Trade + Make Offer (no Offer Trade), switcher hidden
+    await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByText('Offer Trade', { exact: true })).toHaveCount(0);
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+
+    // 2. Switch to Experiments UI -> switcher visible
+    await page.getByTestId('ui-mode-experiments').click();
+    const switcher = page.getByTestId('exp-offer-label-switcher');
+    await expect(switcher).toBeVisible();
+
+    // 2a. Offering + Propose Swap variant (and Looking For + I Have This on Want cards)
+    await switcher.getByTestId('exp-offer-label-offering_swap').click();
+    await expect(tradeCard.getByText('Offering', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Propose Swap');
+
+    await page.getByRole('searchbox').fill('Studio Acoustic Isolation Panels');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const wantCard = page
+      .locator('main article', {
+        has: page.getByRole('heading', {
+          name: 'Studio Acoustic Isolation Panels',
+          exact: true,
+        }),
+      })
+      .first();
+    await expect(wantCard).toBeVisible();
+    await expect(wantCard.getByText('Looking For', { exact: true })).toBeVisible();
+    await expect(wantCard.getByTestId('card-make-offer-button')).toContainText('I Have This');
+
+    // 2b. Minimal variant hides For Trade badge on standard trade cards while keeping Make Offer
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(tradeCard).toBeVisible();
+    await switcher.getByTestId('exp-offer-label-minimal').click();
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toHaveCount(0);
+    await expect(tradeCard.getByText('Offering', { exact: true })).toHaveCount(0);
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+
+    // 2c. For Trade variant restores badge + Make Offer
+    await switcher.getByTestId('exp-offer-label-for_trade').click();
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+
+    // 3. Switch back to Regular UI -> switcher hidden, For Trade + Make Offer active
+    await page.getByTestId('ui-mode-regular').click();
+    await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
+    await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

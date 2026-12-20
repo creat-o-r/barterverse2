@@ -815,11 +815,9 @@ export function CreateItemForm({
                 val === 'offer_trade'
                   ? experimentsMode
                     ? 'Offering to Trade'
-                    : 'Offer Trade'
+                    : 'For Trade'
                   : val === 'offer_gift'
-                    ? experimentsMode
-                      ? 'Free Gift'
-                      : 'Gift It Forward'
+                    ? 'Free Gift'
                     : experimentsMode
                       ? 'Looking For'
                       : 'Want / Seeking';

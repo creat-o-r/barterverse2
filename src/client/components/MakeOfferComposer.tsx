@@ -954,7 +954,7 @@ export function MakeOfferComposer({
               </div>
 
               <p className="text-[11px] text-[var(--text-muted)] m-0 leading-relaxed">
-                Publishes an available Offer Trade listing using your saved default location &amp;
+                Publishes an available For Trade listing using your saved default location &amp;
                 delivery preferences and attaches it to this proposal.
               </p>
             </div>

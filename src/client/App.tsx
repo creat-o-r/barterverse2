@@ -37,7 +37,13 @@ import { clearAiLastError, type AiActivityKind } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
-import { getStoredExperimentsMode, saveExperimentsMode } from './lib/experiments';
+import {
+  getStoredExperimentsMode,
+  getStoredOfferLabelExperiment,
+  saveExperimentsMode,
+  saveOfferLabelExperiment,
+  type OfferLabelExperiment,
+} from './lib/experiments';
 import { syncAppBadge, usePushNotifications } from './lib/notifications';
 import { usePwaInstall } from './lib/pwa';
 import { getStoredQaMode, saveQaMode } from './lib/qa-mode';
@@ -99,6 +105,9 @@ export function App() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [qaMode, setQaMode] = useState<boolean>(() => getStoredQaMode());
   const [experimentsMode, setExperimentsMode] = useState<boolean>(() => getStoredExperimentsMode());
+  const [offerLabelExperiment, setOfferLabelExperiment] = useState<OfferLabelExperiment>(() =>
+    getStoredOfferLabelExperiment()
+  );
   const [prefillTestCase, setPrefillTestCase] = useState<TestCaseDraft | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [commsOpen, setCommsOpen] = useState(false);
@@ -562,6 +571,11 @@ export function App() {
     notify('info', enabled ? 'Optional QA Mode enabled' : 'QA Mode disabled');
   }
 
+  function handleChangeOfferLabelExperiment(variant: OfferLabelExperiment) {
+    saveOfferLabelExperiment(variant);
+    setOfferLabelExperiment(variant);
+  }
+
   function handleToggleExperiments(enabled: boolean) {
     saveExperimentsMode(enabled);
     setExperimentsMode(enabled);
@@ -766,6 +780,8 @@ export function App() {
             <DiscoverView
             user={user}
             experimentsMode={experimentsMode}
+            offerLabelVariant={offerLabelExperiment}
+            onChangeOfferLabelVariant={handleChangeOfferLabelExperiment}
             selectedTrader={selectedTrader}
             onSelectTrader={handleSelectTrader}
             onClearTrader={handleClearTrader}
@@ -1068,6 +1084,8 @@ export function App() {
         onClose={() => setCollabOpen(false)}
         user={user}
         experimentsMode={experimentsMode}
+        offerLabelVariant={offerLabelExperiment}
+        onChangeOfferLabelVariant={handleChangeOfferLabelExperiment}
         qaMode={qaMode}
         onToggleQaMode={handleToggleQaMode}
         prefillTestCase={prefillTestCase}
