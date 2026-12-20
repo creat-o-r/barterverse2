@@ -1055,9 +1055,9 @@ export function ItemDetailModal({
                         {ITEM_INTENTS.map((it) => (
                           <option key={it} value={it}>
                             {it === 'offer_trade'
-                              ? 'Offer Trade'
+                              ? 'For Trade'
                               : it === 'offer_gift'
-                                ? 'Gift It Forward'
+                                ? 'Free Gift'
                                 : 'Want / Seeking'}
                           </option>
                         ))}

@@ -44,6 +44,10 @@ import {
 } from '../../core/network/protocol';
 import { ModalDialog } from '../components/ModalDialog';
 import {
+  OFFER_LABEL_EXPERIMENTS,
+  type OfferLabelExperiment,
+} from '../lib/experiments';
+import {
   api,
   type CollabEntryDTO,
   type GrowthRoleClaimDTO,
@@ -68,6 +72,8 @@ interface OpenCollabModalProps {
   onClose: () => void;
   user: UserProfileDTO | null;
   experimentsMode?: boolean;
+  offerLabelVariant?: OfferLabelExperiment;
+  onChangeOfferLabelVariant?: (variant: OfferLabelExperiment) => void;
   qaMode: boolean;
   onToggleQaMode: (enabled: boolean) => void;
   prefillTestCase?: TestCaseDraft | null;
@@ -97,6 +103,8 @@ export function OpenCollabModal({
   onClose,
   user,
   experimentsMode = false,
+  offerLabelVariant = 'for_trade',
+  onChangeOfferLabelVariant,
   qaMode,
   onToggleQaMode,
   prefillTestCase,
@@ -1796,6 +1804,52 @@ export function OpenCollabModal({
                 </button>
               </div>
             </div>
+
+            {/* Card Badge & Offer CTA Experiment */}
+            {onChangeOfferLabelVariant ? (
+              <div
+                data-testid="test-lab-offer-label-switcher"
+                className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2.5"
+              >
+                <div>
+                  <p className="text-xs font-bold text-[var(--text-primary)]">
+                    Card Badge &amp; Offer CTA Experiment
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Compare wording options for Browse listing badges and primary action buttons.
+                  </p>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Card badge and offer button variant"
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                >
+                  {OFFER_LABEL_EXPERIMENTS.map((opt) => {
+                    const active = offerLabelVariant === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeOfferLabelVariant(opt.id)}
+                        className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)]/50'
+                            : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span className="block text-xs font-bold text-[var(--text-primary)]">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                          {opt.description}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
 
             {/* Suggest Test Case */}
             <form
