@@ -95,10 +95,18 @@ export interface QuickListInitialImages {
   text?: string;
 }
 
+export interface QuickListSessionState {
+  busy: boolean;
+  draftCount: number;
+  hasPendingImages: boolean;
+}
+
 interface QuickListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
   experimentsMode?: boolean;
+  isActive?: boolean;
+  onSessionChange?: (state: QuickListSessionState) => void;
   initialPrompt?: { id: number; text: string } | null;
   onConsumeInitialPrompt?: () => void;
   initialImages?: QuickListInitialImages | null;
@@ -176,6 +184,8 @@ export function QuickListView({
   user,
   byoConnection,
   experimentsMode = false,
+  isActive = true,
+  onSessionChange,
   initialPrompt,
   onConsumeInitialPrompt,
   initialImages,
@@ -251,6 +261,10 @@ export function QuickListView({
   const projectVisibilityRef = useRef(projectVisibility);
   projectVisibilityRef.current = projectVisibility;
   const skipNextAutosaveFlushRef = useRef(false);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const onSessionChangeRef = useRef(onSessionChange);
+  onSessionChangeRef.current = onSessionChange;
   const lastConsumedPromptIdRef = useRef<number | null>(null);
   const lastConsumedImagesIdRef = useRef<number | null>(null);
   const lastLoadedRefineItemIdRef = useRef<string | null>(null);
@@ -338,6 +352,26 @@ export function QuickListView({
     };
   }, [user?.id]);
 
+  // Report live busy/draft state to App shell so navigating away never drops active extractions
+  useEffect(() => {
+    onSessionChangeRef.current?.({
+      busy: parsing || uploadingPhotos,
+      draftCount: drafts.length,
+      hasPendingImages: pendingImages.length > 0,
+    });
+  }, [parsing, uploadingPhotos, drafts.length, pendingImages.length]);
+
+  // Reset reported session only when QuickListView actually unmounts
+  useEffect(() => {
+    return () => {
+      onSessionChangeRef.current?.({
+        busy: false,
+        draftCount: 0,
+        hasPendingImages: false,
+      });
+    };
+  }, []);
+
   const pushUndoSnapshot = useCallback((prevDrafts: QuickListDraftItem[]) => {
     setUndoStack((stack) => [...stack.slice(-9), prevDrafts]);
   }, []);
@@ -420,8 +454,16 @@ export function QuickListView({
           setProjectVisibility(res.suggestedProjectVisibility);
         }
       }
+
+      if (!isActiveRef.current && nextList.length > 0) {
+        onNotify(
+          'success',
+          'Quick-List ready',
+          `${nextList.length} listing card${nextList.length === 1 ? '' : 's'} extracted — open Quick-List to review.`
+        );
+      }
     },
-    [pushUndoSnapshot, user?.locations]
+    [onNotify, pushUndoSnapshot, user?.locations]
   );
 
   const loadItemIntoDrafts = useCallback(

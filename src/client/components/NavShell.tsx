@@ -6,6 +6,7 @@ import {
   Compass,
   Download,
   FolderKanban,
+  Loader2,
   LogIn,
   LogOut,
   MapPin,
@@ -13,6 +14,7 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  Package,
   Plus,
   Shield,
   Sparkles,
@@ -24,8 +26,9 @@ import {
 import { AiStatusBadge } from './AiStatusBadge';
 import { NotificationBell } from './NotificationBell';
 import type { NotificationDTO } from '../../core/domain/types';
-import type { ListMode } from '../features/ListView';
+import type { ListMode, QuickListSessionState } from '../features/ListView';
 import type { ProfileSection } from '../features/ProfileModal';
+import type { AiActivityKind } from '../lib/ai-activity';
 import type { UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import type { ThemePreference } from '../lib/theme';
@@ -50,8 +53,11 @@ interface NavShellProps {
   onOpenSingleList: () => void;
   onStartQuickList: (prompt?: string) => void;
   onStartQuickListWithImages: (files: File[], prompt?: string) => void;
+  quickListSession?: QuickListSessionState;
+  onOpenAiActivityTarget?: (kind: AiActivityKind) => void;
   onOpenConnectAi: () => void;
   onOpenProfile: (section?: ProfileSection) => void;
+  onOpenMyListings: () => void;
   experimentsMode?: boolean;
   pendingTradesCount: number;
   unreadCommsCount: number;
@@ -158,8 +164,11 @@ export function NavShell({
   onOpenSingleList,
   onStartQuickList,
   onStartQuickListWithImages,
+  quickListSession,
+  onOpenAiActivityTarget,
   onOpenConnectAi,
   onOpenProfile,
+  onOpenMyListings,
   experimentsMode = false,
   pendingTradesCount,
   unreadCommsCount,
@@ -581,24 +590,53 @@ export function NavShell({
                       >
                         <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       </button>
-                      <button
-                        type="submit"
-                        data-testid="nav-quick-list-submit"
-                        aria-label={
-                          quickDraft.trim() ? 'Extract listings with AI' : 'Open Quick-List (AI)'
-                        }
-                        title={
-                          quickDraft.trim() ? 'Extract listings with AI' : 'Open Quick-List (AI)'
-                        }
-                        aria-current={activeTab === 'list' && listMode === 'quick' ? 'page' : undefined}
-                        className="inline-flex items-center justify-center px-2 py-1.5 text-[var(--brand-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-primary)] focus-visible:-outline-offset-2"
-                      >
-                        {quickDraft.trim() ? (
-                          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        )}
-                      </button>
+                      {(() => {
+                        const isOnQuickList = activeTab === 'list' && listMode === 'quick';
+                        const hasDraftText = Boolean(quickDraft.trim());
+                        const showExtracting =
+                          !hasDraftText && !isOnQuickList && Boolean(quickListSession?.busy);
+                        const draftCount = quickListSession?.draftCount ?? 0;
+                        const showDraftBadge =
+                          !hasDraftText && !isOnQuickList && !showExtracting && draftCount > 0;
+                        const submitLabel = hasDraftText
+                          ? 'Extract listings with AI'
+                          : showExtracting
+                            ? 'Quick-List extracting — click to return'
+                            : showDraftBadge
+                              ? `Return to Quick-List (${draftCount} draft${draftCount === 1 ? '' : 's'})`
+                              : 'Open Quick-List (AI)';
+                        return (
+                          <button
+                            type="submit"
+                            data-testid="nav-quick-list-submit"
+                            aria-label={submitLabel}
+                            title={submitLabel}
+                            aria-current={isOnQuickList ? 'page' : undefined}
+                            className="inline-flex items-center justify-center px-2 py-1.5 text-[var(--brand-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-primary)] focus-visible:-outline-offset-2"
+                          >
+                            {hasDraftText ? (
+                              <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : showExtracting ? (
+                              <Loader2
+                                className="w-3.5 h-3.5 bv-ai-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : showDraftBadge ? (
+                              <>
+                                <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span
+                                  data-testid="nav-quick-list-draft-count"
+                                  className="ml-1 rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-bold leading-4 text-[var(--brand-soft-fg)]"
+                                >
+                                  {draftCount}
+                                </span>
+                              </>
+                            ) : (
+                              <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                          </button>
+                        );
+                      })()}
                     </form>
                   </div>
 
@@ -610,6 +648,7 @@ export function NavShell({
                     hideWhenIdleOnMobile
                     onRefreshHealth={onRefreshHealth}
                     onOpenConnectAi={onOpenConnectAi}
+                    onOpenActivityTarget={onOpenAiActivityTarget}
                   />
 
                   {experimentsMode ? (
@@ -805,6 +844,19 @@ export function NavShell({
                         <div className="space-y-1">
                           <button
                             type="button"
+                            data-testid="account-my-listings-button"
+                            onClick={() => {
+                              hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
+                              onOpenMyListings();
+                            }}
+                            className="bv-btn bv-btn-ghost w-full justify-start text-xs px-2.5 py-2"
+                          >
+                            <Package className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>My Listings</span>
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => {
                               hidePopoverSafe(accountPopoverRef.current as PopoverEl | null);
                               onSelectTab('projects');
@@ -870,6 +922,7 @@ export function NavShell({
                     isCheckingHealth={isCheckingHealth}
                     onRefreshHealth={onRefreshHealth}
                     onOpenConnectAi={onOpenConnectAi}
+                    onOpenActivityTarget={onOpenAiActivityTarget}
                   />
 
                   <button

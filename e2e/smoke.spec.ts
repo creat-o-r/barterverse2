@@ -424,6 +424,16 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await accountBtn.click();
     await expect(accountPopover).toBeVisible();
+    await accountPopover.getByTestId('account-my-listings-button').click();
+    await expect(page.getByRole('heading', { name: /^My Listings$/i })).toBeVisible();
+    await expect(page).toHaveURL(/trader=user_alice/);
+    await header.getByRole('button', { name: /Discover/i }).click();
+    await expect(
+      page.getByRole('heading', { name: /Discover Barter Inventory/i })
+    ).toBeVisible();
+
+    await accountBtn.click();
+    await expect(accountPopover).toBeVisible();
     await accountPopover.getByRole('button', { name: /Profile & Locations/i }).click();
     const profileDialog = page.getByRole('dialog');
     await expect(profileDialog).toBeVisible();
@@ -1725,5 +1735,70 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByLabel('Card #2 intent')).toHaveValue('want');
 
     expect(pageErrors).toEqual([]);
+  });
+
+  test('preserves in-flight Quick-List extraction across navigation and links back from AI Activity', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    let releaseParse: () => void = () => {};
+    const parseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    let markParseStarted: () => void = () => {};
+    const parseStarted = new Promise<void>((resolve) => {
+      markParseStarted = resolve;
+    });
+
+    await page.route('**/api/quick-list/parse', async (route) => {
+      markParseStarted();
+      await parseGate;
+      await route.continue();
+    });
+
+    try {
+      await signInAsDemo(page, 'Alice');
+      await openQuickList(page);
+
+      await page.getByRole('button', { name: /Fill Example/i }).click();
+      await page.getByRole('button', { name: /Extract Cards/i }).click();
+      await parseStarted;
+
+      // Click away while extraction is in flight
+      await page.getByRole('button', { name: 'Discover' }).click();
+      await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeHidden();
+
+      // Nav Quick-List button signals active extraction and AI Status badge shows running task
+      await expect(page.getByTestId('nav-quick-list-submit')).toHaveAttribute(
+        'aria-label',
+        /extracting/i
+      );
+      const badge = page.getByTestId('ai-status-badge');
+      const popover = page.getByTestId('ai-status-popover');
+      await badge.click();
+      await expect(popover).toBeVisible();
+      await popover.getByTestId('ai-activity-open-quick_list').first().click();
+
+      // Back on Quick-List; now release the intercepted parse and confirm cards arrive intact
+      await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
+      releaseParse();
+      await expect(page.getByText(/Extracted Listing Cards \(4\)/i)).toBeVisible();
+
+      // Click away again while unpublished drafts exist -> draft badge shows 4 & Recent Activity links back
+      await page.getByRole('button', { name: 'Discover' }).click();
+      await expect(page.getByTestId('nav-quick-list-draft-count')).toHaveText('4');
+      await badge.click();
+      await expect(popover).toBeVisible();
+      await popover.getByTestId('ai-activity-open-quick_list').first().click();
+      await expect(page.getByRole('heading', { name: /Conversational Quick-List/i })).toBeVisible();
+      await expect(page.getByText(/Extracted Listing Cards \(4\)/i)).toBeVisible();
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseParse();
+      await page.unroute('**/api/quick-list/parse');
+    }
   });
 });
