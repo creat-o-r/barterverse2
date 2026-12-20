@@ -433,17 +433,12 @@ export function DiscoverView({
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
-                {isMyListings
+                {isViewingOwnCatalog
                   ? 'My Listings'
                   : isOtherTraderFilter
                     ? `${activeTraderName}'s Listings`
                     : 'Discover Barter Inventory'}
               </h1>
-              {!experimentsMode ? (
-                <p className="hidden sm:block text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-                  Hybrid semantic + full-text catalog with geo-radius, delivery, and gift-it-forward filters.
-                </p>
-              ) : null}
             </div>
 
             {experimentsMode && user ? (
