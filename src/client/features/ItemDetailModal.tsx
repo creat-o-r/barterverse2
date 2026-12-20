@@ -245,6 +245,7 @@ export function ItemDetailModal({
 }: ItemDetailModalProps) {
   const qc = useQueryClient();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const editFormRef = useRef<HTMLFormElement>(null);
 
   const [copied, setCopied] = useState(false);
   const [showShareFallback, setShowShareFallback] = useState(false);
@@ -515,6 +516,9 @@ export function ItemDetailModal({
   function startEditing() {
     populateEditFields(currentItem);
     setEditing(true);
+    window.requestAnimationFrame(() => {
+      editFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   }
 
   function toggleEditDelivery(method: DeliveryMethod) {
@@ -672,6 +676,29 @@ export function ItemDetailModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {isOwn ? (
+              editing ? (
+                <button
+                  type="button"
+                  data-testid="item-detail-topbar-cancel-edit"
+                  onClick={() => setEditing(false)}
+                  className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
+                >
+                  Cancel Edit
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="item-detail-topbar-edit-button"
+                  onClick={startEditing}
+                  className="bv-btn bv-btn-primary text-xs py-1.5 px-2.5"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </button>
+              )
+            ) : null}
+
             <button
               type="button"
               onClick={handleCopyLink}
@@ -689,10 +716,12 @@ export function ItemDetailModal({
             <button
               type="button"
               onClick={handleShare}
+              aria-label="Share"
+              title="Share listing"
               className="bv-btn bv-btn-secondary text-xs py-1.5 px-2.5"
             >
               <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Share</span>
+              <span className="hidden sm:inline">Share</span>
             </button>
 
             <button
@@ -985,9 +1014,10 @@ export function ItemDetailModal({
               {/* Owner Inline Edit Form (available in both Regular & Experiments) */}
               {isOwn && editing ? (
                 <form
+                  ref={editFormRef}
                   onSubmit={handleSaveEdit}
                   data-testid="item-detail-edit-form"
-                  className="bv-card p-4 bg-[var(--bg-subtle)]/35 space-y-3.5"
+                  className="bv-card p-4 bg-[var(--bg-subtle)]/35 space-y-3.5 scroll-mt-6"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] m-0">
