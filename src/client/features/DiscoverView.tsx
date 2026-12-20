@@ -13,10 +13,10 @@ import {
   MapPin,
   MessageCircle,
   Package,
-  Pencil,
   Plus,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -64,7 +64,6 @@ interface DiscoverViewProps {
   onSelectTrader?: (trader: TraderFilterRef) => void;
   onClearTrader?: () => void;
   onSelectItem: (item: ItemDTO) => void;
-  onEditItem?: (item: ItemDTO) => void;
   onMakeOffer?: (item: ItemDTO) => void;
   onAskItem?: (item: ItemDTO) => void;
   onMessageRemoteItem?: (remote: RemoteItemDTO) => void;
@@ -141,7 +140,6 @@ export function DiscoverView({
   onSelectTrader,
   onClearTrader,
   onSelectItem,
-  onEditItem,
   onMakeOffer,
   onAskItem,
   onMessageRemoteItem,
@@ -1823,6 +1821,14 @@ export function DiscoverView({
               activeLabelVariant === 'minimal' &&
               !isMyListings &&
               item.intent === 'offer_trade';
+            const offerLabel =
+              item.intent === 'offer_gift'
+                ? 'Claim'
+                : activeLabelVariant === 'offering_swap'
+                  ? item.intent === 'want'
+                    ? 'I Have This'
+                    : 'Propose Swap'
+                  : 'Make Offer';
             const cardAccentClass = experimentsMode
               ? item.intent === 'want'
                 ? 'border-dashed border-[var(--accent-indigo)]/60'
@@ -1833,7 +1839,7 @@ export function DiscoverView({
             return (
               <article
                 key={item.id}
-                className={`bv-card overflow-hidden flex flex-col justify-between hover:border-[var(--border-strong)] transition ${cardAccentClass}`}
+                className={`bv-card overflow-hidden flex flex-col justify-between hover:border-[var(--border-strong)] hover:shadow-md transition ${cardAccentClass}`}
               >
                 <div>
                   {item.imageUrls[0] ? (
@@ -1883,7 +1889,11 @@ export function DiscoverView({
                     </button>
                   ) : null}
                   <div
-                    className={`p-4 space-y-2.5 ${
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button, a, input, label')) return;
+                      onSelectItem(item);
+                    }}
+                    className={`p-4 space-y-2.5 cursor-pointer ${
                       experimentsMode && item.intent === 'want' && !item.imageUrls[0]
                         ? 'bg-[var(--accent-indigo-soft)]/25'
                         : ''
@@ -2062,39 +2072,34 @@ export function DiscoverView({
                           <button
                             type="button"
                             onClick={() => onRefineInQuickList(item)}
-                            className="bv-btn bv-btn-secondary text-xs py-1 px-2"
+                            className="bv-btn bv-btn-secondary h-8 w-8 p-0 justify-center"
+                            aria-label={item.status === 'draft' ? 'Resume in AI Quick-List' : 'Refine with AI Quick-List'}
                             title={item.status === 'draft' ? 'Resume in AI Quick-List' : 'Refine with AI Quick-List'}
                           >
-                            <Zap className="w-3 h-3 text-[var(--brand-primary)]" />
-                            <span>{item.status === 'draft' ? 'Resume' : 'Refine'}</span>
+                            <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => (onEditItem ? onEditItem(item) : onSelectItem(item))}
-                          className="bv-btn bv-btn-secondary text-xs py-1 px-2"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
                         {item.status === 'draft' ? (
                           <button
                             type="button"
                             data-testid="card-publish-draft"
                             disabled={publishingDraftId === item.id}
                             onClick={() => void handlePublishDraftCard(item)}
-                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                            className="bv-btn bv-btn-primary h-8 w-8 p-0 justify-center"
+                            aria-label={publishingDraftId === item.id ? 'Publishing…' : 'Publish listing'}
+                            title={publishingDraftId === item.id ? 'Publishing…' : 'Publish listing'}
                           >
-                            <span>{publishingDraftId === item.id ? 'Publishing…' : 'Publish'}</span>
+                            <Send className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         ) : (
                           <button
                             type="button"
                             onClick={() => onFindMatches(item)}
-                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                            className="bv-btn bv-btn-primary h-8 w-8 p-0 justify-center"
+                            aria-label="Find matches"
+                            title="Find matches"
                           >
-                            <Sparkles className="w-3 h-3" />
-                            <span>Matches</span>
+                            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </>
@@ -2104,74 +2109,52 @@ export function DiscoverView({
                           <button
                             type="button"
                             onClick={() => onAskItem(item)}
+                            aria-label="Ask a question"
                             title="Ask a question in Q&A"
-                            className="bv-btn bv-btn-ghost text-xs py-1 px-2"
+                            className="bv-btn bv-btn-ghost h-8 w-8 p-0 justify-center"
                           >
                             <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Ask</span>
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => onSelectItem(item)}
-                          className="bv-btn bv-btn-secondary text-xs py-1 px-2.5"
-                        >
-                          Details
-                        </button>
                         {!isOwn && item.status === 'available' && onMakeOffer ? (
                           <button
                             type="button"
                             data-testid="card-make-offer-button"
                             onClick={() => onMakeOffer(item)}
-                            className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                            aria-label={offerLabel}
+                            title={offerLabel}
+                            className="bv-btn bv-btn-primary h-8 w-8 p-0 justify-center"
                           >
                             {item.intent === 'offer_gift' ? (
-                              <>
-                                <Gift className="w-3 h-3" aria-hidden="true" />
-                                <span>Claim</span>
-                              </>
+                              <Gift className="w-3.5 h-3.5" aria-hidden="true" />
                             ) : (
-                              <>
-                                <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
-                                <span>
-                                  {activeLabelVariant === 'offering_swap'
-                                    ? item.intent === 'want'
-                                      ? 'I Have This'
-                                      : 'Propose Swap'
-                                    : 'Make Offer'}
-                                </span>
-                              </>
+                              <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
                             )}
                           </button>
                         ) : null}
                         {isOwn ? (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => (onEditItem ? onEditItem(item) : onSelectItem(item))}
-                              className="bv-btn bv-btn-secondary text-xs py-1 px-2"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Edit</span>
-                            </button>
                             {item.status === 'draft' ? (
                               <button
                                 type="button"
                                 data-testid="card-publish-draft"
                                 disabled={publishingDraftId === item.id}
                                 onClick={() => void handlePublishDraftCard(item)}
-                                className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                                className="bv-btn bv-btn-primary h-8 w-8 p-0 justify-center"
+                                aria-label={publishingDraftId === item.id ? 'Publishing…' : 'Publish listing'}
+                                title={publishingDraftId === item.id ? 'Publishing…' : 'Publish listing'}
                               >
-                                {publishingDraftId === item.id ? 'Publishing…' : 'Publish'}
+                                <Send className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => onFindMatches(item)}
-                                className="bv-btn bv-btn-primary text-xs py-1 px-2.5"
+                                className="bv-btn bv-btn-primary h-8 w-8 p-0 justify-center"
+                                aria-label="Find matches"
+                                title="Find matches"
                               >
-                                <Sparkles className="w-3 h-3" />
-                                Matches
+                                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             )}
                           </>

@@ -786,7 +786,6 @@ export function App() {
             onSelectTrader={handleSelectTrader}
             onClearTrader={handleClearTrader}
             onSelectItem={(item) => openItemDetail(item)}
-            onEditItem={(item) => openItemDetail(item, { edit: true })}
             onMakeOffer={handleOpenMakeOffer}
             onAskItem={(item) => openCommsRoom('item', item.id, `Q&A: ${item.name}`)}
             onMessageRemoteItem={(remote) => void startFederatedChat(remote.id, remote.name)}
