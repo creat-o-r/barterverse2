@@ -610,7 +610,7 @@ export function DiscoverView({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search cameras, audio gear, carpentry, React mentoring, gifts…"
+              placeholder="Search cameras, audio gear, carpentry, gifts…"
               className="bv-input pl-9"
               enterKeyHint="search"
             />
