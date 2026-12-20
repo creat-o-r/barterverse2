@@ -542,7 +542,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(singleCard.locator('img[src^="/api/uploads/"]')).toHaveCount(1);
 
     // 2. Open Details, add a second photo, verify gallery & Discover multi-photo badge
-    await singleCard.getByRole('button', { name: 'Details' }).click();
+    await singleCard.locator('h2').click();
     const detailDialog = page.getByRole('dialog');
     await expect(detailDialog.getByTestId('item-detail-gallery')).toBeVisible();
 
@@ -744,8 +744,12 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(page.getByTestId('my-listings-summary').getByText(/My Offers \(/i)).toBeVisible();
     await expect(page.getByTestId('my-listings-summary').getByText(/My Wants \(/i)).toBeVisible();
 
-    await page.locator('article').first().getByRole('button', { name: 'Edit' }).click();
+    const firstMyCard = page.locator('article').first();
+    await expect(firstMyCard.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+    await expect(firstMyCard.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
+    await firstMyCard.locator('h2').click();
     const detailDialog = page.getByRole('dialog');
+    await detailDialog.getByTestId('item-detail-edit-button').click();
     await expect(detailDialog.getByTestId('item-detail-edit-form')).toBeVisible();
 
     const updatedTitle = `Experiments Edited Listing ${Date.now()}`;
@@ -836,9 +840,12 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     const card = page.locator('article', { hasText: originalTitle }).first();
     await expect(card).toBeVisible();
 
-    // Open Edit directly from the card in Regular UI
-    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    // Open item details via clicking the card (no Edit/Details buttons on cards)
+    await expect(card.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
+    await card.locator('h2').click();
     const dialog = page.getByRole('dialog');
+    await dialog.getByTestId('item-detail-edit-button').click();
     await expect(dialog.getByTestId('item-detail-edit-form')).toBeVisible();
 
     const editedTitle = `E2E Edited Gear ${Date.now()}`;
@@ -878,7 +885,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByTestId('bulk-locations-apply').click();
 
     await expect(page.getByTestId('bulk-locations-panel')).toBeHidden();
-    await editedCard.getByRole('button', { name: 'Details' }).click();
+    await editedCard.locator('h2').click();
     await expect(page.getByRole('dialog').getByTestId('item-detail-locations-display')).toContainText(
       'Castro Station, SF'
     );
@@ -1016,7 +1023,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCard).toBeVisible();
-    await benCard.getByRole('button', { name: 'Details' }).click();
+    await benCard.locator('h2').click();
 
     const detailDialog = page.getByRole('dialog');
     await expect(detailDialog.getByTestId('item-detail-filter-trader')).toBeVisible();
@@ -1283,7 +1290,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     // 1. Signed-out visitor opens a listing -> full-page viewport coverage + URL sync
     const firstCard = page.locator('main article').first();
     await expect(firstCard).toBeVisible();
-    await firstCard.getByRole('button', { name: 'Details' }).click();
+    await firstCard.locator('h2').click();
 
     const detailDialog = page.locator('dialog[data-size="full"][open]');
     await expect(detailDialog).toBeVisible();
@@ -1306,7 +1313,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     const benCard = page.locator('main article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCard).toBeVisible();
-    await benCard.getByRole('button', { name: 'Details' }).click();
+    await benCard.locator('h2').click();
 
     await expect(detailDialog).toBeVisible();
     await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
@@ -1372,7 +1379,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       await expect(generalCard.getByText(/General/i).first()).toBeVisible();
 
       // 2. Open Details, verify inline sub-listing, add a second sub-listing, and navigate child <-> parent
-      await generalCard.getByRole('button', { name: 'Details' }).click();
+      await generalCard.locator('h2').click();
       const detailDialog = alicePage.locator('dialog[data-size="full"][open]');
       await expect(detailDialog).toBeVisible();
       await expect(detailDialog.getByTestId('detail-scope-general')).toBeVisible();
@@ -1398,7 +1405,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
         })
         .first();
       await expect(diegoGeneralCard).toBeVisible();
-      await diegoGeneralCard.getByRole('button', { name: 'Details' }).click();
+      await diegoGeneralCard.locator('h2').click();
 
       const diegoDialog = diegoPage.locator('dialog[data-size="full"][open]');
       await expect(diegoDialog).toBeVisible();
@@ -1655,7 +1662,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       })
       .first();
     await expect(createdCard).toBeVisible();
-    await createdCard.getByRole('button', { name: 'Details' }).click();
+    await createdCard.locator('h2').click();
 
     const detailDialog = page.locator('dialog[data-size="full"][open]');
     await expect(detailDialog).toBeVisible();
@@ -1708,7 +1715,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       })
       .first();
     await expect(offerCard).toBeVisible();
-    await offerCard.getByRole('button', { name: 'Details' }).click();
+    await offerCard.locator('h2').click();
 
     const detailDialog = page.locator('dialog[data-size="full"][open]');
     await expect(detailDialog).toBeVisible();
@@ -1880,10 +1887,9 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     const detailTargetCard = page
       .locator('main article', { hasText: 'Chloe Park' })
-      .filter({ has: page.getByRole('button', { name: 'Details' }) })
       .first();
     await expect(detailTargetCard).toBeVisible();
-    await detailTargetCard.getByRole('button', { name: 'Details' }).click();
+    await detailTargetCard.locator('h2').click();
 
     const detailDialog = page.locator('dialog[data-size="full"][open]');
     await expect(detailDialog).toBeVisible();
@@ -1928,11 +1934,13 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       .first();
     await expect(tradeCard).toBeVisible();
 
-    // 1. Regular UI: For Trade + Make Offer (no Offer Trade), switcher hidden
+    // 1. Regular UI: For Trade + Make Offer (icon-only with tooltip/aria-label, no Offer Trade), switcher hidden
     await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
     await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
     await expect(tradeCard.getByText('Offer Trade', { exact: true })).toHaveCount(0);
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveText('');
 
     // 2. Switch to Experiments UI -> switcher visible
     await page.getByTestId('ui-mode-experiments').click();
@@ -1942,7 +1950,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     // 2a. Offering + Propose Swap variant (and Looking For + I Have This on Want cards)
     await switcher.getByTestId('exp-offer-label-offering_swap').click();
     await expect(tradeCard.getByText('Offering', { exact: true })).toBeVisible();
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Propose Swap');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Propose Swap');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'Propose Swap');
 
     await page.getByRole('searchbox').fill('Studio Acoustic Isolation Panels');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -1956,7 +1965,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       .first();
     await expect(wantCard).toBeVisible();
     await expect(wantCard.getByText('Looking For', { exact: true })).toBeVisible();
-    await expect(wantCard.getByTestId('card-make-offer-button')).toContainText('I Have This');
+    await expect(wantCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'I Have This');
+    await expect(wantCard.getByTestId('card-make-offer-button')).toHaveAttribute('title', 'I Have This');
 
     // 2b. Minimal variant hides For Trade badge on standard trade cards while keeping Make Offer
     await page.getByRole('searchbox').fill('Wiring Service');
@@ -1965,18 +1975,18 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await switcher.getByTestId('exp-offer-label-minimal').click();
     await expect(tradeCard.getByText('For Trade', { exact: true })).toHaveCount(0);
     await expect(tradeCard.getByText('Offering', { exact: true })).toHaveCount(0);
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
 
     // 2c. For Trade variant restores badge + Make Offer
     await switcher.getByTestId('exp-offer-label-for_trade').click();
     await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
 
     // 3. Switch back to Regular UI -> switcher hidden, For Trade + Make Offer active
     await page.getByTestId('ui-mode-regular').click();
     await expect(page.getByTestId('exp-offer-label-switcher')).toHaveCount(0);
     await expect(tradeCard.getByText('For Trade', { exact: true })).toBeVisible();
-    await expect(tradeCard.getByTestId('card-make-offer-button')).toContainText('Make Offer');
+    await expect(tradeCard.getByTestId('card-make-offer-button')).toHaveAttribute('aria-label', 'Make Offer');
 
     expect(pageErrors).toEqual([]);
   });

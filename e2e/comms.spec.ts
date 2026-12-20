@@ -24,7 +24,7 @@ test.describe('Embedded Social Communications E2E (Experiments Mode)', () => {
     await expect(page.getByTestId('nav-comms-button')).toBeHidden();
     const benCardRegular = page.locator('article', { hasText: 'Ben Alvarez' }).first();
     await expect(benCardRegular).toBeVisible();
-    await benCardRegular.getByRole('button', { name: 'Details' }).click();
+    await benCardRegular.locator('h2').click();
     await expect(page.getByTestId('item-qa-section')).toBeHidden();
     await expect(page.getByTestId('item-detail-message-trader')).toBeHidden();
     await page.getByRole('button', { name: /Close/i }).first().click();

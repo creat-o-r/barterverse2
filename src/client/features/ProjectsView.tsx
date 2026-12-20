@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeftRight,
   Check,
   Edit3,
   FolderKanban,
+  Gift,
   Globe,
   Link2,
   Lock,
@@ -1214,9 +1216,16 @@ export function ProjectsView({
                       <article
                         key={item.id}
                         data-testid="project-item-card"
-                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 flex flex-col justify-between gap-3 hover:border-[var(--border-strong)] transition min-w-0"
+                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 flex flex-col justify-between gap-3 hover:border-[var(--border-strong)] hover:shadow-md transition min-w-0"
                       >
-                        <div className="space-y-2.5 min-w-0">
+                        <div
+                          onClick={(e) => {
+                            if (!onSelectItem) return;
+                            if ((e.target as HTMLElement).closest('button, a, input, label')) return;
+                            onSelectItem(item);
+                          }}
+                          className={`space-y-2.5 min-w-0${onSelectItem ? ' cursor-pointer' : ''}`}
+                        >
                           <div className="flex items-start gap-3 min-w-0">
                             {coverUrl ? (
                               <img
@@ -1254,6 +1263,7 @@ export function ProjectsView({
                                 <button
                                   type="button"
                                   onClick={() => onSelectItem(item)}
+                                  aria-label={`View details for ${item.name}`}
                                   className="text-left bg-transparent border-0 p-0 cursor-pointer block w-full"
                                 >
                                   <h4 className="text-sm font-bold text-[var(--text-primary)] hover:text-[var(--brand-primary)] transition truncate m-0">
@@ -1322,25 +1332,20 @@ export function ProjectsView({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1 shrink-0">
-                            {onSelectItem ? (
-                              <button
-                                type="button"
-                                onClick={() => onSelectItem(item)}
-                                aria-label={`View details for ${item.name}`}
-                                className="bv-btn bv-btn-secondary text-[11px] py-1 px-2"
-                              >
-                                Details
-                              </button>
-                            ) : null}
                             {!isOwnItem && item.status === 'available' && onMakeOffer ? (
                               <button
                                 type="button"
                                 data-testid="project-card-make-offer-button"
                                 onClick={() => onMakeOffer(item)}
                                 aria-label={`${item.intent === 'offer_gift' ? 'Claim' : 'Make offer on'} ${item.name}`}
-                                className="bv-btn bv-btn-primary text-[11px] py-1 px-2"
+                                title={item.intent === 'offer_gift' ? 'Claim' : 'Make Offer'}
+                                className="bv-btn bv-btn-primary h-7 w-7 p-0 justify-center"
                               >
-                                {item.intent === 'offer_gift' ? 'Claim' : 'Offer'}
+                                {item.intent === 'offer_gift' ? (
+                                  <Gift className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
                               </button>
                             ) : null}
                             {isOwnItem && item.status === 'available' && onFindMatches ? (
@@ -1348,10 +1353,10 @@ export function ProjectsView({
                                 type="button"
                                 onClick={() => onFindMatches(item)}
                                 aria-label={`Find matches for ${item.name}`}
-                                className="bv-btn bv-btn-secondary text-[11px] py-1 px-2 text-[var(--brand-primary)]"
+                                title="Find matches"
+                                className="bv-btn bv-btn-secondary h-7 w-7 p-0 justify-center text-[var(--brand-primary)]"
                               >
-                                <Sparkles className="w-3 h-3" aria-hidden="true" />
-                                <span>Matches</span>
+                                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             ) : null}
                             {canRemove ? (
@@ -1360,9 +1365,10 @@ export function ProjectsView({
                                 disabled={removingItemId === item.id}
                                 onClick={() => void handleRemoveItem(item)}
                                 aria-label={`Remove ${item.name} from project`}
-                                className="bv-btn bv-btn-ghost text-[11px] py-1 px-2 text-[var(--accent-rose)]"
+                                title={removingItemId === item.id ? 'Removing…' : 'Remove from project'}
+                                className="bv-btn bv-btn-ghost h-7 w-7 p-0 justify-center text-[var(--accent-rose)]"
                               >
-                                {removingItemId === item.id ? 'Removing…' : 'Remove'}
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             ) : null}
                           </div>
