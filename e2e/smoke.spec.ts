@@ -850,7 +850,8 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await expect(card.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
     await card.locator('h2').click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByTestId('item-detail-edit-button').click();
+    await expect(dialog.getByTestId('item-detail-topbar-edit-button')).toBeVisible();
+    await dialog.getByTestId('item-detail-topbar-edit-button').click();
     await expect(dialog.getByTestId('item-detail-edit-form')).toBeVisible();
 
     const editedTitle = `E2E Edited Gear ${Date.now()}`;
@@ -1321,6 +1322,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await benCard.locator('h2').click();
 
     await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-topbar-edit-button')).toHaveCount(0);
     await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
 
     const relatedCards = detailDialog.getByTestId('item-detail-related-card');
@@ -1728,7 +1730,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     await detailDialog.getByRole('button', { name: 'Edit' }).first().click();
     await expect(detailDialog.locator('#detail-edit-desired')).toHaveCount(0);
-    await detailDialog.getByRole('button', { name: 'Cancel' }).click();
+    await detailDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 
     await detailDialog.getByTestId('item-detail-add-want-btn').click();
     await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
