@@ -1337,8 +1337,8 @@ export function ProjectsView({
                                 type="button"
                                 data-testid="project-card-make-offer-button"
                                 onClick={() => onMakeOffer(item)}
-                                aria-label={`${item.intent === 'offer_gift' ? 'Claim' : 'Make offer on'} ${item.name}`}
-                                title={item.intent === 'offer_gift' ? 'Claim' : 'Make Offer'}
+                                aria-label={`${item.intent === 'offer_gift' ? 'Claim' : 'Propose trade on'} ${item.name}`}
+                                title={item.intent === 'offer_gift' ? 'Claim' : 'Make Proposal'}
                                 className="bv-btn bv-btn-primary h-7 w-7 p-0 justify-center"
                               >
                                 {item.intent === 'offer_gift' ? (

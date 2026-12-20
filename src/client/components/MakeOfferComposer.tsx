@@ -340,7 +340,7 @@ export function MakeOfferComposer({
 
     if (offerSource === 'existing') {
       if (!selectedMineId) {
-        const msg = 'Select one of your available listings or switch to New listing.';
+        const msg = 'Select one of your available offers or switch to New offer.';
         setFieldErrors({ existingItem: msg });
         setFormError(msg);
         existingSelectRef.current?.focus();
@@ -353,14 +353,14 @@ export function MakeOfferComposer({
         await qc.invalidateQueries({ queryKey: ['trades'] });
         onNotify(
           'success',
-          'Offer sent!',
+          'Proposal sent!',
           `Check Trades & Chat to coordinate with ${effectiveTarget.ownerName}.`
         );
         onSuccess(tradeRes.trade.id);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Could not send trade proposal.';
+        const msg = err instanceof Error ? err.message : 'Could not send proposal.';
         setFormError(msg);
-        onNotify('error', 'Could not propose trade', msg);
+        onNotify('error', 'Could not send proposal', msg);
       } finally {
         setBusy(false);
       }
@@ -455,12 +455,12 @@ export function MakeOfferComposer({
 
       onNotify(
         'success',
-        'Offer sent!',
+        'Proposal sent!',
         `Listed "${createdItemName}" and proposed a swap with ${effectiveTarget.ownerName}.`
       );
       onSuccess(tradeRes.trade.id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not send trade proposal.';
+      const msg = err instanceof Error ? err.message : 'Could not send proposal.';
       if (createdItemId) {
         await Promise.all([
           qc.invalidateQueries({ queryKey: ['items'] }),
@@ -470,16 +470,16 @@ export function MakeOfferComposer({
         setOfferSource('existing');
         setSourceTouched(true);
         setProposeMyItemId(createdItemId);
-        const recoveryMsg = `${msg} Your new listing was saved and selected above — fix the issue and resend without duplicating it.`;
+        const recoveryMsg = `${msg} Your new offer was saved and selected above — fix the issue and resend without duplicating it.`;
         setFormError(recoveryMsg);
         onNotify(
           'error',
-          'Listing saved, offer not sent',
-          'Your new listing was saved and selected above — fix the issue and resend without duplicating it.'
+          'Offer saved, proposal not sent',
+          'Your new offer was saved and selected above — fix the issue and resend without duplicating it.'
         );
       } else {
         setFormError(msg);
-        onNotify('error', 'Could not create offer', msg);
+        onNotify('error', 'Could not create proposal', msg);
       }
     } finally {
       setBusy(false);
@@ -489,16 +489,16 @@ export function MakeOfferComposer({
   const headerTitle = isGift
     ? 'Request This Gift'
     : effectiveTarget.listingScope === 'general'
-      ? 'Propose Partial / Sub-Offer'
+      ? 'Send Partial Proposal'
       : effectiveTarget.intent === 'want'
-        ? 'Offer Something They Want'
-        : 'Make an Offer';
+        ? 'Propose for This Want'
+        : 'Make a Proposal';
 
   const headerSubtitle = isGift
     ? 'Send a friendly pickup note to claim this gift.'
     : effectiveTarget.listingScope === 'general'
-      ? 'General listing stays open for other partial offers.'
-      : 'Offer one of your existing listings or create a new listing inline.';
+      ? 'General listing stays open for other partial proposals.'
+      : 'Pick one of your existing offers or create a new offer inline.';
 
   const submitLabel = busy
     ? offerSource === 'new' && !isGift
@@ -507,10 +507,10 @@ export function MakeOfferComposer({
     : isGift
       ? 'Claim Gift'
       : offerSource === 'new'
-        ? 'Create & Send Offer'
+        ? 'Create & Send Proposal'
         : effectiveTarget.listingScope === 'general' && !targetSubListingId
           ? 'Send Partial Proposal'
-          : 'Send Trade Proposal';
+          : 'Send Proposal';
 
   const existingSelectId = `${idPrefix}propose-my-item`;
   const targetSubId = `${idPrefix}propose-target-sub`;
@@ -604,7 +604,7 @@ export function MakeOfferComposer({
         <div className="space-y-3">
           <fieldset className="border-0 p-0 m-0 min-w-0">
             <legend className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-              What are you offering?
+              What are you offering in this proposal?
             </legend>
             <div className="grid grid-cols-2 gap-2">
               <label className="relative cursor-pointer block min-w-0">
@@ -631,7 +631,7 @@ export function MakeOfferComposer({
                 >
                   <Package className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">
-                    Existing listing
+                    Existing offer
                     {!myItemsQuery.isLoading ? ` (${myOfferables.length})` : ''}
                   </span>
                 </span>
@@ -660,7 +660,7 @@ export function MakeOfferComposer({
                   }`}
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">New listing</span>
+                  <span className="truncate">New offer</span>
                 </span>
               </label>
             </div>
@@ -688,7 +688,7 @@ export function MakeOfferComposer({
                   htmlFor={existingSelectId}
                   className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
                 >
-                  Offer one of your available items
+                  Choose one of your available offers
                 </label>
                 <select
                   ref={existingSelectRef}
@@ -750,7 +750,7 @@ export function MakeOfferComposer({
                     className="bv-btn bv-btn-secondary w-full justify-center text-xs"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Create a new offer listing instead</span>
+                    <span>Create a new offer instead</span>
                   </button>
                 </div>
               ) : null}
@@ -954,7 +954,7 @@ export function MakeOfferComposer({
               </div>
 
               <p className="text-[11px] text-[var(--text-muted)] m-0 leading-relaxed">
-                Publishes an available For Trade listing using your saved default location &amp;
+                Publishes an available Offer using your saved default location &amp;
                 delivery preferences and attaches it to this proposal.
               </p>
             </div>

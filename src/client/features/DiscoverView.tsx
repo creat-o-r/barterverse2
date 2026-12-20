@@ -113,7 +113,7 @@ export function intentBadge(intent: ItemIntent) {
     };
   }
   return {
-    label: 'For Trade',
+    label: 'Offer',
     bg: 'var(--brand-soft)',
     fg: 'var(--brand-soft-fg)',
     Icon: Package,
@@ -134,7 +134,7 @@ function traderInitials(name: string): string {
 export function DiscoverView({
   user,
   experimentsMode = false,
-  offerLabelVariant = 'for_trade',
+  offerLabelVariant = 'offer_proposal',
   onChangeOfferLabelVariant,
   selectedTrader = null,
   onSelectTrader,
@@ -397,12 +397,14 @@ export function DiscoverView({
           : 'Newest';
   const activeLabelVariant: OfferLabelExperiment = experimentsMode
     ? offerLabelVariant
-    : 'for_trade';
+    : 'offer_proposal';
   const mobileIntentLabel =
     filters.intent === 'offer_trade'
       ? activeLabelVariant === 'offering_swap'
         ? 'Offering'
-        : 'For Trade'
+        : activeLabelVariant === 'for_trade'
+          ? 'For Trade'
+          : 'Offers'
       : filters.intent === 'offer_gift'
         ? 'Free Gift'
         : filters.intent === 'want'
@@ -986,7 +988,9 @@ export function DiscoverView({
                   intent === 'offer_trade'
                     ? activeLabelVariant === 'offering_swap'
                       ? 'Offering'
-                      : 'For Trade'
+                      : activeLabelVariant === 'for_trade'
+                        ? 'For Trade'
+                        : 'Offers'
                     : intent === 'offer_gift'
                       ? 'Free Gift'
                       : activeLabelVariant === 'offering_swap'
@@ -1816,7 +1820,9 @@ export function DiscoverView({
                   : item.intent === 'offer_gift'
                     ? 'Free Gift'
                     : 'Offering'
-                : badge.label;
+                : activeLabelVariant === 'for_trade' && item.intent === 'offer_trade'
+                  ? 'For Trade'
+                  : badge.label;
             const hideTradeBadge =
               activeLabelVariant === 'minimal' &&
               !isMyListings &&
@@ -1828,7 +1834,9 @@ export function DiscoverView({
                   ? item.intent === 'want'
                     ? 'I Have This'
                     : 'Propose Swap'
-                  : 'Make Offer';
+                  : activeLabelVariant === 'for_trade'
+                    ? 'Make Offer'
+                    : 'Make Proposal';
             const cardAccentClass = experimentsMode
               ? item.intent === 'want'
                 ? 'border-dashed border-[var(--accent-indigo)]/60'

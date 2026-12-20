@@ -103,7 +103,7 @@ export function OpenCollabModal({
   onClose,
   user,
   experimentsMode = false,
-  offerLabelVariant = 'for_trade',
+  offerLabelVariant = 'offer_proposal',
   onChangeOfferLabelVariant,
   qaMode,
   onToggleQaMode,
@@ -1821,8 +1821,8 @@ export function OpenCollabModal({
                 </div>
                 <div
                   role="group"
-                  aria-label="Card badge and offer button variant"
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                  aria-label="Card badge and proposal button variant"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2"
                 >
                   {OFFER_LABEL_EXPERIMENTS.map((opt) => {
                     const active = offerLabelVariant === opt.id;
