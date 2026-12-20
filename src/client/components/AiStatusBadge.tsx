@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowUpRight,
   Brain,
   CheckCircle2,
   Loader2,
@@ -16,6 +17,7 @@ import {
   formatDurationMs,
   formatPlatformProviderName,
   useAiActivity,
+  type AiActivityKind,
 } from '../lib/ai-activity';
 import { testByoConnection } from '../lib/byo-ai/runtime';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
@@ -28,6 +30,21 @@ export interface AiStatusBadgeProps {
   hideWhenIdleOnMobile?: boolean;
   onRefreshHealth: () => void;
   onOpenConnectAi: () => void;
+  onOpenActivityTarget?: (kind: AiActivityKind) => void;
+}
+
+function getActivityActionLabel(kind: AiActivityKind): string | null {
+  switch (kind) {
+    case 'quick_list':
+      return 'Open Quick-List';
+    case 'deep_rerank':
+    case 'explain':
+      return 'Open Matches';
+    case 'negotiate':
+      return 'Open Trades';
+    default:
+      return null;
+  }
 }
 
 type BadgeTone = 'working' | 'error' | 'byo' | 'platform' | 'offline';
@@ -95,6 +112,7 @@ export function AiStatusBadge({
   hideWhenIdleOnMobile = false,
   onRefreshHealth,
   onOpenConnectAi,
+  onOpenActivityTarget,
 }: AiStatusBadgeProps) {
   const popoverId = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -180,6 +198,11 @@ export function AiStatusBadge({
   function handleOpenConfigure() {
     closePopover();
     onOpenConnectAi();
+  }
+
+  function handleOpenActivity(kind: AiActivityKind) {
+    closePopover();
+    onOpenActivityTarget?.(kind);
   }
 
   async function handleTestByo() {
@@ -439,35 +462,51 @@ export function AiStatusBadge({
               </div>
               <progress aria-label="AI task in progress" className="bv-ai-progress" />
               <ul className="space-y-1.5">
-                {activity.active.map((ev) => (
-                  <li
-                    key={ev.id}
-                    className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs flex items-start justify-between gap-2"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="font-semibold text-[var(--text-primary)] truncate">
-                        {ev.label}
-                      </div>
-                      {ev.detail ? (
-                        <div className="text-[11px] text-[var(--text-muted)] truncate">
-                          {ev.detail}
+                {activity.active.map((ev) => {
+                  const actionLabel = onOpenActivityTarget
+                    ? getActivityActionLabel(ev.kind)
+                    : null;
+                  return (
+                    <li
+                      key={ev.id}
+                      className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-semibold text-[var(--text-primary)] truncate">
+                          {ev.label}
                         </div>
-                      ) : null}
-                      <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
-                        <span className="rounded px-1.5 py-0.5 bg-[var(--bg-subtle)] font-semibold uppercase">
-                          {ev.source === 'byo' ? 'BYO' : 'Server'}
-                        </span>
-                        <span className="truncate">
-                          {ev.provider}
-                          {ev.model ? ` · ${ev.model}` : ''}
-                        </span>
+                        {ev.detail ? (
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {ev.detail}
+                          </div>
+                        ) : null}
+                        <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                          <span className="rounded px-1.5 py-0.5 bg-[var(--bg-subtle)] font-semibold uppercase">
+                            {ev.source === 'byo' ? 'BYO' : 'Server'}
+                          </span>
+                          <span className="truncate">
+                            {ev.provider}
+                            {ev.model ? ` · ${ev.model}` : ''}
+                          </span>
+                        </div>
+                        {actionLabel ? (
+                          <button
+                            type="button"
+                            data-testid={`ai-activity-open-${ev.kind}`}
+                            onClick={() => handleOpenActivity(ev.kind)}
+                            className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer bg-transparent border-0 p-0 mt-1"
+                          >
+                            <span>{actionLabel}</span>
+                            <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        ) : null}
                       </div>
-                    </div>
-                    <span className="font-mono text-[11px] tabular-nums font-semibold text-[var(--brand-primary)] shrink-0">
-                      {formatDurationMs(now - ev.startedAt)}
-                    </span>
-                  </li>
-                ))}
+                      <span className="font-mono text-[11px] tabular-nums font-semibold text-[var(--brand-primary)] shrink-0">
+                        {formatDurationMs(now - ev.startedAt)}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ) : null}
@@ -497,66 +536,82 @@ export function AiStatusBadge({
               </p>
             ) : (
               <ul className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                {recentItems.map((ev) => (
-                  <li
-                    key={ev.id}
-                    className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs flex items-start justify-between gap-2"
-                  >
-                    <div className="flex items-start gap-2 min-w-0">
-                      {ev.status === 'success' ? (
-                        <CheckCircle2
-                          className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                          style={{ color: 'var(--accent-emerald)' }}
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <AlertCircle
-                          className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                          style={{ color: 'var(--accent-rose)' }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="font-semibold text-[var(--text-primary)] truncate">
-                          {ev.label}
-                        </div>
-                        {ev.error ? (
-                          <div
-                            className="text-[11px] line-clamp-2"
+                {recentItems.map((ev) => {
+                  const actionLabel = onOpenActivityTarget
+                    ? getActivityActionLabel(ev.kind)
+                    : null;
+                  return (
+                    <li
+                      key={ev.id}
+                      className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs flex items-start justify-between gap-2"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        {ev.status === 'success' ? (
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                            style={{ color: 'var(--accent-emerald)' }}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <AlertCircle
+                            className="w-3.5 h-3.5 shrink-0 mt-0.5"
                             style={{ color: 'var(--accent-rose)' }}
-                          >
-                            {ev.error}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold text-[var(--text-primary)] truncate">
+                            {ev.label}
                           </div>
-                        ) : ev.detail ? (
-                          <div className="text-[11px] text-[var(--text-muted)] truncate">
-                            {ev.detail}
+                          {ev.error ? (
+                            <div
+                              className="text-[11px] line-clamp-2"
+                              style={{ color: 'var(--accent-rose)' }}
+                            >
+                              {ev.error}
+                            </div>
+                          ) : ev.detail ? (
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              {ev.detail}
+                            </div>
+                          ) : null}
+                          <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                            <span className="rounded px-1.5 py-0.5 bg-[var(--bg-subtle)] font-semibold uppercase">
+                              {ev.source === 'byo' ? 'BYO' : 'Server'}
+                            </span>
+                            <span className="truncate">
+                              {ev.provider}
+                              {ev.model ? ` · ${ev.model}` : ''}
+                            </span>
                           </div>
-                        ) : null}
-                        <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
-                          <span className="rounded px-1.5 py-0.5 bg-[var(--bg-subtle)] font-semibold uppercase">
-                            {ev.source === 'byo' ? 'BYO' : 'Server'}
-                          </span>
-                          <span className="truncate">
-                            {ev.provider}
-                            {ev.model ? ` · ${ev.model}` : ''}
-                          </span>
+                          {actionLabel ? (
+                            <button
+                              type="button"
+                              data-testid={`ai-activity-open-${ev.kind}`}
+                              onClick={() => handleOpenActivity(ev.kind)}
+                              className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer bg-transparent border-0 p-0 mt-1"
+                            >
+                              <span>{actionLabel}</span>
+                              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          ) : null}
                         </div>
                       </div>
-                    </div>
-                    <div className="text-right shrink-0 space-y-0.5">
-                      {typeof ev.durationMs === 'number' ? (
-                        <div className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                          {formatDurationMs(ev.durationMs)}
-                        </div>
-                      ) : null}
-                      {ev.finishedAt ? (
-                        <div className="text-[10px] text-[var(--text-muted)]">
-                          {formatRelativeAge(ev.finishedAt, now)}
-                        </div>
-                      ) : null}
-                    </div>
-                  </li>
-                ))}
+                      <div className="text-right shrink-0 space-y-0.5">
+                        {typeof ev.durationMs === 'number' ? (
+                          <div className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                            {formatDurationMs(ev.durationMs)}
+                          </div>
+                        ) : null}
+                        {ev.finishedAt ? (
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            {formatRelativeAge(ev.finishedAt, now)}
+                          </div>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

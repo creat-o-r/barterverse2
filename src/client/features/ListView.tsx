@@ -14,7 +14,13 @@ import {
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import { CreateItemForm } from './CreateItemModal';
-import { QuickListView, type QuickListInitialImages } from './QuickListView';
+import {
+  QuickListView,
+  type QuickListInitialImages,
+  type QuickListSessionState,
+} from './QuickListView';
+
+export type { QuickListSessionState };
 
 export type ListMode = 'quick' | 'single';
 
@@ -31,6 +37,9 @@ interface ListViewProps {
   user: UserProfileDTO | null;
   byoConnection: ByoAiConnection | null;
   experimentsMode?: boolean;
+  isQuickListActive?: boolean;
+  keepQuickListMounted?: boolean;
+  onQuickListSessionChange?: (state: QuickListSessionState) => void;
   initialQuickPrompt?: QuickListPromptRequest | null;
   onConsumeInitialQuickPrompt?: () => void;
   initialQuickImages?: QuickListImagesRequest | null;
@@ -57,6 +66,9 @@ export function ListView({
   user,
   byoConnection,
   experimentsMode = false,
+  isQuickListActive,
+  keepQuickListMounted = false,
+  onQuickListSessionChange,
   initialQuickPrompt,
   onConsumeInitialQuickPrompt,
   initialQuickImages,
@@ -336,51 +348,60 @@ export function ListView({
             Sign In
           </button>
         </div>
-      ) : mode === 'quick' ? (
-        <QuickListView
-          user={user}
-          byoConnection={byoConnection}
-          experimentsMode={experimentsMode}
-          initialPrompt={initialQuickPrompt}
-          onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
-          initialImages={initialQuickImages}
-          onConsumeInitialImages={onConsumeInitialQuickImages}
-          initialRefineItem={effectiveRefineItem}
-          onConsumeInitialRefineItem={() => {
-            if (queuedQuickDraft) {
-              setQueuedQuickDraft(null);
-            } else {
-              onConsumeInitialRefineItem?.();
-            }
-          }}
-          onRequireAuth={onRequireAuth}
-          onUserUpdated={onUserUpdated}
-          onSavedDraft={() => {
-            invalidateDraftQueries();
-            onSavedDraft?.();
-          }}
-          onCommitted={onDone}
-          onNotify={onNotify}
-        />
       ) : (
-        <div className="bv-card p-5 sm:p-6 max-w-3xl mx-auto">
-          <CreateItemForm
-            user={user}
-            experimentsMode={experimentsMode}
-            byoConnection={byoConnection}
-            initialDraftItem={editingSingleDraft}
-            onConsumeInitialDraftItem={() => setEditingSingleDraft(null)}
-            onUserUpdated={onUserUpdated}
-            onOpenLocations={onOpenLocations}
-            onSavedDraft={() => {
-              invalidateDraftQueries();
-              onSavedDraft?.();
-            }}
-            onCreated={onDone}
-            onCancel={onDone}
-            onNotify={onNotify}
-          />
-        </div>
+        <>
+          {mode === 'quick' || keepQuickListMounted ? (
+            <div hidden={mode !== 'quick'}>
+              <QuickListView
+                user={user}
+                byoConnection={byoConnection}
+                experimentsMode={experimentsMode}
+                isActive={isQuickListActive ?? mode === 'quick'}
+                onSessionChange={onQuickListSessionChange}
+                initialPrompt={initialQuickPrompt}
+                onConsumeInitialPrompt={onConsumeInitialQuickPrompt}
+                initialImages={initialQuickImages}
+                onConsumeInitialImages={onConsumeInitialQuickImages}
+                initialRefineItem={effectiveRefineItem}
+                onConsumeInitialRefineItem={() => {
+                  if (queuedQuickDraft) {
+                    setQueuedQuickDraft(null);
+                  } else {
+                    onConsumeInitialRefineItem?.();
+                  }
+                }}
+                onRequireAuth={onRequireAuth}
+                onUserUpdated={onUserUpdated}
+                onSavedDraft={() => {
+                  invalidateDraftQueries();
+                  onSavedDraft?.();
+                }}
+                onCommitted={onDone}
+                onNotify={onNotify}
+              />
+            </div>
+          ) : null}
+          {mode === 'single' ? (
+            <div className="bv-card p-5 sm:p-6 max-w-3xl mx-auto">
+              <CreateItemForm
+                user={user}
+                experimentsMode={experimentsMode}
+                byoConnection={byoConnection}
+                initialDraftItem={editingSingleDraft}
+                onConsumeInitialDraftItem={() => setEditingSingleDraft(null)}
+                onUserUpdated={onUserUpdated}
+                onOpenLocations={onOpenLocations}
+                onSavedDraft={() => {
+                  invalidateDraftQueries();
+                  onSavedDraft?.();
+                }}
+                onCreated={onDone}
+                onCancel={onDone}
+                onNotify={onNotify}
+              />
+            </div>
+          ) : null}
+        </>
       )}
     </section>
   );
