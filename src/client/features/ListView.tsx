@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
+import type { ItemIntent } from '../../core/domain/types';
 import type { ByoAiConnection } from '../lib/byo-ai/types';
 import { CreateItemForm } from './CreateItemModal';
 import { QuickListView, type QuickListInitialImages } from './QuickListView';
@@ -37,11 +38,13 @@ interface ListViewProps {
   onConsumeInitialQuickImages?: () => void;
   initialRefineItem?: ItemDTO | null;
   onConsumeInitialRefineItem?: () => void;
+  initialSingleIntent?: { id: number; intent: ItemIntent } | null;
+  onConsumeInitialSingleIntent?: () => void;
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
   onOpenLocations?: () => void;
   onSavedDraft?: () => void;
-  onDone: () => void;
+  onDone: (publishedItems?: ItemDTO[]) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -63,6 +66,8 @@ export function ListView({
   onConsumeInitialQuickImages,
   initialRefineItem,
   onConsumeInitialRefineItem,
+  initialSingleIntent,
+  onConsumeInitialSingleIntent,
   onRequireAuth,
   onUserUpdated,
   onOpenLocations,
@@ -359,7 +364,7 @@ export function ListView({
             invalidateDraftQueries();
             onSavedDraft?.();
           }}
-          onCommitted={onDone}
+          onCommitted={(committedItems) => onDone(committedItems)}
           onNotify={onNotify}
         />
       ) : (
@@ -370,14 +375,16 @@ export function ListView({
             byoConnection={byoConnection}
             initialDraftItem={editingSingleDraft}
             onConsumeInitialDraftItem={() => setEditingSingleDraft(null)}
+            initialIntentRequest={initialSingleIntent}
+            onConsumeInitialIntentRequest={onConsumeInitialSingleIntent}
             onUserUpdated={onUserUpdated}
             onOpenLocations={onOpenLocations}
             onSavedDraft={() => {
               invalidateDraftQueries();
               onSavedDraft?.();
             }}
-            onCreated={onDone}
-            onCancel={onDone}
+            onCreated={(createdItem) => onDone(createdItem ? [createdItem] : undefined)}
+            onCancel={() => onDone()}
             onNotify={onNotify}
           />
         </div>

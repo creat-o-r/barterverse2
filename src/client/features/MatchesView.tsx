@@ -50,6 +50,7 @@ interface MatchesViewProps {
   onRequireAuth: () => void;
   onUserUpdated?: () => Promise<void> | void;
   onOpenCreateItem?: () => void;
+  onOpenAddWant?: () => void;
   onOpenQuickList?: () => void;
   onTradeCreated: () => void;
   onMessageTrader?: (targetUserId: string, contextItemId?: string) => void;
@@ -154,6 +155,7 @@ export function MatchesView({
   onRequireAuth,
   onUserUpdated,
   onOpenCreateItem,
+  onOpenAddWant,
   onOpenQuickList,
   onTradeCreated,
   onMessageTrader,
@@ -290,6 +292,8 @@ export function MatchesView({
   }
 
   const myItems: ItemDTO[] = myItemsQuery.data?.items ?? [];
+  const myOfferCount = myItems.filter((i) => i.intent === 'offer_trade').length;
+  const myWantCount = myItems.filter((i) => i.intent === 'want').length;
   const strategies =
     strategiesQuery.data?.strategies.length
       ? [{ id: 'auto', label: 'Auto (Thompson Sampling)' }, ...strategiesQuery.data.strategies]
@@ -792,6 +796,57 @@ export function MatchesView({
           </div>
         ) : null}
       </div>
+
+      {/* Contextual Prompt: add standalone Want listings to create matches */}
+      {(myOfferCount > 0 && myWantCount === 0) ||
+      (!matchesQuery.isLoading &&
+        queryItem?.intent === 'offer_trade' &&
+        visibleMatches.length === 0 &&
+        cycles.length === 0) ? (
+        <div
+          data-testid="matches-add-want-prompt"
+          className="bv-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--accent-indigo-soft) 40%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-indigo) 30%, var(--border-default))',
+          }}
+        >
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-sm font-extrabold text-[var(--text-primary)] inline-flex items-center gap-1.5 m-0">
+              <ArrowLeftRight className="w-4 h-4 text-[var(--accent-indigo)] shrink-0" aria-hidden="true" />
+              <span>What would you take in return?</span>
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] m-0">
+              {myWantCount === 0
+                ? 'You have active offers, but no Want listings yet. Adding standalone Want listings helps BarterVerse find direct swaps and 3-way trade loops.'
+                : "Add another Want listing for what you'd take in return to unlock more direct swaps and 3-way trade loops."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenAddWant ? (
+              <button
+                type="button"
+                data-testid="matches-add-want-btn"
+                onClick={onOpenAddWant}
+                className="bv-btn bv-btn-primary text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Want Listing</span>
+              </button>
+            ) : null}
+            {onOpenQuickList ? (
+              <button
+                type="button"
+                onClick={onOpenQuickList}
+                className="bv-btn bv-btn-secondary text-xs"
+              >
+                <Zap className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                <span>Add Wants with AI</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* Results */}
       {!effectiveItemId ? (

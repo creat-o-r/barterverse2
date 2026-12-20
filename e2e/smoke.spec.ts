@@ -591,12 +591,16 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await page.getByRole('button', { name: /Fill Example/i }).click();
     await page.getByRole('button', { name: /Extract Cards/i }).click();
 
-    await expect(page.getByText(/Extracted Listing Cards \(2\)/i)).toBeVisible();
+    await expect(page.getByText(/Extracted Listing Cards \(4\)/i)).toBeVisible();
     await expect(page.getByTestId('quick-list-project-toggle')).not.toBeChecked();
 
     const chatInput = page.locator('#quick-list-chat-input');
-    await chatInput.fill('Rename card #1 to Keychron Q1 Pro, add shipping, and remove card #2');
+    await chatInput.fill('Rename card #1 to Keychron Q1 Pro, add shipping, and remove card #4');
     await chatInput.press('Enter');
+
+    await expect(page.getByText(/Extracted Listing Cards \(3\)/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Remove Card #3' }).click();
+    await page.getByRole('button', { name: 'Remove Card #2' }).click();
 
     await expect(page.getByText(/Extracted Listing Cards \(1\)/i)).toBeVisible();
     await expect(page.getByLabel('Card #1 item')).toHaveValue('Keychron Q1 Pro');
@@ -1650,6 +1654,76 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     const bodyText = await detailDialog.innerText();
     expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('decouples return-wants from offer listings into standalone Want prompts and cards', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    await signInAsDemo(page, 'Alice');
+    await openSingleItemForm(page);
+
+    // 1. Embedded "What would you take in return?" section is NOT inside the Single Item form
+    await expect(page.getByText(/What would you take in return\?/i)).toHaveCount(0);
+    await expect(page.locator('#desired-summary')).toHaveCount(0);
+    await expect(page.getByText(/Linked Return-Want Cards/i)).toHaveCount(0);
+
+    // 2. Publish an offer_trade listing -> post-publish Want prompt appears on Discover
+    const offerTitle = `Standalone Offer Synth ${Date.now()}`;
+    await page.locator('#item-name').fill(offerTitle);
+    await page.locator('#item-desc').fill('Compact analog synthesizer in great working order.');
+    await page.getByRole('button', { name: 'Publish Listing' }).click();
+
+    await expect(page.getByText(offerTitle).first()).toBeVisible();
+    const promptBanner = page.getByTestId('post-publish-want-prompt');
+    await expect(promptBanner).toBeVisible();
+    await expect(promptBanner.getByText(/What would you take in return\?/i)).toBeVisible();
+
+    const bannerText = await promptBanner.innerText();
+    expect(bannerText).not.toMatch(/\$\d+|\${2,}/);
+
+    // 3. Quick-add a standalone Want listing directly from the prompt
+    const wantTitle = `Studio Monitors ${Date.now()}`;
+    await promptBanner.getByTestId('want-prompt-quick-input').fill(wantTitle);
+    await promptBanner.getByTestId('want-prompt-quick-submit').click();
+    await expect(promptBanner.getByTestId('want-prompt-added-list')).toContainText(wantTitle);
+
+    // 4. Offer Detail has no embedded return preference summary input and offers Add Want Listing
+    const offerCard = page
+      .locator('article', {
+        has: page.getByRole('heading', { name: offerTitle, exact: true }),
+      })
+      .first();
+    await expect(offerCard).toBeVisible();
+    await offerCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('item-detail-want-prompt')).toBeVisible();
+
+    await detailDialog.getByRole('button', { name: 'Edit' }).first().click();
+    await expect(detailDialog.locator('#detail-edit-desired')).toHaveCount(0);
+    await detailDialog.getByRole('button', { name: 'Cancel' }).click();
+
+    await detailDialog.getByTestId('item-detail-add-want-btn').click();
+    await expect(page.getByRole('heading', { name: 'List Something' })).toBeVisible();
+    await expect(page.getByTestId('intent-want')).toHaveAttribute('aria-pressed', 'true');
+
+    // 5. Quick-List extracts wants as standalone Want cards with no embedded Linked Return-Wants
+    await page.getByRole('tab', { name: /Quick-List \(AI\)/i }).click();
+    await page
+      .locator('#quick-list-chat-input')
+      .fill('Offering a Keychron Q1 mechanical keyboard and looking for studio monitors');
+    await page.getByRole('button', { name: /Extract Cards/i }).click();
+
+    await expect(page.getByText(/Extracted Listing Cards \(2\)/i)).toBeVisible();
+    await expect(page.getByText('Linked Return-Wants')).toHaveCount(0);
+    await expect(page.getByLabel('Card #2 item')).toHaveValue(/studio monitors/i);
+    await expect(page.getByLabel('Card #2 intent')).toHaveValue('want');
+
     expect(pageErrors).toEqual([]);
   });
 });

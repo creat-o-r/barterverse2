@@ -1909,21 +1909,6 @@ export function DiscoverView({
                       {item.description}
                     </p>
 
-                    {item.desiredSummary ? (
-                      <p
-                        className={`text-[11px] rounded-lg px-2.5 py-1.5 line-clamp-1 ${
-                          experimentsMode
-                            ? 'bg-[var(--brand-soft)]/55 text-[var(--brand-soft-fg)] border border-[var(--brand-primary)]/20'
-                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        <strong className={experimentsMode ? '' : 'text-[var(--text-primary)]'}>
-                          {experimentsMode ? 'In return →' : 'Takes in return:'}
-                        </strong>{' '}
-                        {item.desiredSummary}
-                      </p>
-                    ) : null}
-
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
                       {item.itemKind === 'digital' ? (
                         <span className="inline-flex items-center gap-1 text-[var(--brand-primary)] font-medium">

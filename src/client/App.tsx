@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseRoomKey, type CommsRoomScope } from '../core/comms/types';
-import type { RealtimeEvent } from '../core/domain/types';
+import type { ItemIntent, RealtimeEvent } from '../core/domain/types';
+import { AddWantPromptBanner } from './components/AddWantPromptBanner';
 import { CommsDrawer, type ActiveCommsRoom } from './components/CommsDrawer';
 import { NavShell, type AppTab } from './components/NavShell';
 import { CollabFooter } from './components/CollabFooter';
@@ -58,6 +59,14 @@ export function App() {
   const [quickPromptReq, setQuickPromptReq] = useState<QuickListPromptRequest | null>(null);
   const quickImagesSeqRef = useRef(0);
   const [quickImagesReq, setQuickImagesReq] = useState<QuickListImagesRequest | null>(null);
+  const singleIntentSeqRef = useRef(0);
+  const [singleIntentReq, setSingleIntentReq] = useState<{ id: number; intent: ItemIntent } | null>(
+    null
+  );
+  const [postPublishWantPrompt, setPostPublishWantPrompt] = useState<{
+    offerNames: string[];
+    offerId?: string;
+  } | null>(null);
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme());
   const [byoConnection, setByoConnection] = useState<ByoAiConnection | null>(() =>
     getStoredByoConnection()
@@ -563,6 +572,18 @@ export function App() {
     setActiveTab('list');
   }
 
+  function openSingleListWithIntent(intent: ItemIntent) {
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    singleIntentSeqRef.current += 1;
+    setSingleIntentReq({ id: singleIntentSeqRef.current, intent });
+    setPostPublishWantPrompt(null);
+    setListMode('single');
+    setActiveTab('list');
+  }
+
   function openQuickListWithImages(files: File[], initialText?: string) {
     if (!user) {
       setAuthOpen(true);
@@ -646,7 +667,32 @@ export function App() {
 
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 pb-24 sm:pb-6 focus:outline-none">
         {activeTab === 'discover' ? (
-          <DiscoverView
+          <>
+            {user && postPublishWantPrompt ? (
+              <AddWantPromptBanner
+                user={user}
+                offerNames={postPublishWantPrompt.offerNames}
+                offerId={postPublishWantPrompt.offerId}
+                onWantCreated={() => {
+                  void qc.invalidateQueries({ queryKey: ['items'] });
+                  void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
+                  void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
+                }}
+                onOpenWantForm={() => openSingleListWithIntent('want')}
+                onOpenQuickListWants={(prefill) => {
+                  setPostPublishWantPrompt(null);
+                  openList('quick', prefill);
+                }}
+                onViewMatches={(itemId) => {
+                  setPostPublishWantPrompt(null);
+                  if (itemId) setMatchesItemId(itemId);
+                  setActiveTab('matches');
+                }}
+                onDismiss={() => setPostPublishWantPrompt(null)}
+                onNotify={notify}
+              />
+            ) : null}
+            <DiscoverView
             user={user}
             experimentsMode={experimentsMode}
             selectedTrader={selectedTrader}
@@ -671,6 +717,7 @@ export function App() {
             onUserUpdated={refreshUserAndData}
             onNotify={notify}
           />
+          </>
         ) : null}
 
         {activeTab === 'list' ? (
@@ -686,6 +733,8 @@ export function App() {
             onConsumeInitialQuickImages={() => setQuickImagesReq(null)}
             initialRefineItem={quickListRefineItem}
             onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
+            initialSingleIntent={singleIntentReq}
+            onConsumeInitialSingleIntent={() => setSingleIntentReq(null)}
             onRequireAuth={() => setAuthOpen(true)}
             onUserUpdated={refreshUserAndData}
             onOpenLocations={() => openProfile('locations')}
@@ -694,11 +743,23 @@ export function App() {
               void qc.invalidateQueries({ queryKey: ['items'] });
               void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
             }}
-            onDone={() => {
+            onDone={(publishedItems) => {
               void qc.invalidateQueries({ queryKey: ['items'] });
               void qc.invalidateQueries({ queryKey: ['my-drafts'] });
               void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
               void qc.invalidateQueries({ queryKey: ['projects'] });
+              const publishedOffers = (publishedItems ?? []).filter(
+                (it) => it.intent === 'offer_trade' && it.status === 'available'
+              );
+              const publishedWants = (publishedItems ?? []).filter((it) => it.intent === 'want');
+              if (publishedOffers.length > 0 && publishedWants.length === 0) {
+                setPostPublishWantPrompt({
+                  offerNames: publishedOffers.map((o) => o.name),
+                  offerId: publishedOffers[0]?.id,
+                });
+              } else {
+                setPostPublishWantPrompt(null);
+              }
               setActiveTab('discover');
             }}
             onNotify={notify}
@@ -724,6 +785,7 @@ export function App() {
             onRequireAuth={() => setAuthOpen(true)}
             onUserUpdated={refreshUserAndData}
             onOpenCreateItem={() => openList('single')}
+            onOpenAddWant={() => openSingleListWithIntent('want')}
             onOpenQuickList={() => openList('quick')}
             onTradeCreated={() => {
               void qc.invalidateQueries({ queryKey: ['trades'] });
@@ -863,6 +925,10 @@ export function App() {
         onOpenCreateItem={() => {
           closeItemDetail();
           openList('single');
+        }}
+        onAddWantListing={() => {
+          closeItemDetail();
+          openSingleListWithIntent('want');
         }}
         onMessageTrader={(targetUserId, contextItemId) => {
           closeItemDetail();

@@ -118,6 +118,7 @@ interface ItemDetailModalProps {
   onItemDeleted: () => void;
   onRequireAuth?: () => void;
   onOpenCreateItem?: () => void;
+  onAddWantListing?: (offerName?: string) => void;
   onMessageTrader?: (targetUserId: string, contextItemId?: string) => void;
   onOpenTrade?: (tradeOfferId: string) => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -236,6 +237,7 @@ export function ItemDetailModal({
   onItemDeleted,
   onRequireAuth,
   onOpenCreateItem,
+  onAddWantListing,
   onMessageTrader,
   onOpenTrade,
   onNotify,
@@ -276,7 +278,6 @@ export function ItemDetailModal({
   const [editAvailableFrom, setEditAvailableFrom] = useState('');
   const [editAvailableUntil, setEditAvailableUntil] = useState('');
   const [editLogisticsNotes, setEditLogisticsNotes] = useState('');
-  const [editDesiredSummary, setEditDesiredSummary] = useState('');
   const [editSpecs, setEditSpecs] = useState<Array<{ key: string; val: string }>>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [autoFilling, setAutoFilling] = useState(false);
@@ -308,7 +309,6 @@ export function ItemDetailModal({
     setEditAvailableFrom(toDateInputValue(it.availableFrom));
     setEditAvailableUntil(toDateInputValue(it.availableUntil));
     setEditLogisticsNotes(it.logisticsNotes ?? '');
-    setEditDesiredSummary(it.desiredSummary ?? '');
     setEditSpecs(
       Object.entries(it.specifications ?? {}).map(([key, val]) => ({ key, val }))
     );
@@ -689,8 +689,9 @@ export function ItemDetailModal({
         availableFrom: editAvailableFrom ? new Date(editAvailableFrom).toISOString() : null,
         availableUntil: editAvailableUntil ? new Date(editAvailableUntil).toISOString() : null,
         logisticsNotes: editLogisticsNotes.trim() || null,
-        desiredSummary: editIntent === 'offer_trade' ? editDesiredSummary.trim() || null : null,
-        ...(editIntent === 'offer_gift' ? { desiredCategories: [] } : {}),
+        ...(editIntent === 'offer_gift'
+          ? { desiredSummary: null, desiredCategories: [] }
+          : {}),
       });
       onItemUpdated?.(res.item);
       await qc.invalidateQueries({ queryKey: ['item-detail', currentItem.id] });
@@ -752,11 +753,6 @@ export function ItemDetailModal({
   const listedDateLabel = formatShortDate(currentItem.createdAt);
   const availableFromLabel = formatShortDate(currentItem.availableFrom);
   const availableUntilLabel = formatShortDate(currentItem.availableUntil);
-  const hasReturnWantsSection = Boolean(
-    currentItem.desiredSummary ||
-      (currentItem.desiredCategories && currentItem.desiredCategories.length > 0) ||
-      (currentItem.linkedReturnWants && currentItem.linkedReturnWants.length > 0)
-  );
 
   return (
     <ModalDialog
@@ -1174,7 +1170,6 @@ export function ItemDetailModal({
                           setEditIntent(next);
                           if (next === 'offer_gift') {
                             setEditFlexibility('any');
-                            setEditDesiredSummary('');
                           }
                         }}
                         className="bv-select text-xs"
@@ -1422,24 +1417,6 @@ export function ItemDetailModal({
                         className="bv-input text-xs"
                       />
                     </div>
-                    {editIntent === 'offer_trade' ? (
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="detail-edit-desired"
-                          className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
-                        >
-                          Return Preference Summary
-                        </label>
-                        <input
-                          id="detail-edit-desired"
-                          type="text"
-                          value={editDesiredSummary}
-                          onChange={(e) => setEditDesiredSummary(e.target.value)}
-                          placeholder="e.g. Gravel bike or studio monitors"
-                          className="bv-input text-xs"
-                        />
-                      </div>
-                    ) : null}
                     <div className="sm:col-span-2 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
@@ -1638,55 +1615,37 @@ export function ItemDetailModal({
                 </section>
               ) : null}
 
-              {/* Wanted in Return */}
-              {hasReturnWantsSection ? (
+              {/* Owner Prompt: Add standalone Want listings to unlock matches */}
+              {isOwn &&
+              currentItem.intent === 'offer_trade' &&
+              currentItem.status === 'available' &&
+              onAddWantListing ? (
                 <section
-                  className="rounded-2xl border p-5 space-y-3"
+                  data-testid="item-detail-want-prompt"
+                  className="rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--brand-soft) 38%, var(--bg-surface))',
-                    borderColor: 'color-mix(in srgb, var(--brand-primary) 28%, var(--border-default))',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-indigo-soft) 40%, var(--bg-surface))',
+                    borderColor: 'color-mix(in srgb, var(--accent-indigo) 30%, var(--border-default))',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--brand-soft-fg)] inline-flex items-center gap-1.5 m-0">
+                  <div className="space-y-1">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--accent-indigo)] inline-flex items-center gap-1.5 m-0">
                       <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Wanted in Return</span>
+                      <span>What would you take in return?</span>
                     </h2>
-                  </div>
-                  {currentItem.desiredSummary ? (
-                    <p className="text-sm font-medium text-[var(--text-primary)] m-0">
-                      {currentItem.desiredSummary}
+                    <p className="text-xs text-[var(--text-secondary)] m-0">
+                      Add standalone Want listings to create direct swaps and 3-way trade matches for this offer.
                     </p>
-                  ) : null}
-                  {currentItem.desiredCategories && currentItem.desiredCategories.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentItem.desiredCategories.map((cat) => (
-                        <span
-                          key={cat}
-                          className="rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]"
-                        >
-                          {cat}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {currentItem.linkedReturnWants && currentItem.linkedReturnWants.length > 0 ? (
-                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 m-0 p-0 list-none">
-                      {currentItem.linkedReturnWants.map((w) => (
-                        <li
-                          key={w.id}
-                          className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex items-center justify-between gap-2"
-                        >
-                          <span className="font-bold text-[var(--text-primary)] truncate">
-                            {w.name}
-                          </span>
-                          <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                            {w.category}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="item-detail-add-want-btn"
+                    onClick={() => onAddWantListing(currentItem.name)}
+                    className="bv-btn bv-btn-primary text-xs shrink-0 self-start sm:self-center"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add Want Listing</span>
+                  </button>
                 </section>
               ) : null}
 

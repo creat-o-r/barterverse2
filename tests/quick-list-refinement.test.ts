@@ -28,19 +28,25 @@ async function signInAndGetCookie(
 
 describe('Conversational Quick-List Refinement (Core + API)', () => {
   describe('Heuristic multi-turn refiner', () => {
-    it('refines condition, delivery methods, rename, return-wants, gift invariant, removals, additive items, and project settings', () => {
+    it('refines condition, delivery methods, rename, standalone wants, gift invariant, removals, additive items, and project settings', () => {
       const initial = parseOrRefineQuickListHeuristic(
         'Offering a Keychron Q1 mechanical keyboard (like new) and looking for an ergonomic mouse. Also gifting an old desk lamp.'
       );
-      expect(initial.extractedItems).toHaveLength(2);
-      expect(initial.changes).toHaveLength(2);
+      expect(initial.extractedItems).toHaveLength(3);
+      expect(initial.extractedItems.map((i) => i.intent)).toEqual([
+        'offer_trade',
+        'want',
+        'offer_gift',
+      ]);
+      expect(initial.extractedItems[0].returnWants).toEqual([]);
+      expect(initial.changes).toHaveLength(3);
 
-      // Compound refinement on card #1 + remove card #2
+      // Compound refinement on card #1 + remove card #3 (the gift)
       const turn2 = parseOrRefineQuickListHeuristic(
-        'Set condition to brand new, add shipping, and remove card #2',
+        'Set condition to brand new, add shipping, and remove card #3',
         initial.extractedItems
       );
-      expect(turn2.extractedItems).toHaveLength(1);
+      expect(turn2.extractedItems).toHaveLength(2);
       expect(turn2.extractedItems[0].clientId).toBe(initial.extractedItems[0].clientId);
       expect(turn2.extractedItems[0].condition).toBe('new');
       expect(turn2.extractedItems[0].deliveryMethods).toContain('ship');
@@ -48,14 +54,17 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
       expect(turn2.changes?.some((c) => c.kind === 'removed')).toBe(true);
       expect(turn2.assistantReply).not.toMatch(/\$|\btier\s*[1-5]\b/i);
 
-      // Rename + add return-want + project settings
+      // Rename + add standalone want card + project settings
       const turn3 = parseOrRefineQuickListHeuristic(
         'Rename card #1 to Keychron Q1 Pro; add return want Studio headphones; rename project to Desk Gear Swap; make project shared',
         turn2.extractedItems
       );
       expect(turn3.extractedItems[0].name).toBe('Keychron Q1 Pro');
+      expect(turn3.extractedItems[0].returnWants).toEqual([]);
       expect(
-        turn3.extractedItems[0].returnWants.some((w) => w.name === 'Studio headphones')
+        turn3.extractedItems.some(
+          (w) => w.intent === 'want' && w.name.toLowerCase() === 'studio headphones'
+        )
       ).toBe(true);
       expect(turn3.suggestedProjectName).toBe('Desk Gear Swap');
       expect(turn3.suggestedProjectVisibility).toBe('shared');
@@ -65,9 +74,9 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
         'Also add a spare USB-C hub in brand new condition',
         turn3.extractedItems
       );
-      expect(turn4.extractedItems).toHaveLength(2);
+      expect(turn4.extractedItems).toHaveLength(4);
       expect(turn4.extractedItems[0].name).toBe('Keychron Q1 Pro');
-      expect(turn4.extractedItems[1].condition).toBe('new');
+      expect(turn4.extractedItems[3].condition).toBe('new');
 
       // Switching card #1 to gift clears return-wants & desiredSummary
       const turn5 = parseOrRefineQuickListHeuristic(
@@ -100,9 +109,8 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
       estimatedValueTier: 3,
       deliveryMethods: ['public_meetup'],
       specifications: { mount: 'Sony E' },
-      desiredCategories: ['Music & Audio'],
-      desiredSummary: 'Audio interface',
-      returnWants: [{ name: 'Audio interface', category: 'Music & Audio' }],
+      desiredCategories: [],
+      returnWants: [],
     };
 
     it('preserves existingItemId and clientId, enforces offer_gift invariant, and strips forbidden copy', () => {
@@ -213,8 +221,11 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
         extractedItems: QuickListDraft[];
         changes: Array<{ kind: string }>;
       };
-      expect(body1.extractedItems).toHaveLength(1);
-      expect(body1.changes).toHaveLength(1);
+      expect(body1.extractedItems).toHaveLength(2);
+      expect(body1.extractedItems[0].intent).toBe('offer_trade');
+      expect(body1.extractedItems[1].intent).toBe('want');
+      expect(body1.extractedItems[1].name.toLowerCase()).toContain('desk arm');
+      expect(body1.changes).toHaveLength(2);
 
       // Turn 2: conversational refinement with currentDrafts
       const parse2 = await env.app.fetch(
@@ -234,9 +245,9 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
       };
       expect(body2.extractedItems[0].condition).toBe('like_new');
       expect(body2.extractedItems[0].deliveryMethods).toContain('ship');
-      expect(body2.changes[0].kind).toBe('updated');
+      expect(body2.changes.some((c) => c.kind === 'updated')).toBe(true);
 
-      // Commit the new listing
+      // Commit the new listings (offer + standalone want)
       const commitNew = await env.app.fetch(
         new Request('http://localhost/api/quick-list/commit', {
           method: 'POST',
@@ -252,7 +263,7 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
         createdItems: Array<{ id: string; name: string }>;
         updatedItems: Array<{ id: string }>;
       };
-      expect(committedNew.createdItems).toHaveLength(1);
+      expect(committedNew.createdItems).toHaveLength(2);
       expect(committedNew.updatedItems).toEqual([]);
       const liveItemId = committedNew.createdItems[0].id;
 
@@ -293,8 +304,11 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
       const refinedLive = (await parseLive.json()) as {
         extractedItems: QuickListDraft[];
       };
+      expect(refinedLive.extractedItems).toHaveLength(2);
       expect(refinedLive.extractedItems[0].existingItemId).toBe(liveItemId);
       expect(refinedLive.extractedItems[0].name).toBe('Rode NT1 Condenser Mic');
+      expect(refinedLive.extractedItems[1].intent).toBe('want');
+      expect(refinedLive.extractedItems[1].name.toLowerCase()).toBe('pop filter');
 
       const commitUpdate = await env.app.fetch(
         new Request('http://localhost/api/quick-list/commit', {
@@ -308,23 +322,26 @@ describe('Conversational Quick-List Refinement (Core + API)', () => {
           }),
         })
       );
-      expect(commitUpdate.status).toBe(200);
+      expect(commitUpdate.status).toBe(201);
       const updatedBody = (await commitUpdate.json()) as {
         createdItems: Array<{ id: string }>;
         updatedItems: Array<{ id: string; name: string }>;
         project: { id: string; name: string; itemCount: number } | null;
       };
-      expect(updatedBody.createdItems).toEqual([]);
+      expect(updatedBody.createdItems).toHaveLength(1);
       expect(updatedBody.updatedItems).toHaveLength(1);
       expect(updatedBody.updatedItems[0].id).toBe(liveItemId);
       expect(updatedBody.updatedItems[0].name).toBe('Rode NT1 Condenser Mic');
-      expect(updatedBody.project?.itemCount).toBe(1);
+      expect(updatedBody.project?.itemCount).toBe(2);
 
-      const linkedWants = await env.ports.db.drizzle
+      const [wantRow] = await env.ports.db.drizzle
         .select()
         .from(items)
-        .where(eq(items.linkedOfferId, liveItemId));
-      expect(linkedWants.some((w) => w.name === 'Pop filter')).toBe(true);
+        .where(eq(items.id, updatedBody.createdItems[0].id));
+      expect(wantRow).toBeDefined();
+      expect(wantRow.intent).toBe('want');
+      expect(wantRow.linkedOfferId).toBeNull();
+      expect(wantRow.name.toLowerCase()).toBe('pop filter');
 
       const projLinks = await env.ports.db.drizzle
         .select()
