@@ -19,6 +19,7 @@ import {
   type ListMode,
   type QuickListImagesRequest,
   type QuickListPromptRequest,
+  type QuickListSessionState,
 } from './features/ListView';
 import { MatchesView } from './features/MatchesView';
 import {
@@ -30,7 +31,7 @@ import { ProfileModal, type ProfileSection } from './features/ProfileModal';
 import { ProjectsView } from './features/ProjectsView';
 import { TradesView } from './features/TradesView';
 import { api, type ItemDTO, type TraderFilterRef } from './lib/api';
-import { clearAiLastError } from './lib/ai-activity';
+import { clearAiLastError, type AiActivityKind } from './lib/ai-activity';
 import { consumeOAuthCallback } from './lib/byo-ai/oauth';
 import { getStoredByoConnection, saveByoConnection } from './lib/byo-ai/runtime';
 import type { ByoAiConnection } from './lib/byo-ai/types';
@@ -74,6 +75,11 @@ export function App() {
     return id ? { id } : null;
   });
   const [quickListRefineItem, setQuickListRefineItem] = useState<ItemDTO | null>(null);
+  const [quickListSession, setQuickListSession] = useState<QuickListSessionState>({
+    busy: false,
+    draftCount: 0,
+    hasPendingImages: false,
+  });
   const [matchesItemId, setMatchesItemId] = useState<string | null>(null);
   const [targetTradeId, setTargetTradeId] = useState<string | null>(null);
   const [collabOpen, setCollabOpen] = useState(false);
@@ -487,6 +493,7 @@ export function App() {
       if (selectedTrader && user && selectedTrader.id === user.id) {
         handleClearTrader();
       }
+      setQuickListSession({ busy: false, draftCount: 0, hasPendingImages: false });
       setActiveTab('discover');
       qc.setQueryData(['me'], null);
       qc.removeQueries({ queryKey: ['trades'] });
@@ -579,6 +586,27 @@ export function App() {
     setActiveTab('list');
   }
 
+  function handleOpenAiActivityTarget(kind: AiActivityKind) {
+    if (kind === 'quick_list') {
+      openList('quick');
+    } else if (kind === 'deep_rerank' || kind === 'explain') {
+      setActiveTab('matches');
+    } else if (kind === 'negotiate') {
+      setActiveTab('trades');
+    }
+  }
+
+  useEffect(() => {
+    setQuickListSession({ busy: false, draftCount: 0, hasPendingImages: false });
+  }, [user?.id]);
+
+  const keepQuickListMounted = Boolean(
+    user &&
+      (quickListSession.busy ||
+        quickListSession.draftCount > 0 ||
+        quickListSession.hasPendingImages)
+  );
+
   async function handleMarkNotificationRead(id: string) {
     try {
       const res = await api.markNotificationRead(id);
@@ -618,6 +646,8 @@ export function App() {
         onOpenSingleList={() => openList('single')}
         onStartQuickList={(promptText) => openList('quick', promptText)}
         onStartQuickListWithImages={(files, promptText) => openQuickListWithImages(files, promptText)}
+        quickListSession={quickListSession}
+        onOpenAiActivityTarget={handleOpenAiActivityTarget}
         onOpenConnectAi={openAiSettings}
         onOpenProfile={openProfile}
         experimentsMode={experimentsMode}
@@ -673,36 +703,42 @@ export function App() {
           />
         ) : null}
 
-        {activeTab === 'list' ? (
-          <ListView
-            mode={listMode}
-            onChangeMode={setListMode}
-            user={user}
-            byoConnection={byoConnection}
-            experimentsMode={experimentsMode}
-            initialQuickPrompt={quickPromptReq}
-            onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
-            initialQuickImages={quickImagesReq}
-            onConsumeInitialQuickImages={() => setQuickImagesReq(null)}
-            initialRefineItem={quickListRefineItem}
-            onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
-            onRequireAuth={() => setAuthOpen(true)}
-            onUserUpdated={refreshUserAndData}
-            onOpenLocations={() => openProfile('locations')}
-            onSavedDraft={() => {
-              void qc.invalidateQueries({ queryKey: ['my-drafts'] });
-              void qc.invalidateQueries({ queryKey: ['items'] });
-              void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
-            }}
-            onDone={() => {
-              void qc.invalidateQueries({ queryKey: ['items'] });
-              void qc.invalidateQueries({ queryKey: ['my-drafts'] });
-              void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
-              void qc.invalidateQueries({ queryKey: ['projects'] });
-              setActiveTab('discover');
-            }}
-            onNotify={notify}
-          />
+        {activeTab === 'list' || keepQuickListMounted ? (
+          <div hidden={activeTab !== 'list'}>
+            <ListView
+              key={user?.id ?? 'anon'}
+              mode={listMode}
+              onChangeMode={setListMode}
+              user={user}
+              byoConnection={byoConnection}
+              experimentsMode={experimentsMode}
+              isQuickListActive={activeTab === 'list' && listMode === 'quick'}
+              keepQuickListMounted={keepQuickListMounted}
+              onQuickListSessionChange={setQuickListSession}
+              initialQuickPrompt={quickPromptReq}
+              onConsumeInitialQuickPrompt={() => setQuickPromptReq(null)}
+              initialQuickImages={quickImagesReq}
+              onConsumeInitialQuickImages={() => setQuickImagesReq(null)}
+              initialRefineItem={quickListRefineItem}
+              onConsumeInitialRefineItem={() => setQuickListRefineItem(null)}
+              onRequireAuth={() => setAuthOpen(true)}
+              onUserUpdated={refreshUserAndData}
+              onOpenLocations={() => openProfile('locations')}
+              onSavedDraft={() => {
+                void qc.invalidateQueries({ queryKey: ['my-drafts'] });
+                void qc.invalidateQueries({ queryKey: ['items'] });
+                void qc.invalidateQueries({ queryKey: ['my-quick-list-items'] });
+              }}
+              onDone={() => {
+                void qc.invalidateQueries({ queryKey: ['items'] });
+                void qc.invalidateQueries({ queryKey: ['my-drafts'] });
+                void qc.invalidateQueries({ queryKey: ['my-items-for-matches'] });
+                void qc.invalidateQueries({ queryKey: ['projects'] });
+                setActiveTab('discover');
+              }}
+              onNotify={notify}
+            />
+          </div>
         ) : null}
 
         {activeTab === 'matches' ? (
