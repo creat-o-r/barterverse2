@@ -1841,10 +1841,41 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
 
     const offerDialog = page.locator('dialog[open]');
     await expect(offerDialog.getByTestId('make-offer-target-summary')).toBeVisible();
+    await expect(offerDialog.getByTestId('proposal-stage-yours')).toBeVisible();
+    await expect(offerDialog.getByTestId('make-offer-view-details')).toBeVisible();
     await expect(offerDialog.getByTestId('offer-source-existing')).toBeChecked();
     await expect(offerDialog.locator('#browse-offer-propose-my-item')).toBeVisible();
+
+    // Progressive disclosure starts collapsed on specific listings
+    const partialDisclosure = offerDialog.getByTestId('partial-offer-disclosure');
+    await expect(partialDisclosure).toBeVisible();
+    await expect(partialDisclosure).not.toHaveAttribute('open', '');
+
+    // Select an offer card and verify live Swap Stage reflects it
+    const offerCards = offerDialog.getByTestId('existing-offer-card');
+    expect(await offerCards.count()).toBeGreaterThan(0);
+    if ((await offerCards.count()) > 1) {
+      await offerCards.nth(1).click();
+    }
+
+    // 1-click starter chip populates the message box
+    await offerDialog.getByTestId('proposal-note-chip').first().click();
+    await expect(offerDialog.locator('#browse-offer-propose-notes')).toHaveValue(
+      /Interested in swapping!/
+    );
+
     const existingNote = `Existing browse offer note ${ts}`;
     await offerDialog.locator('#browse-offer-propose-notes').fill(existingNote);
+
+    // Zero horizontal overflow at 375px mobile width
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileOfferOverflow = await offerDialog.evaluate((el) => {
+      const scroller = el.querySelector('.overflow-y-auto');
+      return scroller ? scroller.scrollWidth : el.scrollWidth;
+    });
+    expect(mobileOfferOverflow).toBeLessThanOrEqual(375);
+    await page.setViewportSize({ width: 1280, height: 720 });
+
     await offerDialog.getByTestId('send-trade-proposal-btn').click();
 
     await expect(page.getByRole('heading', { name: /Your Trades/i })).toBeVisible();
@@ -1872,6 +1903,7 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
     await offerDialog.getByTestId('offer-source-new').locator('..').click();
     await expect(offerDialog.getByTestId('offer-source-new')).toBeChecked();
     await offerDialog.getByTestId('new-offer-name').fill(browseNewOfferTitle);
+    await expect(offerDialog.getByTestId('proposal-stage-yours')).toContainText(browseNewOfferTitle);
     await offerDialog
       .getByTestId('new-offer-description')
       .fill('Condenser mic with shock mount, ready to trade.');

@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, Loader2, Package, Plus, Sparkles } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  Gift,
+  Globe,
+  Loader2,
+  MapPin,
+  Package,
+  Plus,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import {
   ITEM_CONDITIONS,
   ITEM_KINDS,
@@ -10,6 +23,7 @@ import {
 } from '../../core/domain/types';
 import { api, type ItemDTO, type UserProfileDTO } from '../lib/api';
 import { ListingImagePicker } from './ListingImagePicker';
+import { TrustBadge } from './TrustBadge';
 
 const OFFER_CATEGORIES = [
   'Electronics',
@@ -27,6 +41,18 @@ const PHYSICAL_CONDITIONS = ITEM_CONDITIONS.filter(
   (c): c is Exclude<ItemCondition, 'not_applicable'> => c !== 'not_applicable'
 );
 
+const SWAP_NOTE_CHIPS = [
+  'Interested in swapping!',
+  'Happy to meet locally',
+  'Can share more photos',
+] as const;
+
+const GIFT_NOTE_CHIPS = [
+  'Would love to pick this up!',
+  'Flexible on pickup time',
+  'Thanks for gifting this!',
+] as const;
+
 type OfferSource = 'existing' | 'new';
 
 interface FieldErrors {
@@ -40,6 +66,7 @@ export interface MakeOfferComposerProps {
   user: UserProfileDTO;
   idPrefix?: string;
   hideHeader?: boolean;
+  showSwapStage?: boolean;
   onSuccess: (createdTradeId?: string) => void;
   onCancel?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -49,11 +76,66 @@ function defaultCategoryForTarget(targetCategory: string): string {
   return OFFER_CATEGORIES.includes(targetCategory) ? targetCategory : 'General';
 }
 
+function formatConditionShort(condition: ItemCondition, itemKind: ItemKind): string {
+  if (itemKind === 'digital') return 'Digital';
+  if (itemKind === 'service') return 'Skill / Service';
+  if (condition === 'not_applicable') return 'Physical';
+  return condition
+    .split('_')
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
+function OfferThumb({
+  src,
+  fallback,
+  tone = 'neutral',
+  size = 'md',
+}: {
+  src?: string | null;
+  fallback: 'package' | 'plus' | 'gift';
+  tone?: 'neutral' | 'brand' | 'emerald';
+  size?: 'md' | 'lg';
+}) {
+  const sizeClass = size === 'lg' ? 'w-14 h-14' : 'w-11 h-11';
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className={`${sizeClass} rounded-xl object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-subtle)]`}
+      />
+    );
+  }
+  const toneClass =
+    tone === 'emerald'
+      ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] border-[var(--accent-emerald)]/25'
+      : tone === 'brand'
+        ? 'bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border-[var(--brand-primary)]/25'
+        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-default)]';
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`${sizeClass} rounded-xl border flex items-center justify-center shrink-0 ${toneClass}`}
+    >
+      {fallback === 'gift' ? (
+        <Gift className="w-5 h-5" />
+      ) : fallback === 'plus' ? (
+        <Plus className="w-4 h-4" />
+      ) : (
+        <Package className="w-4 h-4" />
+      )}
+    </div>
+  );
+}
+
 export function MakeOfferComposer({
   targetItem,
   user,
   idPrefix = '',
   hideHeader = false,
+  showSwapStage = false,
   onSuccess,
   onCancel,
   onNotify,
@@ -96,6 +178,7 @@ export function MakeOfferComposer({
   const [offerSource, setOfferSource] = useState<OfferSource>('existing');
   const [sourceTouched, setSourceTouched] = useState(false);
   const [proposeMyItemId, setProposeMyItemId] = useState('');
+  const [offerSearch, setOfferSearch] = useState('');
   const [proposeNotes, setProposeNotes] = useState('');
   const [isPartialOffer, setIsPartialOffer] = useState(
     () => targetItem.listingScope === 'general'
@@ -103,7 +186,7 @@ export function MakeOfferComposer({
   const [specifiedScope, setSpecifiedScope] = useState('');
   const [targetSubListingId, setTargetSubListingId] = useState('');
 
-  // Inline new offer listing state
+  // Inline new offer state
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newCategory, setNewCategory] = useState(() =>
@@ -118,14 +201,16 @@ export function MakeOfferComposer({
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
-  const existingSelectRef = useRef<HTMLSelectElement>(null);
+  const existingPickerRef = useRef<HTMLDivElement>(null);
   const newNameRef = useRef<HTMLInputElement>(null);
   const newDescRef = useRef<HTMLTextAreaElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     setOfferSource('existing');
     setSourceTouched(false);
     setProposeMyItemId('');
+    setOfferSearch('');
     setProposeNotes('');
     setIsPartialOffer(targetItem.listingScope === 'general');
     setSpecifiedScope('');
@@ -141,7 +226,7 @@ export function MakeOfferComposer({
     setFieldErrors({});
   }, [targetItem.id, targetItem.listingScope, targetItem.category]);
 
-  // Auto-select "New listing" when the user has zero available listings to offer
+  // Auto-select "New offer" when the user has zero available offers
   useEffect(() => {
     if (
       effectiveTarget.intent !== 'offer_gift' &&
@@ -153,15 +238,21 @@ export function MakeOfferComposer({
     }
   }, [effectiveTarget.intent, myItemsQuery.isLoading, myOfferables.length, sourceTouched]);
 
+  const filteredOfferables = useMemo(() => {
+    const q = offerSearch.trim().toLowerCase();
+    if (!q) return myOfferables;
+    return myOfferables.filter(
+      (i) => i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)
+    );
+  }, [myOfferables, offerSearch]);
+
   const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
   const selectedMineItem = myOfferables.find((i) => i.id === selectedMineId) ?? null;
 
   const isGift = effectiveTarget.intent === 'offer_gift';
-  const showSubPicker = effectiveTarget.listingScope === 'general' && availableSubListings.length > 0;
-  const showPartialToggle = effectiveTarget.listingScope === 'specific';
-  const showScopeInput =
-    (effectiveTarget.listingScope === 'general' && !targetSubListingId) ||
-    (effectiveTarget.listingScope === 'specific' && isPartialOffer);
+  const isGeneral = effectiveTarget.listingScope === 'general';
+  const showSubPicker = isGeneral && availableSubListings.length > 0;
+  const noteChips = isGift ? GIFT_NOTE_CHIPS : SWAP_NOTE_CHIPS;
 
   function clearFieldError(field: keyof FieldErrors) {
     setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
@@ -180,6 +271,16 @@ export function MakeOfferComposer({
       return 'Add a short description (at least 3 characters).';
     }
     return undefined;
+  }
+
+  function applyNoteChip(chip: string) {
+    setProposeNotes((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return chip;
+      if (trimmed.toLowerCase().includes(chip.toLowerCase())) return prev;
+      return `${trimmed} ${chip}`;
+    });
+    notesRef.current?.focus();
   }
 
   async function handleAutoFillFromPhoto() {
@@ -225,19 +326,15 @@ export function MakeOfferComposer({
 
   async function sendTradeWithItem(offeredItemId: string | null) {
     const cleanScope = specifiedScope.trim() || null;
-    const chosenSubId =
-      effectiveTarget.listingScope === 'general' && targetSubListingId
-        ? targetSubListingId
-        : null;
-    const effectivePartial =
-      effectiveTarget.listingScope === 'general' ? !chosenSubId : isPartialOffer;
+    const chosenSubId = isGeneral && targetSubListingId ? targetSubListingId : null;
+    const effectivePartial = isGeneral ? !chosenSubId : isPartialOffer;
 
     if (effectiveTarget.intent === 'offer_gift') {
       return api.createTrade({
         title: chosenSubId
           ? `Gift Claim (Sub-listing): ${effectiveTarget.name}`
           : `Gift Claim: ${effectiveTarget.name}`,
-        notes: proposeNotes.trim() || `Requesting ${effectiveTarget.name} via Gift It Forward.`,
+        notes: proposeNotes.trim() || `Requesting ${effectiveTarget.name} via Free Gift.`,
         proposalKind: effectivePartial ? 'partial' : 'full',
         cycleDepth: 2,
         legs: [
@@ -254,7 +351,7 @@ export function MakeOfferComposer({
     }
 
     if (!offeredItemId) {
-      throw new Error('Select an available listing or create a new one to offer.');
+      throw new Error('Select an available offer or create a new one.');
     }
 
     if (effectiveTarget.intent === 'want') {
@@ -263,8 +360,7 @@ export function MakeOfferComposer({
           ? `Partial Offer for Want: ${effectiveTarget.name}`
           : `Offer for Want: ${effectiveTarget.name}`,
         notes: proposeNotes.trim(),
-        proposalKind:
-          effectivePartial || effectiveTarget.listingScope === 'general' ? 'partial' : 'full',
+        proposalKind: effectivePartial || isGeneral ? 'partial' : 'full',
         cycleDepth: 2,
         legs: [
           {
@@ -272,7 +368,7 @@ export function MakeOfferComposer({
             toUserId: effectiveTarget.ownerId,
             itemId: offeredItemId,
             wantItemId: chosenSubId ?? effectiveTarget.id,
-            isPartial: effectivePartial || effectiveTarget.listingScope === 'general',
+            isPartial: effectivePartial || isGeneral,
             specifiedScope: cleanScope,
           },
         ],
@@ -295,9 +391,8 @@ export function MakeOfferComposer({
           toUserId: effectiveTarget.ownerId,
           itemId: offeredItemId,
           wantItemId: chosenSubId ?? effectiveTarget.id,
-          isPartial: isPartialOffer && effectiveTarget.listingScope === 'specific',
-          specifiedScope:
-            isPartialOffer && effectiveTarget.listingScope === 'specific' ? cleanScope : null,
+          isPartial: isPartialOffer && !isGeneral,
+          specifiedScope: isPartialOffer && !isGeneral ? cleanScope : null,
         },
         {
           fromUserId: effectiveTarget.ownerId,
@@ -331,7 +426,7 @@ export function MakeOfferComposer({
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Could not send gift claim.';
         setFormError(msg);
-        onNotify('error', 'Could not propose trade', msg);
+        onNotify('error', 'Could not request gift', msg);
       } finally {
         setBusy(false);
       }
@@ -343,7 +438,7 @@ export function MakeOfferComposer({
         const msg = 'Select one of your available offers or switch to New offer.';
         setFieldErrors({ existingItem: msg });
         setFormError(msg);
-        existingSelectRef.current?.focus();
+        existingPickerRef.current?.focus();
         return;
       }
 
@@ -367,14 +462,14 @@ export function MakeOfferComposer({
       return;
     }
 
-    // New listing branch
+    // New offer branch
     const nextErrors: FieldErrors = {
       newName: validateNewName(newName),
       newDescription: validateNewDescription(newDescription),
     };
     if (nextErrors.newName || nextErrors.newDescription) {
       setFieldErrors(nextErrors);
-      setFormError('Fix the highlighted fields before sending your offer.');
+      setFormError('Fix the highlighted fields before sending your proposal.');
       if (nextErrors.newName) {
         newNameRef.current?.focus();
       } else {
@@ -386,7 +481,7 @@ export function MakeOfferComposer({
     if (!user.emailVerified) {
       const msg = 'Verified email is required before proposing trades.';
       setFormError(msg);
-      onNotify('error', 'Cannot send offer yet', msg);
+      onNotify('error', 'Cannot send proposal yet', msg);
       return;
     }
 
@@ -488,7 +583,7 @@ export function MakeOfferComposer({
 
   const headerTitle = isGift
     ? 'Request This Gift'
-    : effectiveTarget.listingScope === 'general'
+    : isGeneral
       ? 'Send Partial Proposal'
       : effectiveTarget.intent === 'want'
         ? 'Propose for This Want'
@@ -496,8 +591,8 @@ export function MakeOfferComposer({
 
   const headerSubtitle = isGift
     ? 'Send a friendly pickup note to claim this gift.'
-    : effectiveTarget.listingScope === 'general'
-      ? 'General listing stays open for other partial proposals.'
+    : isGeneral
+      ? 'Their general pool stays open for other partial proposals.'
       : 'Pick one of your existing offers or create a new offer inline.';
 
   const submitLabel = busy
@@ -508,21 +603,43 @@ export function MakeOfferComposer({
       ? 'Claim Gift'
       : offerSource === 'new'
         ? 'Create & Send Proposal'
-        : effectiveTarget.listingScope === 'general' && !targetSubListingId
+        : isGeneral && !targetSubListingId
           ? 'Send Partial Proposal'
           : 'Send Proposal';
 
-  const existingSelectId = `${idPrefix}propose-my-item`;
+  const existingPickerId = `${idPrefix}propose-my-item`;
   const targetSubId = `${idPrefix}propose-target-sub`;
   const partialToggleId = `${idPrefix}partial-offer-toggle`;
   const partialScopeId = `${idPrefix}partial-scope-input`;
   const notesId = `${idPrefix}propose-notes`;
+  const offerFilterId = `${idPrefix}offer-filter-input`;
   const newNameId = `${idPrefix}new-offer-name`;
   const newDescId = `${idPrefix}new-offer-description`;
   const newCatId = `${idPrefix}new-offer-category`;
   const newKindId = `${idPrefix}new-offer-kind`;
   const newCondId = `${idPrefix}new-offer-condition`;
   const sourceRadioName = `${idPrefix}offer-source`;
+
+  // Live preview values for the left side of the Swap Stage
+  const previewIsReady =
+    offerSource === 'existing' ? Boolean(selectedMineItem) : newName.trim().length >= 2;
+  const previewTitle =
+    offerSource === 'existing'
+      ? selectedMineItem?.name || (myItemsQuery.isLoading ? 'Loading…' : 'Pick an offer below')
+      : newName.trim() || 'Your new offer';
+  const previewMeta =
+    offerSource === 'existing'
+      ? selectedMineItem
+        ? `${selectedMineItem.category} · ${formatConditionShort(selectedMineItem.condition, selectedMineItem.itemKind)}`
+        : 'Select from your catalog'
+      : newName.trim()
+        ? `${newCategory} · ${formatConditionShort(newCondition, newItemKind)}`
+        : 'Drafting inline…';
+  const previewImg =
+    offerSource === 'existing' ? selectedMineItem?.imageUrls[0] : newImageUrls[0];
+
+  const targetLocationLabel =
+    effectiveTarget.itemKind === 'digital' ? 'Remote / Digital' : effectiveTarget.displayArea;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -535,78 +652,172 @@ export function MakeOfferComposer({
         </div>
       ) : null}
 
-      {showSubPicker ? (
-        <div>
-          <label
-            htmlFor={targetSubId}
-            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+      {/* Visual Swap Stage (shown in quick modal; skipped in full-page sidebar) */}
+      {showSwapStage ? (
+        isGift ? (
+          <div
+            data-testid="make-offer-target-summary"
+            className="rounded-2xl border border-[var(--accent-emerald)]/30 bg-[var(--accent-emerald-soft)]/35 p-3.5 flex items-center gap-3 min-w-0"
           >
-            Target Portion / Specified Sub-Listing
-          </label>
-          <select
-            id={targetSubId}
-            name="targetSubListingId"
-            value={targetSubListingId}
-            onChange={(e) => setTargetSubListingId(e.target.value)}
-            className="bv-select text-xs"
-          >
-            <option value="">Partial offer on general listing (specify below)</option>
-            {availableSubListings.map((sub) => (
-              <option key={sub.id} value={sub.id}>
-                Specified sub-listing: {sub.name}
-              </option>
-            ))}
-          </select>
+            <OfferThumb
+              src={effectiveTarget.imageUrls[0]}
+              fallback="gift"
+              tone="emerald"
+              size="lg"
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-emerald-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent-emerald)]">
+                <Gift className="w-3 h-3" aria-hidden="true" />
+                Free Gift
+              </span>
+              <p className="text-sm font-extrabold text-[var(--text-primary)] truncate m-0">
+                {effectiveTarget.name}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-secondary)]">
+                <span>
+                  From <strong className="text-[var(--text-primary)]">{effectiveTarget.ownerName}</strong>
+                </span>
+                {targetLocationLabel ? (
+                  <span className="inline-flex items-center gap-0.5">
+                    {effectiveTarget.itemKind === 'digital' ? (
+                      <Globe className="w-3 h-3 text-[var(--brand-primary)]" aria-hidden="true" />
+                    ) : (
+                      <MapPin className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    {targetLocationLabel}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2">
+            {/* Left side: You offer (live updates!) */}
+            <div
+              data-testid="proposal-stage-yours"
+              className={`rounded-2xl border p-3 flex items-center gap-2.5 min-w-0 transition-colors ${
+                previewIsReady
+                  ? 'border-[var(--brand-primary)]/45 bg-[var(--bg-surface)] shadow-xs'
+                  : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/35'
+              }`}
+            >
+              <OfferThumb
+                src={previewImg}
+                fallback={offerSource === 'new' ? 'plus' : 'package'}
+                tone={previewIsReady ? 'brand' : 'neutral'}
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--brand-soft-fg)]">
+                  You offer
+                </span>
+                <p
+                  className={`text-xs font-extrabold truncate m-0 ${
+                    previewIsReady ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {previewTitle}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)] truncate m-0">{previewMeta}</p>
+              </div>
+            </div>
+
+            {/* Center swap connector */}
+            <div className="flex items-center justify-center shrink-0">
+              <span
+                aria-hidden="true"
+                className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-soft-fg)] border border-[var(--brand-primary)]/25 flex items-center justify-center shadow-xs"
+              >
+                {effectiveTarget.intent === 'want' ? (
+                  <ArrowRight className="w-4 h-4 rotate-90 sm:rotate-0" />
+                ) : (
+                  <ArrowLeftRight className="w-4 h-4 rotate-90 sm:rotate-0" />
+                )}
+              </span>
+            </div>
+
+            {/* Right side: You receive / They want */}
+            <div
+              data-testid="make-offer-target-summary"
+              className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3 flex items-center gap-2.5 min-w-0"
+            >
+              <OfferThumb src={effectiveTarget.imageUrls[0]} fallback="package" tone="neutral" />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  {effectiveTarget.intent === 'want' ? 'They want' : 'You receive'}
+                </span>
+                <p className="text-xs font-extrabold text-[var(--text-primary)] truncate m-0">
+                  {effectiveTarget.name}
+                </p>
+                <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-secondary)]">
+                  <span className="truncate">{effectiveTarget.ownerName}</span>
+                  <TrustBadge
+                    tradesCompleted={effectiveTarget.ownerTradesCompleted}
+                    ratingAvg={effectiveTarget.ownerRatingAvg}
+                    compact
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )
+      ) : null}
+
+      {/* General pool target portion picker (always directly visible for general listings) */}
+      {isGeneral ? (
+        <div className="rounded-xl border border-[var(--accent-indigo)]/25 bg-[var(--accent-indigo-soft)]/25 p-3 space-y-2.5">
+          {showSubPicker ? (
+            <div>
+              <label
+                htmlFor={targetSubId}
+                className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+              >
+                Target item or portion
+              </label>
+              <select
+                id={targetSubId}
+                name="targetSubListingId"
+                value={targetSubListingId}
+                onChange={(e) => setTargetSubListingId(e.target.value)}
+                className="bv-select text-xs"
+              >
+                <option value="">Partial offer on general listing (specify below)</option>
+                {availableSubListings.map((sub) => (
+                  <option key={sub.id} value={sub.id}>
+                    Sub-listing: {sub.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {!targetSubListingId ? (
+            <div>
+              <label
+                htmlFor={partialScopeId}
+                className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+              >
+                Which part are you proposing for?
+              </label>
+              <input
+                id={partialScopeId}
+                name="specifiedScope"
+                type="text"
+                value={specifiedScope}
+                onChange={(e) => setSpecifiedScope(e.target.value)}
+                placeholder="e.g. Just the C-stand + diffuser, or 2 hours of setup"
+                className="bv-input text-xs"
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      {showPartialToggle ? (
-        <div className="flex items-start gap-2">
-          <input
-            id={partialToggleId}
-            name="isPartialOffer"
-            data-testid="partial-offer-toggle"
-            type="checkbox"
-            checked={isPartialOffer}
-            onChange={(e) => setIsPartialOffer(e.target.checked)}
-            className="mt-0.5"
-          />
-          <label
-            htmlFor={partialToggleId}
-            className="text-xs font-medium text-[var(--text-secondary)] cursor-pointer leading-snug"
-          >
-            Propose as partial / sub-offer (specify scope without locking full pool)
-          </label>
-        </div>
-      ) : null}
-
-      {showScopeInput ? (
-        <div>
-          <label
-            htmlFor={partialScopeId}
-            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-          >
-            Specific portion or sub-offer scope
-          </label>
-          <input
-            id={partialScopeId}
-            name="specifiedScope"
-            type="text"
-            value={specifiedScope}
-            onChange={(e) => setSpecifiedScope(e.target.value)}
-            placeholder="e.g. Just the C-stand + diffusion cloth, or 2 hours of setup"
-            className="bv-input text-xs"
-          />
-        </div>
-      ) : null}
-
+      {/* Offer source segmented toggle + picker / inline new offer form */}
       {!isGift ? (
         <div className="space-y-3">
           <fieldset className="border-0 p-0 m-0 min-w-0">
-            <legend className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-              What are you offering in this proposal?
-            </legend>
-            <div className="grid grid-cols-2 gap-2">
+            <legend className="sr-only">Choose offer source</legend>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)]">
               <label className="relative cursor-pointer block min-w-0">
                 <input
                   type="radio"
@@ -623,10 +834,10 @@ export function MakeOfferComposer({
                   className="sr-only peer"
                 />
                 <span
-                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--brand-primary)] ${
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold transition-all peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--brand-primary)] ${
                     offerSource === 'existing'
-                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Package className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -653,10 +864,10 @@ export function MakeOfferComposer({
                   className="sr-only peer"
                 />
                 <span
-                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--brand-primary)] ${
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold transition-all peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--brand-primary)] ${
                     offerSource === 'new'
-                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)] text-[var(--brand-soft-fg)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -667,96 +878,142 @@ export function MakeOfferComposer({
           </fieldset>
 
           {offerSource === 'existing' ? (
-            <div className="space-y-3">
-              {selectedMineItem ? (
-                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-2.5 flex items-center gap-2 text-xs">
-                  <span className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] truncate">
-                    {selectedMineItem.name}
-                  </span>
-                  <ArrowLeftRight
-                    className="w-4 h-4 shrink-0 text-[var(--brand-primary)]"
+            <div className="space-y-2">
+              {myOfferables.length > 4 ? (
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
-                  <span className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] truncate text-right">
-                    {effectiveTarget.name}
-                  </span>
+                  <input
+                    id={offerFilterId}
+                    type="search"
+                    value={offerSearch}
+                    onChange={(e) => setOfferSearch(e.target.value)}
+                    placeholder="Filter your offers…"
+                    aria-label="Filter your offers"
+                    className="bv-input text-xs pl-8 py-1.5"
+                  />
                 </div>
               ) : null}
 
-              <div>
-                <label
-                  htmlFor={existingSelectId}
-                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                >
-                  Choose one of your available offers
-                </label>
-                <select
-                  ref={existingSelectRef}
-                  id={existingSelectId}
-                  name="myItemId"
-                  value={selectedMineId}
-                  aria-invalid={fieldErrors.existingItem ? 'true' : undefined}
-                  aria-describedby={fieldErrors.existingItem ? `${existingSelectId}-err` : undefined}
-                  onChange={(e) => {
-                    setProposeMyItemId(e.target.value);
-                    clearFieldError('existingItem');
-                  }}
-                  className="bv-select text-xs"
-                >
-                  {myItemsQuery.isLoading ? (
-                    <option value="">Loading your listings…</option>
-                  ) : myOfferables.length === 0 ? (
-                    <option value="">No available items yet</option>
-                  ) : (
-                    myOfferables.map((mine) => {
-                      const intentSuffix =
-                        mine.intent === 'want'
-                          ? ' · Want'
-                          : mine.intent === 'offer_gift'
-                            ? ' · Gift'
-                            : '';
-                      return (
-                        <option key={mine.id} value={mine.id}>
-                          {mine.name} ({mine.category}
-                          {intentSuffix})
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-                {fieldErrors.existingItem ? (
-                  <p
-                    id={`${existingSelectId}-err`}
-                    className="text-[11px] font-medium text-[var(--accent-rose)] mt-1 m-0"
-                  >
-                    {fieldErrors.existingItem}
+              <div
+                ref={existingPickerRef}
+                id={existingPickerId}
+                role="radiogroup"
+                tabIndex={-1}
+                aria-label="Choose one of your available offers"
+                aria-invalid={fieldErrors.existingItem ? 'true' : undefined}
+                aria-describedby={fieldErrors.existingItem ? `${existingPickerId}-err` : undefined}
+                className="space-y-2 max-h-56 overflow-y-auto pr-0.5 outline-none"
+              >
+                {myItemsQuery.isLoading ? (
+                  <>
+                    <div className="h-[62px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-[62px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] animate-pulse" />
+                  </>
+                ) : myOfferables.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/35 p-4 text-center space-y-2">
+                    <p className="text-xs font-semibold text-[var(--text-primary)] m-0">
+                      No available offers yet
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] m-0">
+                      Add one inline and attach it to this proposal in one step.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOfferSource('new');
+                        setSourceTouched(true);
+                        setFormError(null);
+                        setFieldErrors({});
+                      }}
+                      className="bv-btn bv-btn-secondary text-xs py-1.5 px-3"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Create a new offer</span>
+                    </button>
+                  </div>
+                ) : filteredOfferables.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] text-center py-4 m-0">
+                    No offers match &ldquo;{offerSearch.trim()}&rdquo;.
                   </p>
-                ) : null}
+                ) : (
+                  filteredOfferables.map((mine) => {
+                    const selected = mine.id === selectedMineId;
+                    const condLabel = formatConditionShort(mine.condition, mine.itemKind);
+                    return (
+                      <label
+                        key={mine.id}
+                        data-testid="existing-offer-card"
+                        className="relative block cursor-pointer"
+                      >
+                        <input
+                          type="radio"
+                          name={`${idPrefix}existing-offer-id`}
+                          value={mine.id}
+                          checked={selected}
+                          onChange={() => {
+                            setProposeMyItemId(mine.id);
+                            clearFieldError('existingItem');
+                          }}
+                          className="sr-only peer"
+                        />
+                        <span
+                          className={`flex items-center gap-3 rounded-xl border p-2.5 transition-colors min-w-0 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--brand-primary)] ${
+                            selected
+                              ? 'border-[var(--brand-primary)] bg-[var(--brand-soft)]/35'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <OfferThumb
+                            src={mine.imageUrls[0]}
+                            fallback="package"
+                            tone={selected ? 'brand' : 'neutral'}
+                          />
+                          <span className="min-w-0 flex-1 space-y-0.5 block">
+                            <span className="block text-xs font-bold text-[var(--text-primary)] truncate">
+                              {mine.name}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                              <span className="truncate">{mine.category}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{condLabel}</span>
+                              {mine.intent !== 'offer_trade' ? (
+                                <span className="rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] px-1.5 py-0 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                  {mine.intent === 'want' ? 'Want' : 'Gift'}
+                                </span>
+                              ) : null}
+                            </span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                              selected
+                                ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-fg)]'
+                                : 'border border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                            }`}
+                          >
+                            {selected ? <Check className="w-3 h-3 stroke-[3]" /> : null}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
               </div>
 
-              {!myItemsQuery.isLoading && myOfferables.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/40 p-3 text-center space-y-2">
-                  <p className="text-xs text-[var(--text-secondary)] m-0">
-                    You don&apos;t have any available listings yet.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOfferSource('new');
-                      setSourceTouched(true);
-                      setFormError(null);
-                      setFieldErrors({});
-                    }}
-                    className="bv-btn bv-btn-secondary w-full justify-center text-xs"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Create a new offer instead</span>
-                  </button>
-                </div>
+              {fieldErrors.existingItem ? (
+                <p
+                  id={`${existingPickerId}-err`}
+                  className="text-[11px] font-medium text-[var(--accent-rose)] m-0"
+                >
+                  {fieldErrors.existingItem}
+                </p>
               ) : null}
             </div>
           ) : (
-            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 p-3 space-y-3">
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-3">
               <div>
                 <label
                   htmlFor={newNameId}
@@ -804,7 +1061,8 @@ export function MakeOfferComposer({
                   htmlFor={newDescId}
                   className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
                 >
-                  Description <span aria-hidden="true" className="text-[var(--accent-rose)]">*</span>
+                  Short description{' '}
+                  <span aria-hidden="true" className="text-[var(--accent-rose)]">*</span>
                 </label>
                 <textarea
                   ref={newDescRef}
@@ -841,7 +1099,11 @@ export function MakeOfferComposer({
                 ) : null}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                className={`grid grid-cols-1 gap-2.5 ${
+                  newItemKind === 'physical' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                }`}
+              >
                 <div>
                   <label
                     htmlFor={newCatId}
@@ -891,35 +1153,35 @@ export function MakeOfferComposer({
                     ))}
                   </select>
                 </div>
-              </div>
 
-              {newItemKind === 'physical' ? (
-                <div>
-                  <label
-                    htmlFor={newCondId}
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                  >
-                    Condition
-                  </label>
-                  <select
-                    id={newCondId}
-                    name="newOfferCondition"
-                    data-testid="new-offer-condition"
-                    value={newCondition}
-                    onChange={(e) => setNewCondition(e.target.value as ItemCondition)}
-                    className="bv-select text-xs"
-                  >
-                    {PHYSICAL_CONDITIONS.map((c) => (
-                      <option key={c} value={c}>
-                        {c
-                          .split('_')
-                          .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-                          .join(' ')}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
+                {newItemKind === 'physical' ? (
+                  <div>
+                    <label
+                      htmlFor={newCondId}
+                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                    >
+                      Condition
+                    </label>
+                    <select
+                      id={newCondId}
+                      name="newOfferCondition"
+                      data-testid="new-offer-condition"
+                      value={newCondition}
+                      onChange={(e) => setNewCondition(e.target.value as ItemCondition)}
+                      className="bv-select text-xs"
+                    >
+                      {PHYSICAL_CONDITIONS.map((c) => (
+                        <option key={c} value={c}>
+                          {c
+                            .split('_')
+                            .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+                            .join(' ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+              </div>
 
               <div className="space-y-2">
                 <ListingImagePicker
@@ -954,30 +1216,112 @@ export function MakeOfferComposer({
               </div>
 
               <p className="text-[11px] text-[var(--text-muted)] m-0 leading-relaxed">
-                Publishes an available Offer using your saved default location &amp;
-                delivery preferences and attaches it to this proposal.
+                Also published as an Offer in your catalog using your default location.
               </p>
             </div>
           )}
         </div>
       ) : null}
 
-      <div>
+      {/* Progressive disclosure for optional partial swap on specific listings */}
+      {!isGeneral ? (
+        <details
+          data-testid="partial-offer-disclosure"
+          className="group rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/35 px-3 py-2"
+        >
+          <summary className="text-xs font-semibold text-[var(--text-secondary)] cursor-pointer select-none list-none flex items-center justify-between gap-2 [&::-webkit-details-marker]:hidden">
+            <span className="flex items-center gap-2 min-w-0">
+              <span>Partial swap or specific portion?</span>
+              {isPartialOffer ? (
+                <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-soft-fg)]">
+                  Active
+                </span>
+              ) : null}
+            </span>
+            <ChevronDown
+              className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </summary>
+
+          <div className="pt-2.5 mt-2 border-t border-[var(--border-default)]/70 space-y-2.5">
+            <label
+              htmlFor={partialToggleId}
+              className="flex items-start gap-2 cursor-pointer"
+            >
+              <input
+                id={partialToggleId}
+                name="isPartialOffer"
+                data-testid="partial-offer-toggle"
+                type="checkbox"
+                checked={isPartialOffer}
+                onChange={(e) => setIsPartialOffer(e.target.checked)}
+                className="mt-0.5 shrink-0"
+              />
+              <span className="space-y-0.5">
+                <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                  Only proposing part of this listing
+                </span>
+                <span className="block text-[11px] text-[var(--text-muted)]">
+                  Keeps the rest of their listing open for other swaps.
+                </span>
+              </span>
+            </label>
+
+            {isPartialOffer ? (
+              <div>
+                <label
+                  htmlFor={partialScopeId}
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Which part?
+                </label>
+                <input
+                  id={partialScopeId}
+                  name="specifiedScope"
+                  type="text"
+                  value={specifiedScope}
+                  onChange={(e) => setSpecifiedScope(e.target.value)}
+                  placeholder="e.g. Just 2 of the chairs, or 1 hour of help"
+                  className="bv-input text-xs"
+                />
+              </div>
+            ) : null}
+          </div>
+        </details>
+      ) : null}
+
+      {/* Message box + 1-click starter chips */}
+      <div className="space-y-1.5">
         <label
           htmlFor={notesId}
-          className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+          className="block text-xs font-semibold text-[var(--text-secondary)]"
         >
-          Message / pickup notes (optional)
+          Message <span className="font-normal text-[var(--text-muted)]">(optional)</span>
         </label>
-        <input
+        <textarea
+          ref={notesRef}
           id={notesId}
           name="notes"
-          type="text"
+          rows={2}
           value={proposeNotes}
           onChange={(e) => setProposeNotes(e.target.value)}
-          placeholder="Can meet downtown Saturday morning or ship via courier."
-          className="bv-input text-xs"
+          placeholder="Add a friendly note about pickup, timing, or details…"
+          className="bv-textarea text-xs"
         />
+        <div className="flex flex-wrap gap-1.5">
+          {noteChips.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              data-testid="proposal-note-chip"
+              onClick={() => applyNoteChip(chip)}
+              className="rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 hover:bg-[var(--brand-soft)]/50 hover:border-[var(--brand-primary)]/40 hover:text-[var(--brand-soft-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] cursor-pointer transition-colors"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
       </div>
 
       {formError ? (
@@ -989,32 +1333,41 @@ export function MakeOfferComposer({
         </div>
       ) : null}
 
-      <div className={onCancel ? 'flex flex-wrap items-center justify-end gap-2' : ''}>
-        {onCancel ? (
+      {/* Quiet reassurance + action footer */}
+      <div className="pt-2 border-t border-[var(--border-default)] space-y-2.5">
+        <p className="text-[11px] text-[var(--text-muted)] m-0">
+          {isGift
+            ? 'The owner will confirm pickup details in Trades & Chat.'
+            : 'Items stay available until both sides accept.'}
+        </p>
+
+        <div className={onCancel ? 'flex flex-wrap items-center justify-end gap-2' : ''}>
+          {onCancel ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancel}
+              className="bv-btn bv-btn-secondary text-xs py-2.5 px-4"
+            >
+              Cancel
+            </button>
+          ) : null}
           <button
-            type="button"
+            type="submit"
+            data-testid="send-trade-proposal-btn"
             disabled={busy}
-            onClick={onCancel}
-            className="bv-btn bv-btn-secondary text-xs py-2.5 px-4"
+            className={`bv-btn bv-btn-primary justify-center text-xs py-2.5 ${
+              onCancel ? 'px-5 flex-1 sm:flex-initial' : 'w-full'
+            }`}
           >
-            Cancel
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ArrowLeftRight className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>{submitLabel}</span>
           </button>
-        ) : null}
-        <button
-          type="submit"
-          data-testid="send-trade-proposal-btn"
-          disabled={busy}
-          className={`bv-btn bv-btn-primary justify-center text-xs py-2.5 ${
-            onCancel ? 'px-5 flex-1 sm:flex-initial' : 'w-full'
-          }`}
-        >
-          {busy ? (
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <ArrowLeftRight className="w-4 h-4" aria-hidden="true" />
-          )}
-          <span>{submitLabel}</span>
-        </button>
+        </div>
       </div>
     </form>
   );
