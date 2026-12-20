@@ -52,6 +52,7 @@ import { CommsThread } from '../components/CommsThread';
 import { GeneralListingImageGenerator } from '../components/GeneralListingImageGenerator';
 import { ListingImagePicker } from '../components/ListingImagePicker';
 import { ListingLocationsEditor } from '../components/ListingLocationsEditor';
+import { MakeOfferComposer } from '../components/MakeOfferComposer';
 import { ModalDialog } from '../components/ModalDialog';
 import { TrustBadge } from '../components/TrustBadge';
 import { api, type ItemDTO, type TraderFilterRef, type UserProfileDTO } from '../lib/api';
@@ -113,7 +114,7 @@ interface ItemDetailModalProps {
   onSelectItem?: (item: ItemDTO) => void;
   onFindMatches: (item: ItemDTO) => void;
   onRefineInQuickList?: (item: ItemDTO) => void;
-  onProposeTradeSuccess: () => void;
+  onProposeTradeSuccess: (createdTradeId?: string) => void;
   onItemUpdated?: (item: ItemDTO) => void;
   onItemDeleted: () => void;
   onRequireAuth?: () => void;
@@ -236,7 +237,7 @@ export function ItemDetailModal({
   onItemUpdated,
   onItemDeleted,
   onRequireAuth,
-  onOpenCreateItem,
+  onOpenCreateItem: _onOpenCreateItem,
   onAddWantListing,
   onMessageTrader,
   onOpenTrade,
@@ -249,11 +250,6 @@ export function ItemDetailModal({
   const [showShareFallback, setShowShareFallback] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
   const [reportReason, setReportReason] = useState('');
-  const [proposeMyItemId, setProposeMyItemId] = useState('');
-  const [proposeNotes, setProposeNotes] = useState('');
-  const [isPartialOffer, setIsPartialOffer] = useState(false);
-  const [specifiedScope, setSpecifiedScope] = useState('');
-  const [targetSubListingId, setTargetSubListingId] = useState('');
   const [showAddSubForm, setShowAddSubForm] = useState(false);
   const [subName, setSubName] = useState('');
   const [subDesc, setSubDesc] = useState('');
@@ -323,9 +319,6 @@ export function ItemDetailModal({
     setShowAddSubForm(false);
     setSubName('');
     setSubDesc('');
-    setIsPartialOffer(detailItem?.listingScope === 'general');
-    setSpecifiedScope('');
-    setTargetSubListingId('');
     scrollContainerRef.current?.scrollTo({ top: 0 });
     const target = detailItem ?? item;
     if (target && initialEdit && user && user.id === target.ownerId) {
@@ -363,17 +356,6 @@ export function ItemDetailModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [detailItem, lightboxOpen, photoCount]);
-
-  const myItemsQuery = useQuery({
-    queryKey: ['my-available-items', user?.id],
-    queryFn: () =>
-      api.listItems({
-        ownerId: user?.id,
-        status: 'available',
-        limit: 50,
-      }),
-    enabled: Boolean(user && detailItem && !isOwn),
-  });
 
   const moreFromOwnerQuery = useQuery({
     queryKey: ['owner-other-items', detailItem?.ownerId],
@@ -460,106 +442,6 @@ export function ItemDetailModal({
       setTimeout(() => setCopied(false), 1800);
     } catch {
       onNotify('error', 'Clipboard unavailable', shareUrl);
-    }
-  }
-
-  async function handleProposeDirectTrade() {
-    if (!user) return;
-    const myItems = myItemsQuery.data?.items ?? [];
-    const selectedId = proposeMyItemId || myItems[0]?.id;
-    const cleanScope = specifiedScope.trim() || null;
-    const chosenSubId =
-      currentItem.listingScope === 'general' && targetSubListingId ? targetSubListingId : null;
-    const effectivePartial =
-      currentItem.listingScope === 'general' ? !chosenSubId : isPartialOffer;
-
-    setBusy(true);
-    try {
-      if (currentItem.intent === 'offer_gift') {
-        await api.createTrade({
-          title: chosenSubId
-            ? `Gift Claim (Sub-listing): ${currentItem.name}`
-            : `Gift Claim: ${currentItem.name}`,
-          notes: proposeNotes.trim() || `Requesting ${currentItem.name} via Gift It Forward.`,
-          proposalKind: effectivePartial ? 'partial' : 'full',
-          cycleDepth: 2,
-          legs: [
-            {
-              fromUserId: currentItem.ownerId,
-              toUserId: user.id,
-              itemId: currentItem.id,
-              isPartial: effectivePartial,
-              specifiedScope: effectivePartial ? cleanScope : null,
-              subItemId: chosenSubId,
-            },
-          ],
-        });
-      } else if (currentItem.intent === 'want') {
-        if (!selectedId) {
-          onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
-          return;
-        }
-        await api.createTrade({
-          title: effectivePartial
-            ? `Partial Offer for Want: ${currentItem.name}`
-            : `Offer for Want: ${currentItem.name}`,
-          notes: proposeNotes.trim(),
-          proposalKind: effectivePartial || currentItem.listingScope === 'general' ? 'partial' : 'full',
-          cycleDepth: 2,
-          legs: [
-            {
-              fromUserId: user.id,
-              toUserId: currentItem.ownerId,
-              itemId: selectedId,
-              wantItemId: chosenSubId ?? currentItem.id,
-              isPartial: effectivePartial || currentItem.listingScope === 'general',
-              specifiedScope: cleanScope,
-            },
-          ],
-        });
-      } else {
-        if (!selectedId) {
-          onNotify('error', 'Select one of your items', 'Create an available item first to propose a swap.');
-          return;
-        }
-        const subNameLabel = currentItem.subListings?.find((s) => s.id === chosenSubId)?.name;
-        await api.createTrade({
-          title: chosenSubId
-            ? `Swap: ${subNameLabel || currentItem.name}`
-            : effectivePartial
-              ? `Partial Swap: ${currentItem.name}`
-              : `Swap: ${currentItem.name}`,
-          notes: proposeNotes.trim(),
-          proposalKind: effectivePartial ? 'partial' : 'full',
-          cycleDepth: 2,
-          legs: [
-            {
-              fromUserId: user.id,
-              toUserId: currentItem.ownerId,
-              itemId: selectedId,
-              wantItemId: chosenSubId ?? currentItem.id,
-              isPartial: isPartialOffer && currentItem.listingScope === 'specific',
-              specifiedScope: isPartialOffer && currentItem.listingScope === 'specific' ? cleanScope : null,
-            },
-            {
-              fromUserId: currentItem.ownerId,
-              toUserId: user.id,
-              itemId: currentItem.id,
-              wantItemId: selectedId,
-              isPartial: effectivePartial,
-              specifiedScope: effectivePartial ? cleanScope : null,
-              subItemId: chosenSubId,
-            },
-          ],
-        });
-      }
-      onNotify('success', 'Trade proposal sent!', `Check Trades & Chat to coordinate with ${currentItem.ownerName}.`);
-      onProposeTradeSuccess();
-      onClose();
-    } catch (err) {
-      onNotify('error', 'Could not propose trade', err instanceof Error ? err.message : undefined);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -737,10 +619,6 @@ export function ItemDetailModal({
   const safePhotoIdx =
     currentItem.imageUrls.length === 0 ? 0 : Math.min(activePhotoIdx, currentItem.imageUrls.length - 1);
   const specEntries = Object.entries(currentItem.specifications ?? {});
-  const myOfferables = (myItemsQuery.data?.items ?? []).filter((i) => i.id !== currentItem.id);
-  const selectedMineId = proposeMyItemId || myOfferables[0]?.id || '';
-  const selectedMineItem = myOfferables.find((i) => i.id === selectedMineId) ?? null;
-  const availableSubListings = (currentItem.subListings ?? []).filter((s) => s.status === 'available');
 
   const moreFromOwner = (moreFromOwnerQuery.data?.items ?? [])
     .filter((i) => i.id !== currentItem.id)
@@ -1920,181 +1798,17 @@ export function ItemDetailModal({
                   </div>
                 </div>
               ) : user && currentItem.status === 'available' ? (
-                <div className="bv-card p-5 space-y-4 border-[var(--brand-primary)]/35">
-                  <div>
-                    <h2 className="text-base font-extrabold text-[var(--text-primary)] m-0">
-                      {currentItem.intent === 'offer_gift'
-                        ? 'Request This Gift'
-                        : currentItem.listingScope === 'general'
-                          ? 'Propose Partial / Sub-Offer'
-                          : currentItem.intent === 'want'
-                            ? 'Offer Something They Want'
-                            : 'Propose Direct Swap'}
-                    </h2>
-                    <p className="text-xs text-[var(--text-secondary)] m-0 mt-0.5">
-                      {currentItem.intent === 'offer_gift'
-                        ? 'Send a friendly pickup note to claim this gift.'
-                        : currentItem.listingScope === 'general'
-                          ? 'General listing stays open for other partial offers.'
-                          : 'Pair one of your active listings to propose a zero-cash trade.'}
-                    </p>
-                  </div>
-
-                  {currentItem.listingScope === 'general' && availableSubListings.length > 0 ? (
-                    <div>
-                      <label
-                        htmlFor="propose-target-sub"
-                        className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                      >
-                        Target Portion / Specified Sub-Listing
-                      </label>
-                      <select
-                        id="propose-target-sub"
-                        value={targetSubListingId}
-                        onChange={(e) => setTargetSubListingId(e.target.value)}
-                        className="bv-select text-xs"
-                      >
-                        <option value="">Partial offer on general listing (specify below)</option>
-                        {availableSubListings.map((sub) => (
-                          <option key={sub.id} value={sub.id}>
-                            Specified sub-listing: {sub.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
-
-                  {currentItem.listingScope === 'specific' ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="partial-offer-toggle"
-                        data-testid="partial-offer-toggle"
-                        type="checkbox"
-                        checked={isPartialOffer}
-                        onChange={(e) => setIsPartialOffer(e.target.checked)}
-                      />
-                      <label
-                        htmlFor="partial-offer-toggle"
-                        className="text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
-                      >
-                        Propose as partial / sub-offer (specify scope without locking full pool)
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {(currentItem.listingScope === 'general' && !targetSubListingId) ||
-                  (currentItem.listingScope === 'specific' && isPartialOffer) ? (
-                    <div>
-                      <label
-                        htmlFor="partial-scope-input"
-                        className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                      >
-                        Specific portion or sub-offer scope
-                      </label>
-                      <input
-                        id="partial-scope-input"
-                        type="text"
-                        value={specifiedScope}
-                        onChange={(e) => setSpecifiedScope(e.target.value)}
-                        placeholder="e.g. Just the C-stand + diffusion cloth, or 2 hours of setup"
-                        className="bv-input text-xs"
-                      />
-                    </div>
-                  ) : null}
-
-                  {currentItem.intent !== 'offer_gift' ? (
-                    <div className="space-y-3">
-                      {selectedMineItem ? (
-                        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-2.5 flex items-center gap-2 text-xs">
-                          <span className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] truncate">
-                            {selectedMineItem.name}
-                          </span>
-                          <ArrowLeftRight
-                            className="w-4 h-4 shrink-0 text-[var(--brand-primary)]"
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] truncate text-right">
-                            {currentItem.name}
-                          </span>
-                        </div>
-                      ) : null}
-
-                      <div>
-                        <label
-                          htmlFor="propose-my-item"
-                          className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                        >
-                          Offer one of your available items
-                        </label>
-                        <select
-                          id="propose-my-item"
-                          value={selectedMineId}
-                          onChange={(e) => setProposeMyItemId(e.target.value)}
-                          className="bv-select text-xs"
-                        >
-                          {myOfferables.length === 0 ? (
-                            <option value="">No available items yet — create one first</option>
-                          ) : (
-                            myOfferables.map((mine) => (
-                              <option key={mine.id} value={mine.id}>
-                                {mine.name} ({mine.category})
-                              </option>
-                            ))
-                          )}
-                        </select>
-                      </div>
-
-                      {myOfferables.length === 0 && onOpenCreateItem ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onOpenCreateItem();
-                          }}
-                          className="bv-btn bv-btn-secondary w-full justify-center text-xs"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>List an Item to Swap</span>
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  <div>
-                    <label
-                      htmlFor="propose-notes"
-                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                    >
-                      Message / pickup notes (optional)
-                    </label>
-                    <input
-                      id="propose-notes"
-                      type="text"
-                      value={proposeNotes}
-                      onChange={(e) => setProposeNotes(e.target.value)}
-                      placeholder="Can meet downtown Saturday morning or ship via courier."
-                      className="bv-input text-xs"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid="send-trade-proposal-btn"
-                    disabled={busy || (currentItem.intent !== 'offer_gift' && myOfferables.length === 0)}
-                    onClick={handleProposeDirectTrade}
-                    className="bv-btn bv-btn-primary w-full justify-center text-xs py-2.5"
-                  >
-                    <ArrowLeftRight className="w-4 h-4" aria-hidden="true" />
-                    <span>
-                      {busy
-                        ? 'Sending…'
-                        : currentItem.intent === 'offer_gift'
-                          ? 'Claim Gift'
-                          : currentItem.listingScope === 'general' && !targetSubListingId
-                            ? 'Send Partial Proposal'
-                            : 'Send Trade Proposal'}
-                    </span>
-                  </button>
+                <div className="bv-card p-5 border-[var(--brand-primary)]/35">
+                  <MakeOfferComposer
+                    targetItem={currentItem}
+                    user={user}
+                    idPrefix=""
+                    onSuccess={(tradeId) => {
+                      onProposeTradeSuccess(tradeId);
+                      onClose();
+                    }}
+                    onNotify={onNotify}
+                  />
                 </div>
               ) : user ? (
                 <div className="bv-card p-5 space-y-1.5 bg-[var(--bg-subtle)]/55">

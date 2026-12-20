@@ -1801,4 +1801,108 @@ test.describe('BarterVerse v2 E2E Smoke Suite', () => {
       await page.unroute('**/api/quick-list/parse');
     }
   });
+
+  test('supports Make Offer with existing or new offer listings while browsing and inside listing details', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    const ts = Date.now();
+    const browseNewOfferTitle = `Browse Offer Mic ${ts}`;
+    const detailNewOfferTitle = `Detail Offer Stand ${ts}`;
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await signInAsDemo(page, 'Alice');
+
+    // 1. Browse -> Make Offer (Existing listing)
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const benCard = page
+      .locator('main article', { hasText: 'Ben Alvarez' })
+      .filter({ has: page.getByTestId('card-make-offer-button') })
+      .first();
+    await expect(benCard).toBeVisible();
+    await benCard.getByTestId('card-make-offer-button').click();
+
+    const offerDialog = page.locator('dialog[open]');
+    await expect(offerDialog.getByTestId('make-offer-target-summary')).toBeVisible();
+    await expect(offerDialog.getByTestId('offer-source-existing')).toBeChecked();
+    await expect(offerDialog.locator('#browse-offer-propose-my-item')).toBeVisible();
+    const existingNote = `Existing browse offer note ${ts}`;
+    await offerDialog.locator('#browse-offer-propose-notes').fill(existingNote);
+    await offerDialog.getByTestId('send-trade-proposal-btn').click();
+
+    await expect(page.getByRole('heading', { name: /Your Trades/i })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: /Swap: Licensed Electrician Wiring Service/i })
+    ).toBeVisible();
+
+    const tradesRes = await page.request.get('/api/trades');
+    expect(tradesRes.status()).toBe(200);
+    const tradesJson = (await tradesRes.json()) as { trades: Array<{ notes?: string }> };
+    expect(tradesJson.trades.some((t) => t.notes === existingNote)).toBe(true);
+
+    // 2. Browse -> Make Offer (New listing)
+    await page.getByRole('button', { name: 'Discover' }).click();
+    await page.getByRole('searchbox').fill('Wiring Service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const browseTargetCard = page
+      .locator('main article', { hasText: 'Ben Alvarez' })
+      .filter({ has: page.getByTestId('card-make-offer-button') })
+      .first();
+    await expect(browseTargetCard).toBeVisible();
+    await browseTargetCard.getByTestId('card-make-offer-button').click();
+
+    await expect(offerDialog.getByTestId('make-offer-target-summary')).toBeVisible();
+    await offerDialog.getByTestId('offer-source-new').locator('..').click();
+    await expect(offerDialog.getByTestId('offer-source-new')).toBeChecked();
+    await offerDialog.getByTestId('new-offer-name').fill(browseNewOfferTitle);
+    await offerDialog
+      .getByTestId('new-offer-description')
+      .fill('Condenser mic with shock mount, ready to trade.');
+    await offerDialog.getByTestId('send-trade-proposal-btn').click();
+
+    await expect(page.getByRole('heading', { name: /Your Trades/i })).toBeVisible();
+    await expect(page.getByText(browseNewOfferTitle).first()).toBeVisible();
+
+    // Confirm the newly created offer listing persisted in the catalog API
+    const searchRes = await page.request.get(
+      `/api/items?q=${encodeURIComponent(browseNewOfferTitle)}`
+    );
+    expect(searchRes.status()).toBe(200);
+    const searchJson = (await searchRes.json()) as { items: Array<{ name: string }> };
+    expect(searchJson.items.some((i) => i.name === browseNewOfferTitle)).toBe(true);
+
+    // 3. Inside Listing Detail -> Make Offer (Existing default + New listing inline)
+    await page.getByRole('button', { name: 'Discover' }).click();
+    await page.getByRole('searchbox').fill('Acoustic Isolation Panels (6-Pack)');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const detailTargetCard = page
+      .locator('main article', { hasText: 'Chloe Park' })
+      .filter({ has: page.getByRole('button', { name: 'Details' }) })
+      .first();
+    await expect(detailTargetCard).toBeVisible();
+    await detailTargetCard.getByRole('button', { name: 'Details' }).click();
+
+    const detailDialog = page.locator('dialog[data-size="full"][open]');
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByTestId('offer-source-existing')).toBeChecked();
+    await expect(detailDialog.locator('#propose-my-item')).toBeVisible();
+
+    await detailDialog.getByTestId('offer-source-new').locator('..').click();
+    await expect(detailDialog.getByTestId('offer-source-new')).toBeChecked();
+    await detailDialog.getByTestId('new-offer-name').fill(detailNewOfferTitle);
+    await detailDialog
+      .getByTestId('new-offer-description')
+      .fill('Heavy duty aluminum stand, lightly used.');
+    await detailDialog.getByTestId('send-trade-proposal-btn').click();
+
+    await expect(page.getByRole('heading', { name: /Your Trades/i })).toBeVisible();
+    await expect(page.getByText(detailNewOfferTitle).first()).toBeVisible();
+
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toMatch(/\$\d+|\${2,}/);
+    expect(pageErrors).toEqual([]);
+  });
 });
